@@ -1049,6 +1049,7 @@ pub fn run() {
             commands::sync::unsync_skill_from_tool,
             commands::sync::get_skill_tool_toggles,
             commands::sync::set_skill_tool_toggle,
+            commands::sync::find_duplicate_deployments,
             // Scan
             commands::scan::scan_local_skills,
             commands::scan::import_existing_skill,
