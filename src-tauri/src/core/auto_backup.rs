@@ -242,6 +242,9 @@ pub(crate) fn run_round_blocking(store: &SkillStore) -> Outcome {
     }
 
     crate::commands::git_backup::apply_device_identity(store, &skills_dir);
+    if let Err(e) = sync_metadata::reconcile_disk_skills_unlocked(store) {
+        return Outcome::Failed(format!("{e:#}"));
+    }
     if let Err(e) = sync_metadata::write_all_from_db_unlocked(store) {
         return Outcome::Failed(format!("{e:#}"));
     }
@@ -347,6 +350,9 @@ pub fn commit_on_exit(store: &SkillStore) {
         return;
     }
     crate::commands::git_backup::apply_device_identity(store, &skills_dir);
+    if let Err(e) = sync_metadata::reconcile_disk_skills_unlocked(store) {
+        log::warn!("auto backup on exit: disk reconcile failed: {e:#}");
+    }
     if let Err(e) = sync_metadata::write_all_from_db_unlocked(store) {
         log::warn!("auto backup on exit: metadata write failed: {e:#}");
     }

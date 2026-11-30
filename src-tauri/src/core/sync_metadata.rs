@@ -8,12 +8,30 @@ use unicode_normalization::UnicodeNormalization;
 use walkdir::WalkDir;
 
 use super::central_repo;
+use super::content_hash;
+use super::file_watcher;
 use super::repo_lock::RepoLock;
 use super::skill_metadata;
 use super::skill_store::{ScenarioRecord, SkillRecord, SkillStore};
+use super::sync_engine;
 
 const SCHEMA_VERSION: u32 = 1;
 const APP_MIN_VERSION: &str = "2.0.0";
+const MAX_SKILL_DEPTH: usize = 6;
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+pub struct DiskReconcileSummary {
+    pub adopted: usize,
+    pub removed: usize,
+    pub renamed: usize,
+    pub updated: usize,
+}
+
+impl DiskReconcileSummary {
+    pub fn changed(&self) -> bool {
+        self.adopted > 0 || self.removed > 0 || self.renamed > 0 || self.updated > 0
+    }
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SchemaFile {
@@ -116,6 +134,7 @@ where
 }
 
 pub(crate) fn write_all_from_db_unlocked(store: &SkillStore) -> Result<()> {
+    file_watcher::mute_self_writes(&metadata_dir());
     ensure_metadata_dirs()?;
     write_schema()?;
     write_skill_records_from_db(store)?;
@@ -137,6 +156,7 @@ pub(crate) fn write_scenario_skill_unlocked(
     if !metadata_has_complete_scenario_snapshot() {
         return Ok(());
     }
+    file_watcher::mute_self_writes(&metadata_dir());
     let skill_ids = store.get_skill_ids_for_scenario(scenario_id)?;
     let Some(index) = skill_ids.iter().position(|id| id == skill_id) else {
         return Ok(());
@@ -153,6 +173,546 @@ pub(crate) fn write_scenario_skill_unlocked(
         sort_order: index as i32,
         tools,
     })
+}
+
+/// Discover every valid skill directory under `skills_root` up to
+/// [`MAX_SKILL_DEPTH`]. Mirrors the merge validator's walk rules: dot-prefixed
+/// directories (`.git`, `.skills-manager`, `.name.staged-*`) and symlinks are
+/// skipped, and once a directory contains a skill marker (`SKILL.md`/`skill.md`)
+/// its subtree is not descended further.
+pub(crate) fn discover_disk_skill_dirs(skills_root: &Path) -> Result<Vec<(String, PathBuf)>> {
+    if !skills_root.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    let mut walk = WalkDir::new(skills_root)
+        .min_depth(1)
+        .max_depth(MAX_SKILL_DEPTH)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|entry| {
+            entry.depth() == 0 || !entry.file_name().to_string_lossy().starts_with('.')
+        });
+    while let Some(entry) = walk.next() {
+        let entry = entry?;
+        if entry.file_type().is_dir() && skill_metadata::is_valid_skill_dir(entry.path()) {
+            let relative = entry
+                .path()
+                .strip_prefix(skills_root)
+                .with_context(|| {
+                    format!(
+                        "discovered skill is outside skills root: {}",
+                        entry.path().display()
+                    )
+                })?
+                .components()
+                .map(|component| component.as_os_str().to_string_lossy().to_string())
+                .collect::<Vec<_>>()
+                .join("/");
+            if !relative.is_empty() {
+                found.push((relative, entry.path().to_path_buf()));
+            }
+            walk.skip_current_dir();
+        }
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(found)
+}
+
+/// Reconcile the central `skills/` directory on disk with `.skills-manager/`
+/// metadata and SQLite:
+/// - Adopts manually copied skill directories into SQLite and `.skills-manager/`
+/// - Detects 1-to-1 renames by `content_hash` to preserve `skill_id`, tags, and presets
+/// - Cleans up SQLite rows, metadata files, and recorded agent targets for manually deleted dirs
+/// - Refreshes metadata and hashes for skills edited directly on disk
+pub fn reconcile_disk_skills(store: &SkillStore) -> Result<DiskReconcileSummary> {
+    let _lock = RepoLock::acquire_foreground("reconcile disk skills")?;
+    reconcile_disk_skills_unlocked(store)
+}
+
+pub(crate) fn reconcile_disk_skills_unlocked(store: &SkillStore) -> Result<DiskReconcileSummary> {
+    let skills_root = central_repo::skills_dir();
+    if !skills_root.is_dir() {
+        return Ok(DiskReconcileSummary::default());
+    }
+    // Verify the library root is readable before treating any child as missing
+    // (guards against unmounted external/network volumes wiping the DB).
+    fs::read_dir(&skills_root)
+        .with_context(|| format!("cannot read skills directory {}", skills_root.display()))?;
+
+    cleanup_temporary_files()?;
+    let disk_dirs = discover_disk_skill_dirs(&skills_root)?;
+    let db_before: HashMap<String, SkillRecord> = store
+        .get_all_skills()?
+        .into_iter()
+        .map(|skill| (skill.id.clone(), skill))
+        .collect();
+
+    if has_complete_skill_snapshot() {
+        return reconcile_with_metadata_unlocked(store, &skills_root, &disk_dirs, &db_before);
+    }
+
+    if metadata_exists() {
+        bail!("incomplete sync metadata snapshot: missing schema.json or skills directory");
+    }
+
+    reconcile_without_metadata_unlocked(store, &skills_root, &disk_dirs, &db_before)
+}
+
+fn reconcile_with_metadata_unlocked(
+    store: &SkillStore,
+    skills_root: &Path,
+    disk_dirs: &[(String, PathBuf)],
+    db_before: &HashMap<String, SkillRecord>,
+) -> Result<DiskReconcileSummary> {
+    let mut summary = DiskReconcileSummary::default();
+    let mut meta_skills = read_skill_files()?;
+
+    if meta_skills.is_empty() && !disk_dirs.is_empty() {
+        // Distinguish a wiped-metadata incident (#421) from a brand-new empty
+        // library/backup repo where the user dropped their first skills on disk.
+        if !db_before.is_empty() || git_head_has_skill_metadata(skills_root) {
+            return Err(EmptySkillMetadata.into());
+        }
+        let mut claimed_keys = HashSet::new();
+        let now = chrono::Utc::now().timestamp_millis();
+        for (rel, abs) in disk_dirs {
+            let key = path_key(rel);
+            if !claimed_keys.insert(key) {
+                log::warn!(
+                    "reconcile: skipping case-colliding skill directory '{}'",
+                    rel
+                );
+                continue;
+            }
+            let hashed = content_hash::hash_directory_reusing(abs, None);
+            adopt_disk_skill_dir(store, abs, &hashed, now)?;
+            summary.adopted += 1;
+        }
+        if summary.adopted > 0 {
+            write_all_from_db_unlocked(store)?;
+        }
+        return Ok(summary);
+    }
+
+    ensure_unique_path_keys(&meta_skills)?;
+
+    let mut claimed_keys = HashSet::new();
+    let mut missing_indices = Vec::new();
+    for (idx, meta) in meta_skills.iter().enumerate() {
+        if skills_root.join(&meta.path).is_dir() {
+            claimed_keys.insert(meta.path_key.clone());
+        } else {
+            missing_indices.push(idx);
+        }
+    }
+
+    let untracked: Vec<(&str, &PathBuf, content_hash::StampedHash)> = disk_dirs
+        .iter()
+        .filter(|(rel, _)| !claimed_keys.contains(&path_key(rel)))
+        .map(|(rel, abs)| {
+            let hashed = content_hash::hash_directory_reusing(abs, None);
+            (rel.as_str(), abs, hashed)
+        })
+        .collect();
+
+    let mut consumed_untracked = HashSet::new();
+    let mut renamed_meta_indices = HashSet::new();
+    if !missing_indices.is_empty() && !untracked.is_empty() {
+        let missing_hashes: Vec<(usize, Option<&str>)> = missing_indices
+            .iter()
+            .map(|&idx| {
+                let skill_id = &meta_skills[idx].skill_id;
+                let hash = db_before
+                    .get(skill_id)
+                    .and_then(|record| record.content_hash.as_deref());
+                (idx, hash)
+            })
+            .collect();
+        let untracked_hashes: Vec<&str> = untracked
+            .iter()
+            .map(|(_, _, hashed)| hashed.hash.as_str())
+            .collect();
+        let matches = match_renames_by_hash(&missing_hashes, &untracked_hashes);
+
+        if !matches.is_empty() {
+            file_watcher::mute_self_writes(&metadata_dir());
+        }
+        for (meta_idx, untracked_idx) in matches {
+            let (new_rel, new_abs, _) = &untracked[untracked_idx];
+            let new_key = path_key(new_rel);
+            if claimed_keys.contains(&new_key) {
+                continue;
+            }
+            let meta = &mut meta_skills[meta_idx];
+            let old_abs = skills_root.join(&meta.path);
+            meta.path = (*new_rel).to_string();
+            meta.path_key = new_key.clone();
+            atomic_write_json(
+                &metadata_dir()
+                    .join("skills")
+                    .join(format!("{}.json", meta.skill_id)),
+                meta,
+            )?;
+            repoint_renamed_symlink_targets(store, &meta.skill_id, &old_abs, new_abs);
+            claimed_keys.insert(new_key);
+            consumed_untracked.insert(untracked_idx);
+            renamed_meta_indices.insert(meta_idx);
+            summary.renamed += 1;
+        }
+    }
+
+    for &idx in &missing_indices {
+        if renamed_meta_indices.contains(&idx) {
+            continue;
+        }
+        cleanup_removed_skill_targets(store, &meta_skills[idx].skill_id);
+        summary.removed += 1;
+    }
+
+    reindex_from_metadata_unlocked(store)?;
+
+    for skill in store.get_all_skills()? {
+        if let Some(prev) = db_before.get(&skill.id) {
+            if prev.content_hash != skill.content_hash
+                || prev.name != skill.name
+                || prev.description != skill.description
+            {
+                summary.updated += 1;
+            }
+        }
+    }
+
+    let now = chrono::Utc::now().timestamp_millis();
+    for (idx, (rel, abs, hashed)) in untracked.iter().enumerate() {
+        if consumed_untracked.contains(&idx) {
+            continue;
+        }
+        let key = path_key(rel);
+        if !claimed_keys.insert(key) {
+            log::warn!(
+                "reconcile: skipping case-colliding skill directory '{}'",
+                rel
+            );
+            continue;
+        }
+        adopt_disk_skill_dir(store, abs, hashed, now)?;
+        summary.adopted += 1;
+    }
+
+    if summary.adopted > 0 || summary.removed > 0 || summary.renamed > 0 {
+        write_all_from_db_unlocked(store)?;
+    }
+
+    Ok(summary)
+}
+
+fn reconcile_without_metadata_unlocked(
+    store: &SkillStore,
+    skills_root: &Path,
+    disk_dirs: &[(String, PathBuf)],
+    db_before: &HashMap<String, SkillRecord>,
+) -> Result<DiskReconcileSummary> {
+    let mut summary = DiskReconcileSummary::default();
+    let now = chrono::Utc::now().timestamp_millis();
+    let stamps = store.get_content_stamps().unwrap_or_else(|err| {
+        log::warn!("reconcile: content stamps unreadable, hashing every skill: {err:#}");
+        HashMap::new()
+    });
+
+    let mut claimed_keys = HashSet::new();
+    let mut surviving_ids = Vec::new();
+    let mut missing_records: Vec<&SkillRecord> = Vec::new();
+
+    for skill in db_before.values() {
+        let dir = Path::new(&skill.central_path);
+        if dir.is_dir() && skill_metadata::is_valid_skill_dir(dir) {
+            if let Ok(rel) = relative_skill_path(&skill.central_path) {
+                claimed_keys.insert(path_key(&rel));
+            }
+            surviving_ids.push(skill.id.clone());
+        } else {
+            missing_records.push(skill);
+        }
+    }
+
+    let untracked: Vec<(&str, &PathBuf, content_hash::StampedHash)> = disk_dirs
+        .iter()
+        .filter(|(rel, _)| !claimed_keys.contains(&path_key(rel)))
+        .map(|(rel, abs)| {
+            let hashed = content_hash::hash_directory_reusing(abs, None);
+            (rel.as_str(), abs, hashed)
+        })
+        .collect();
+
+    let mut consumed_untracked = HashSet::new();
+    let mut renamed_missing_indices = HashSet::new();
+    if !missing_records.is_empty() && !untracked.is_empty() {
+        let missing_hashes: Vec<(usize, Option<&str>)> = missing_records
+            .iter()
+            .enumerate()
+            .map(|(idx, skill)| (idx, skill.content_hash.as_deref()))
+            .collect();
+        let untracked_hashes: Vec<&str> = untracked
+            .iter()
+            .map(|(_, _, hashed)| hashed.hash.as_str())
+            .collect();
+        let matches = match_renames_by_hash(&missing_hashes, &untracked_hashes);
+
+        for (missing_idx, untracked_idx) in matches {
+            let (new_rel, new_abs, hashed) = &untracked[untracked_idx];
+            let new_key = path_key(new_rel);
+            if claimed_keys.contains(&new_key) {
+                continue;
+            }
+            let old = missing_records[missing_idx];
+            let parsed = skill_metadata::parse_skill_md(new_abs);
+            let name = resolved_skill_name(new_abs, parsed.name);
+            let updated = SkillRecord {
+                name,
+                description: parsed.description,
+                central_path: new_abs.to_string_lossy().to_string(),
+                content_hash: Some(hashed.hash.clone()),
+                updated_at: now,
+                ..old.clone()
+            };
+            store.upsert_skill(&updated)?;
+            if let Some(stamp) = &hashed.stamp {
+                let _ = store.set_content_stamp(&updated.id, stamp, &hashed.hash);
+            }
+            repoint_renamed_symlink_targets(store, &old.id, Path::new(&old.central_path), new_abs);
+            claimed_keys.insert(new_key);
+            consumed_untracked.insert(untracked_idx);
+            renamed_missing_indices.insert(missing_idx);
+            summary.renamed += 1;
+        }
+    }
+
+    for (idx, skill) in missing_records.iter().enumerate() {
+        if renamed_missing_indices.contains(&idx) {
+            continue;
+        }
+        cleanup_removed_skill_targets(store, &skill.id);
+        store.delete_skill(&skill.id)?;
+        summary.removed += 1;
+    }
+
+    for skill_id in surviving_ids {
+        let Some(prev) = db_before.get(&skill_id) else {
+            continue;
+        };
+        let skill_dir = Path::new(&prev.central_path);
+        let parsed = skill_metadata::parse_skill_md(skill_dir);
+        let name = resolved_skill_name(skill_dir, parsed.name);
+        let cached = prev
+            .content_hash
+            .as_deref()
+            .and_then(|hash| stamps.get(&skill_id).filter(|(_, stamped)| stamped == hash))
+            .map(|(stamp, hash)| (stamp.as_str(), hash.as_str()));
+        let hashed = content_hash::hash_directory_reusing(skill_dir, cached);
+        let new_hash = Some(hashed.hash.clone());
+        if prev.content_hash != new_hash
+            || prev.name != name
+            || prev.description != parsed.description
+        {
+            let updated = SkillRecord {
+                name,
+                description: parsed.description,
+                content_hash: new_hash,
+                updated_at: now,
+                ..prev.clone()
+            };
+            store.upsert_skill(&updated)?;
+            summary.updated += 1;
+        }
+        if let Some(stamp) = &hashed.stamp {
+            let _ = store.set_content_stamp(&skill_id, stamp, &hashed.hash);
+        }
+    }
+
+    for (idx, (rel, abs, hashed)) in untracked.iter().enumerate() {
+        if consumed_untracked.contains(&idx) {
+            continue;
+        }
+        let key = path_key(rel);
+        if !claimed_keys.insert(key) {
+            log::warn!(
+                "reconcile: skipping case-colliding skill directory '{}'",
+                rel
+            );
+            continue;
+        }
+        adopt_disk_skill_dir(store, abs, hashed, now)?;
+        summary.adopted += 1;
+    }
+
+    let _ = skills_root;
+    if summary.adopted > 0 || summary.removed > 0 || summary.renamed > 0 {
+        write_all_from_db_unlocked(store)?;
+    }
+
+    Ok(summary)
+}
+
+fn resolved_skill_name(skill_dir: &Path, parsed_name: Option<String>) -> String {
+    let inferred = skill_dir
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "unknown-skill".to_string());
+    parsed_name
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(inferred)
+}
+
+fn adopt_disk_skill_dir(
+    store: &SkillStore,
+    skill_dir: &Path,
+    hashed: &content_hash::StampedHash,
+    now: i64,
+) -> Result<String> {
+    let parsed = skill_metadata::parse_skill_md(skill_dir);
+    let name = resolved_skill_name(skill_dir, parsed.name);
+    let id = uuid::Uuid::new_v4().to_string();
+    let record = SkillRecord {
+        id: id.clone(),
+        name,
+        description: parsed.description,
+        source_type: "local".to_string(),
+        source_ref: None,
+        source_ref_resolved: None,
+        source_subpath: None,
+        source_branch: None,
+        source_revision: None,
+        remote_revision: None,
+        central_path: skill_dir.to_string_lossy().to_string(),
+        content_hash: Some(hashed.hash.clone()),
+        enabled: true,
+        created_at: now,
+        updated_at: now,
+        status: "ok".to_string(),
+        update_status: "local_only".to_string(),
+        last_checked_at: Some(now),
+        last_check_error: None,
+    };
+    store.insert_skill(&record)?;
+    if let Some(stamp) = &hashed.stamp {
+        if let Err(err) = store.set_content_stamp(&id, stamp, &hashed.hash) {
+            log::warn!("reconcile: cannot record content stamp for {id}: {err:#}");
+        }
+    }
+    log::info!(
+        "reconcile: adopted skill '{}' ({id}) from {}",
+        record.name,
+        skill_dir.display()
+    );
+    Ok(id)
+}
+
+/// Pair missing tracked skills with newly discovered untracked directories when
+/// a `content_hash` appears exactly once on each side (unambiguous rename/move).
+fn match_renames_by_hash(
+    missing: &[(usize, Option<&str>)],
+    untracked_hashes: &[&str],
+) -> Vec<(usize, usize)> {
+    let mut missing_counts: HashMap<&str, usize> = HashMap::new();
+    for (_, hash) in missing {
+        if let Some(h) = hash {
+            *missing_counts.entry(*h).or_insert(0) += 1;
+        }
+    }
+    let mut untracked_counts: HashMap<&str, usize> = HashMap::new();
+    let mut untracked_index: HashMap<&str, usize> = HashMap::new();
+    for (idx, &hash) in untracked_hashes.iter().enumerate() {
+        *untracked_counts.entry(hash).or_insert(0) += 1;
+        untracked_index.insert(hash, idx);
+    }
+
+    let mut matched = Vec::new();
+    for &(missing_idx, hash) in missing {
+        let Some(h) = hash else {
+            continue;
+        };
+        if missing_counts.get(h) == Some(&1) && untracked_counts.get(h) == Some(&1) {
+            if let Some(&untracked_idx) = untracked_index.get(h) {
+                matched.push((missing_idx, untracked_idx));
+            }
+        }
+    }
+    matched
+}
+
+fn cleanup_removed_skill_targets(store: &SkillStore, skill_id: &str) {
+    let Ok(targets) = store.get_targets_for_skill(skill_id) else {
+        return;
+    };
+    for target in targets {
+        sync_engine::remove_recorded_target_or_warn(
+            &PathBuf::from(&target.target_path),
+            &target.mode,
+        );
+    }
+}
+
+fn repoint_renamed_symlink_targets(
+    store: &SkillStore,
+    skill_id: &str,
+    old_central: &Path,
+    new_central: &Path,
+) {
+    let Ok(targets) = store.get_targets_for_skill(skill_id) else {
+        return;
+    };
+    for target in targets {
+        if target.mode != "symlink" {
+            continue;
+        }
+        let link = PathBuf::from(&target.target_path);
+        let Ok(meta) = fs::symlink_metadata(&link) else {
+            continue;
+        };
+        if !meta.file_type().is_symlink() {
+            continue;
+        }
+        if fs::read_link(&link).ok().as_deref() != Some(old_central) {
+            continue;
+        }
+        if let Err(err) = sync_engine::sync_skill(
+            new_central,
+            &link,
+            sync_engine::SyncMode::Symlink,
+            sync_engine::ReplacePolicy::Recorded { mode: "symlink" },
+        ) {
+            log::warn!(
+                "reconcile: failed to repoint renamed symlink {} -> {}: {err:#}",
+                link.display(),
+                new_central.display()
+            );
+        }
+    }
+}
+
+/// Whether `HEAD` of the backup git repo already tracks any `.skills-manager/skills/*.json`
+/// file. Used to distinguish an empty newly-initialized repo (safe to adopt dropped
+/// skill folders into) from a repo whose tracked metadata was wiped on disk (#421).
+fn git_head_has_skill_metadata(skills_root: &Path) -> bool {
+    let Ok(repo) = git2::Repository::open(skills_root) else {
+        return false;
+    };
+    let Ok(head) = repo.head() else {
+        return false;
+    };
+    let Ok(tree) = head.peel_to_tree() else {
+        return false;
+    };
+    let Ok(entry) = tree.get_path(Path::new(".skills-manager/skills")) else {
+        return false;
+    };
+    let Ok(skills_tree) = repo.find_tree(entry.id()) else {
+        return false;
+    };
+    skills_tree
+        .iter()
+        .any(|e| e.name().is_some_and(|n| n.ends_with(".json")))
 }
 
 #[allow(dead_code)]
@@ -322,6 +882,7 @@ pub fn ensure_skill_metadata(store: &SkillStore, skill_id: &str) -> Result<()> {
 }
 
 pub(crate) fn ensure_skill_metadata_unlocked(store: &SkillStore, skill_id: &str) -> Result<()> {
+    file_watcher::mute_self_writes(&metadata_dir());
     write_schema()?;
     let skill = store
         .get_skill_by_id(skill_id)?
@@ -562,26 +1123,7 @@ fn read_skill_files() -> Result<Vec<SkillMetaFile>> {
 
 fn central_repo_has_valid_skill_dirs() -> Result<bool> {
     let skills_dir = central_repo::skills_dir();
-    if !skills_dir.exists() {
-        return Ok(false);
-    }
-
-    for entry in WalkDir::new(&skills_dir)
-        .min_depth(1)
-        .max_depth(6)
-        .into_iter()
-        .filter_entry(|entry| {
-            let name = entry.file_name().to_string_lossy();
-            name != ".git" && name != ".skills-manager"
-        })
-    {
-        let entry = entry?;
-        if entry.file_type().is_dir() && skill_metadata::is_valid_skill_dir(entry.path()) {
-            return Ok(true);
-        }
-    }
-
-    Ok(false)
+    Ok(!discover_disk_skill_dirs(&skills_dir)?.is_empty())
 }
 
 fn read_scenario_files() -> Result<Vec<ScenarioMetaFile>> {
@@ -1289,5 +1831,205 @@ mod tests {
             after.updated_at, 1_000_000,
             "updated_at must be refreshed when skill content changes"
         );
+    }
+
+    #[test]
+    fn reconcile_adopts_manually_copied_top_level_and_nested_skills() {
+        let repo = test_repo();
+        let existing_dir = write_skill_dir("existing");
+        repo.store
+            .insert_skill(&sample_skill("skill-existing", &existing_dir))
+            .unwrap();
+        write_all_from_db_unlocked(&repo.store).unwrap();
+
+        // User copies two new skill folders straight into skills/ (top-level + nested).
+        let top = write_skill_dir("manual-top");
+        fs::write(
+            top.join("SKILL.md"),
+            "---\nname: Manual Top\ndescription: Dropped on disk\n---\n",
+        )
+        .unwrap();
+        let nested = central_repo::skills_dir().join("category/manual-nested");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("skill.md"), "---\nname: Nested Skill\n---\n").unwrap();
+
+        let summary = reconcile_disk_skills_unlocked(&repo.store).unwrap();
+        assert_eq!(summary.adopted, 2);
+        assert_eq!(summary.removed, 0);
+        assert_eq!(summary.renamed, 0);
+
+        let all = repo.store.get_all_skills().unwrap();
+        assert_eq!(all.len(), 3);
+        let adopted_top = all.iter().find(|s| s.name == "Manual Top").unwrap();
+        assert_eq!(adopted_top.source_type, "local");
+        assert_eq!(adopted_top.source_ref, None);
+        assert_eq!(adopted_top.description.as_deref(), Some("Dropped on disk"));
+        assert!(
+            metadata_dir()
+                .join("skills")
+                .join(format!("{}.json", adopted_top.id))
+                .is_file(),
+            "adopted skill must receive a .skills-manager metadata file"
+        );
+        assert!(all.iter().any(|s| s.name == "Nested Skill"));
+
+        // Second pass is an idempotent no-op.
+        let second = reconcile_disk_skills_unlocked(&repo.store).unwrap();
+        assert!(!second.changed(), "second reconcile should be a no-op: {second:?}");
+    }
+
+    #[test]
+    fn reconcile_ignores_dot_dirs_staging_non_skill_dirs_and_nested_skill_md() {
+        let repo = test_repo();
+        let tracked = write_skill_dir("tracked");
+        // Nested SKILL.md inside an already-valid skill must NOT be adopted as a second skill.
+        let nested_inside = tracked.join("examples/sub-skill");
+        fs::create_dir_all(&nested_inside).unwrap();
+        fs::write(nested_inside.join("SKILL.md"), "---\nname: inner\n---\n").unwrap();
+
+        repo.store
+            .insert_skill(&sample_skill("skill-tracked", &tracked))
+            .unwrap();
+        write_all_from_db_unlocked(&repo.store).unwrap();
+
+        // Noise that must be ignored: staging dir, hidden dir, plain folder without SKILL.md.
+        write_skill_dir(".tracked.staged-1234");
+        write_skill_dir(".hidden-skill");
+        let plain = central_repo::skills_dir().join("just-notes");
+        fs::create_dir_all(&plain).unwrap();
+        fs::write(plain.join("README.md"), "not a skill").unwrap();
+
+        let summary = reconcile_disk_skills_unlocked(&repo.store).unwrap();
+        assert_eq!(summary.adopted, 0);
+        assert_eq!(repo.store.get_all_skills().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn reconcile_preserves_id_tags_and_preset_on_disk_rename() {
+        let repo = test_repo();
+        let old_dir = write_skill_dir("alpha");
+        fs::write(old_dir.join("body.md"), "unique body for rename").unwrap();
+        let mut record = sample_skill("skill-alpha", &old_dir);
+        record.content_hash = Some(content_hash::hash_directory(&old_dir).unwrap());
+        repo.store.insert_skill(&record).unwrap();
+        repo.store
+            .set_tags_for_skill("skill-alpha", &["favorite".to_string()])
+            .unwrap();
+        insert_preset_with_member(&repo.store, "preset-work", "skill-alpha");
+        write_all_from_db_unlocked(&repo.store).unwrap();
+
+        let new_dir = central_repo::skills_dir().join("alpha-renamed");
+        fs::rename(&old_dir, &new_dir).unwrap();
+
+        let summary = reconcile_disk_skills_unlocked(&repo.store).unwrap();
+        assert_eq!(summary.renamed, 1);
+        assert_eq!(summary.adopted, 0);
+        assert_eq!(summary.removed, 0);
+
+        let survived = repo
+            .store
+            .get_skill_by_id("skill-alpha")
+            .unwrap()
+            .expect("skill_id must be preserved across disk rename");
+        assert_eq!(survived.central_path, new_dir.to_string_lossy());
+        assert_eq!(
+            repo.store
+                .get_tags_map()
+                .unwrap()
+                .remove("skill-alpha")
+                .unwrap(),
+            vec!["favorite".to_string()]
+        );
+        assert_eq!(
+            repo.store.get_skill_ids_for_scenario("preset-work").unwrap(),
+            vec!["skill-alpha".to_string()]
+        );
+        let meta_files = read_skill_files().unwrap();
+        assert_eq!(meta_files.len(), 1);
+        assert_eq!(meta_files[0].path, "alpha-renamed");
+    }
+
+    #[test]
+    fn reconcile_cleans_up_db_metadata_and_targets_on_manual_delete() {
+        let repo = test_repo();
+        let skill_dir = write_skill_dir("doomed");
+        repo.store
+            .insert_skill(&sample_skill("skill-doomed", &skill_dir))
+            .unwrap();
+        let deployed_copy = repo._tmp.path().join("agent/skills/doomed");
+        fs::create_dir_all(&deployed_copy).unwrap();
+        fs::write(deployed_copy.join("SKILL.md"), "deployed copy").unwrap();
+        repo.store
+            .insert_target(&crate::core::skill_store::SkillTargetRecord {
+                id: "target-1".to_string(),
+                skill_id: "skill-doomed".to_string(),
+                tool: "claude_code".to_string(),
+                target_path: deployed_copy.to_string_lossy().to_string(),
+                mode: "copy".to_string(),
+                status: "ok".to_string(),
+                synced_at: Some(1),
+                last_error: None,
+                source_hash: None,
+            })
+            .unwrap();
+        write_all_from_db_unlocked(&repo.store).unwrap();
+
+        // User deletes the skill directory manually from the backup folder.
+        fs::remove_dir_all(&skill_dir).unwrap();
+
+        let summary = reconcile_disk_skills_unlocked(&repo.store).unwrap();
+        assert_eq!(summary.removed, 1);
+        assert!(repo.store.get_skill_by_id("skill-doomed").unwrap().is_none());
+        assert!(
+            !metadata_dir().join("skills/skill-doomed.json").exists(),
+            "stale metadata file must be pruned"
+        );
+        assert!(
+            !deployed_copy.exists(),
+            "recorded deployment target must be cleaned up on manual delete"
+        );
+    }
+
+    #[test]
+    fn reconcile_adopts_into_fresh_empty_git_repo_but_refuses_wiped_head_metadata() {
+        let repo = test_repo();
+        let skills_dir = central_repo::skills_dir();
+        write_all_from_db_unlocked(&repo.store).unwrap();
+        crate::core::git_backup::init_repo_unlocked(&skills_dir, "Test Device").unwrap();
+
+        // Fresh empty git repo (HEAD has no skills/*.json): dropping a folder adopts it cleanly.
+        write_skill_dir("first-manual");
+        let summary = reconcile_disk_skills_unlocked(&repo.store).unwrap();
+        assert_eq!(summary.adopted, 1);
+        assert_eq!(repo.store.get_all_skills().unwrap().len(), 1);
+
+        // Commit that tracked skill so HEAD now contains .skills-manager/skills/<id>.json.
+        crate::core::git_backup::commit_all_unlocked(&skills_dir, "track first-manual").unwrap();
+
+        // Simulate wiped metadata on disk + empty DB (#421): must refuse with EmptySkillMetadata.
+        for entry in fs::read_dir(metadata_dir().join("skills")).unwrap() {
+            fs::remove_file(entry.unwrap().path()).unwrap();
+        }
+        let fresh_store =
+            SkillStore::new(&central_repo::base_dir().join("fresh-empty.db")).unwrap();
+        let err = reconcile_disk_skills_unlocked(&fresh_store).unwrap_err();
+        assert!(err.is::<EmptySkillMetadata>(), "expected EmptySkillMetadata, got {err:#}");
+    }
+
+    #[test]
+    fn reconcile_without_metadata_is_noop_when_empty_and_adopts_when_populated() {
+        let repo = test_repo();
+        let empty = reconcile_disk_skills_unlocked(&repo.store).unwrap();
+        assert!(!empty.changed());
+        assert!(
+            !metadata_dir().exists(),
+            "must not create .skills-manager/ when skills/ has no skills"
+        );
+
+        write_skill_dir("dropped-early");
+        let summary = reconcile_disk_skills_unlocked(&repo.store).unwrap();
+        assert_eq!(summary.adopted, 1);
+        assert!(has_complete_skill_snapshot());
+        assert_eq!(repo.store.get_all_skills().unwrap().len(), 1);
     }
 }

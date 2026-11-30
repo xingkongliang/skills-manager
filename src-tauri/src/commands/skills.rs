@@ -384,6 +384,20 @@ pub async fn get_managed_skills(
     .await?
 }
 
+/// Reconcile the central `skills/` directory on disk with `.skills-manager/`
+/// metadata and SQLite on demand (adopting manually copied skill folders,
+/// updating edited skills, and cleaning up manually removed ones).
+#[tauri::command]
+pub async fn rescan_library(
+    store: State<'_, Arc<SkillStore>>,
+) -> Result<sync_metadata::DiskReconcileSummary, AppError> {
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        sync_metadata::reconcile_disk_skills(&store).map_err(AppError::io)
+    })
+    .await?
+}
+
 #[tauri::command]
 pub async fn get_skills_for_preset(
     preset_id: String,
@@ -1022,6 +1036,7 @@ pub fn delete_managed_skills_by_ids(
 
             let central = PathBuf::from(&skill.central_path);
             if central.exists() {
+                crate::core::file_watcher::mute_self_writes(&central);
                 std::fs::remove_dir_all(&central).ok();
             }
 
@@ -3635,6 +3650,7 @@ pub fn staged_path_for(central_path: &str) -> Result<PathBuf, AppError> {
 }
 
 pub fn swap_skill_directory(staged_path: &Path, current_path: &Path) -> Result<(), AppError> {
+    crate::core::file_watcher::mute_self_writes(current_path);
     let backup_path = current_path.with_file_name(format!(
         ".{}.backup-{}",
         current_path

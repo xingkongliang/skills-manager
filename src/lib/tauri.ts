@@ -259,8 +259,18 @@ export const removeCustomTool = (key: string) =>
 
 // ── Skills ──
 
+export interface DiskReconcileSummary {
+  adopted: number;
+  removed: number;
+  renamed: number;
+  updated: number;
+}
+
 export const getManagedSkills = () =>
   invoke<ManagedSkill[]>("get_managed_skills");
+
+export const rescanLibrary = () =>
+  invoke<DiskReconcileSummary>("rescan_library");
 
 export const getSkillsForPreset = (presetId: string) =>
   invoke<ManagedSkill[]>("get_skills_for_preset", {

@@ -59,6 +59,7 @@ pub fn initialize_cli_store() -> Result<Arc<SkillStore>> {
     initialize_store_inner(false, false).map(|(store, _)| store)
 }
 
+#[cfg(test)]
 fn reindex_or_rebuild_metadata(store: &SkillStore) -> Result<()> {
     let Err(err) = sync_metadata::reindex_from_metadata(store) else {
         return Ok(());
@@ -76,6 +77,20 @@ fn reindex_or_rebuild_metadata(store: &SkillStore) -> Result<()> {
             .context("Failed to rebuild sync metadata from the database");
     }
     Err(err.context("Failed to reindex from sync metadata"))
+}
+
+fn reconcile_or_rebuild_metadata(store: &SkillStore) -> Result<()> {
+    let Err(err) = sync_metadata::reconcile_disk_skills(store) else {
+        return Ok(());
+    };
+    if err.is::<sync_metadata::EmptySkillMetadata>() && db_library_is_intact(store) {
+        central_repo::record_startup_error(format!(
+            "sync metadata: {err}; rebuilt it from the database"
+        ));
+        return sync_metadata::write_all_from_db(store)
+            .context("Failed to rebuild sync metadata from the database");
+    }
+    Err(err.context("Failed to reconcile skills from disk and sync metadata"))
 }
 
 /// The database can stand in for empty metadata only if it covers the whole
@@ -171,13 +186,10 @@ fn initialize_store_inner(
         }
     }
 
+    let step = Instant::now();
+    reconcile_or_rebuild_metadata(&store)?;
+    timings.reindex_from_metadata_ms = Some(step.elapsed().as_millis());
     timings.skill_count = store.get_all_skills().map(|s| s.len()).unwrap_or(0);
-
-    if sync_metadata::metadata_exists() {
-        let step = Instant::now();
-        reindex_or_rebuild_metadata(&store)?;
-        timings.reindex_from_metadata_ms = Some(step.elapsed().as_millis());
-    }
 
     let step = Instant::now();
     let changed = scenario_service::restore_all_skills_sync_included(&store)

@@ -6,11 +6,15 @@ use std::time::{Duration, Instant};
 use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
 use tauri::Emitter;
 
-use super::{central_repo, skill_store::SkillStore, tool_adapters};
+use super::{central_repo, repo_lock::RepoLock, skill_store::SkillStore, sync_metadata, tool_adapters};
 
 const APP_FS_CHANGED_EVENT: &str = "app-files-changed";
 const WATCH_RESCAN_INTERVAL: Duration = Duration::from_secs(3);
 const WATCH_EMIT_DEBOUNCE: Duration = Duration::from_millis(500);
+/// Trailing settle window after external changes inside the central `skills/`
+/// directory before reconciling disk folders into SQLite and `.skills-manager/`.
+/// Gives multi-file folder copies time to finish before hashing and adopting.
+const CENTRAL_RECONCILE_SETTLE: Duration = Duration::from_millis(1500);
 
 /// How long a single app-initiated write suppresses watcher emits. Covers a
 /// batch of back-to-back `sync_skill`/`remove_target` calls plus the latency
@@ -272,6 +276,30 @@ fn is_in_git_dir(path: &Path) -> bool {
         .any(|c| c.as_os_str() == std::ffi::OsStr::new(".git"))
 }
 
+/// Whether an observed event should arm a debounced central-repo disk reconcile.
+/// Own writes (including the metadata JSONs written by adoption itself) return
+/// `false` so reconciliation never loops on its own output.
+fn should_reconcile_central(touches_central: bool, mute: MuteVerdict) -> bool {
+    touches_central && mute != MuteVerdict::SelfWrite
+}
+
+/// Whether every relevant (non-`.git`) path in `event` lies inside `skills_dir`.
+/// Such events wait for the settled disk reconcile to update SQLite before
+/// emitting `app-files-changed`, avoiding a premature UI refresh.
+fn is_central_only_event(event: &Event, skills_dir: &Path) -> bool {
+    let mut saw_relevant = false;
+    for path in &event.paths {
+        if is_in_git_dir(path) {
+            continue;
+        }
+        saw_relevant = true;
+        if !path.starts_with(skills_dir) {
+            return false;
+        }
+    }
+    saw_relevant
+}
+
 /// Whether the event touches the central repository's working tree (the part
 /// auto-backup cares about). `.git` internals don't count — commits, fetches
 /// and pushes must not re-arm the auto-backup debounce.
@@ -306,6 +334,9 @@ pub fn start_file_watcher<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: Ar
         // the window closes (the loop ticks at least every 500ms, so the flush
         // below needs no extra timer).
         let mut pending_emit = false;
+        // Deadline for a settled disk reconcile of `skills/` after external
+        // filesystem changes (e.g. user copying a skill folder directly in).
+        let mut central_reconcile_at: Option<Instant> = None;
 
         let emit_now = |last_emit: &mut Instant| {
             if let Err(err) = app.emit(APP_FS_CHANGED_EVENT, ()) {
@@ -332,6 +363,34 @@ pub fn start_file_watcher<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: Ar
                 last_sync = Instant::now();
             }
 
+            // Reconcile manually copied/edited/removed skills in `skills/` once
+            // filesystem activity settles and no self-write mute is active.
+            if let Some(due) = central_reconcile_at {
+                if Instant::now() >= due && !self_write_muted() {
+                    if let Ok(_lock) = RepoLock::acquire("watcher reconcile") {
+                        central_reconcile_at = None;
+                        match sync_metadata::reconcile_disk_skills_unlocked(&store) {
+                            Ok(summary) => {
+                                if summary.changed() {
+                                    log::info!(
+                                        "file watcher: reconciled disk skills (adopted={}, renamed={}, removed={}, updated={})",
+                                        summary.adopted,
+                                        summary.renamed,
+                                        summary.removed,
+                                        summary.updated
+                                    );
+                                    let _ = crate::refresh_tray_menu(&app);
+                                }
+                            }
+                            Err(err) => {
+                                log::warn!("file watcher: disk reconcile failed: {err:#}");
+                            }
+                        }
+                        emit_now(&mut last_emit);
+                    }
+                }
+            }
+
             // Flush a deferred emit once the mute window has closed.
             if pending_emit
                 && !self_write_muted()
@@ -343,12 +402,20 @@ pub fn start_file_watcher<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: Ar
 
             match rx.recv_timeout(Duration::from_millis(500)) {
                 Ok(Ok(event)) => {
-                    if touches_central_repo(&event) {
+                    let touches_central = touches_central_repo(&event);
+                    if touches_central {
                         super::auto_backup::notify_central_change();
+                    }
+                    let mute = classify_event_paths(&event.paths);
+                    if should_reconcile_central(touches_central, mute) {
+                        central_reconcile_at = Some(Instant::now() + CENTRAL_RECONCILE_SETTLE);
+                        if is_central_only_event(&event, &central_repo::skills_dir()) {
+                            continue;
+                        }
                     }
                     match decide_emit(
                         should_emit(&event),
-                        classify_event_paths(&event.paths),
+                        mute,
                         last_emit.elapsed() < WATCH_EMIT_DEBOUNCE,
                     ) {
                         EmitAction::Emit => emit_now(&mut last_emit),
@@ -554,5 +621,34 @@ mod tests {
             "non-empty skills dir not watched"
         );
         assert!(!paths.contains(&agent_dir), "agent parent dir watched");
+    }
+
+    #[test]
+    fn reconcile_trigger_skips_self_writes_and_arms_on_foreign_central_changes() {
+        use super::{is_central_only_event, should_reconcile_central, MuteVerdict};
+        use notify::Event;
+        use std::path::PathBuf;
+
+        // Writing metadata JSONs during adoption is muted as SelfWrite — must not loop.
+        assert!(!should_reconcile_central(true, MuteVerdict::SelfWrite));
+        assert!(!should_reconcile_central(false, MuteVerdict::Live));
+        assert!(should_reconcile_central(true, MuteVerdict::Live));
+        assert!(should_reconcile_central(true, MuteVerdict::Foreign));
+
+        let skills_dir = PathBuf::from("/lib/skills");
+        let mut central_ev = Event::default();
+        central_ev.paths = vec![skills_dir.join("dropped/SKILL.md")];
+        assert!(is_central_only_event(&central_ev, &skills_dir));
+
+        let mut git_only_ev = Event::default();
+        git_only_ev.paths = vec![skills_dir.join(".git/index")];
+        assert!(!is_central_only_event(&git_only_ev, &skills_dir));
+
+        let mut mixed_ev = Event::default();
+        mixed_ev.paths = vec![
+            skills_dir.join("dropped/SKILL.md"),
+            PathBuf::from("/agents/claude/skills/foo/SKILL.md"),
+        ];
+        assert!(!is_central_only_event(&mixed_ev, &skills_dir));
     }
 }

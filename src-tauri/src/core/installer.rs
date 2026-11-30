@@ -181,6 +181,8 @@ pub fn install_skill_dir_to_destination(
 
     sync_engine::ensure_dst_not_inside_src(source, destination)?;
 
+    super::file_watcher::mute_self_writes(destination);
+
     if destination.exists() {
         std::fs::remove_dir_all(destination)
             .with_context(|| format!("Failed to remove existing {:?}", destination))?;

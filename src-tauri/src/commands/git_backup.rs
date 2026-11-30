@@ -1,13 +1,12 @@
 use crate::core::{
     central_repo, error::AppError, git2_engine, git_backup, git_credentials, git_fetcher,
-    github_api, merge, skill_metadata, sync_metadata,
+    github_api, merge, sync_metadata,
 };
 use anyhow::Context;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::State;
-use walkdir::WalkDir;
 
 use crate::core::skill_store::SkillStore;
 
@@ -176,11 +175,13 @@ fn with_url_credentials<T>(
 // commands in this file take, so a backup an agent drives through the CLI
 // ends up like one made in the app.
 
-/// Initialize the backup repo. The library's metadata (tags, presets,
-/// sources) is written first, so the first snapshot carries it.
+/// Initialize the backup repo. Manually copied skills on disk are adopted and
+/// the library's metadata (tags, presets, sources) is written first, so the
+/// first snapshot carries everything cleanly.
 pub fn init_backup_repo(store: &SkillStore) -> anyhow::Result<()> {
     let skills_dir = central_repo::skills_dir();
     git_backup::with_repo_lock("git init", || {
+        sync_metadata::reconcile_disk_skills_unlocked(store)?;
         sync_metadata::write_all_from_db_unlocked(store)?;
         git_backup::init_repo_unlocked(&skills_dir, &effective_device_name(store))
     })
@@ -192,6 +193,7 @@ fn commit_with_metadata_unlocked(
     message: &str,
 ) -> anyhow::Result<()> {
     apply_device_identity(store, skills_dir);
+    sync_metadata::reconcile_disk_skills_unlocked(store)?;
     sync_metadata::write_all_from_db_unlocked(store)?;
     git_backup::commit_all_unlocked(skills_dir, message)
 }
@@ -505,6 +507,8 @@ pub async fn git_backup_pull(
         git_backup::with_repo_lock("git pull", || {
             // Merge commits must carry this device's identity too.
             apply_device_identity(&store, &skills_dir);
+            // Adopt any manually copied skills before P1 commits local state.
+            sync_metadata::reconcile_disk_skills_unlocked(&store)?;
             // Object merge by default since 3d-β; merge_engine=system is the
             // escape hatch back to the line-level git merge.
             let summary = merge::gated_pull_unlocked(&store, &skills_dir)?;
@@ -569,7 +573,9 @@ fn run_sync_blocking(
 ) -> anyhow::Result<SyncOutcome> {
     apply_device_identity(store, skills_dir);
 
-    // Local changes first — they must be safe before any network step.
+    // Local changes first — adopt any manually copied/removed disk skills and
+    // flush metadata before any network step.
+    sync_metadata::reconcile_disk_skills_unlocked(store)?;
     sync_metadata::write_all_from_db_unlocked(store)?;
     // Rebuild the oversized exclusions BEFORE the dirty check: a previously
     // excluded skill that shrank below the limit re-enters the backup by
@@ -1327,79 +1333,67 @@ mod tests {
             .collect();
         assert_eq!(names, vec!["foo".to_string()]);
     }
+
+    #[test]
+    fn sync_adopts_manually_copied_skill_and_syncs_cleanly_to_second_device() {
+        let env = test_env();
+        let remote = env._tmp.path().join("remote.git");
+        assert!(std::process::Command::new("git")
+            .args(["init", "--bare", "--initial-branch=main"])
+            .arg(&remote)
+            .output()
+            .unwrap()
+            .status
+            .success());
+
+        init_backup_repo(&env.store).unwrap();
+        crate::core::git_backup::set_remote_unlocked(&env.skills_dir, remote.to_str().unwrap())
+            .unwrap();
+        crate::core::git_backup::push_unlocked(&env.skills_dir).unwrap();
+
+        // User copies a skill folder straight into skills/ without going through the app UI.
+        std::fs::create_dir_all(env.skills_dir.join("copied-by-hand")).unwrap();
+        std::fs::write(
+            env.skills_dir.join("copied-by-hand/SKILL.md"),
+            "---\nname: Copied By Hand\ndescription: Direct disk copy\n---\n# Hello\n",
+        )
+        .unwrap();
+
+        let outcome = run_sync_blocking(&env.store, &env.skills_dir, "backup").unwrap();
+        assert!(outcome.committed);
+        assert!(outcome.pushed);
+
+        // Device A adopted it into SQLite and committed a valid metadata-paired tree.
+        let device_a_skills = env.store.get_all_skills().unwrap();
+        assert_eq!(device_a_skills.len(), 1);
+        assert_eq!(device_a_skills[0].name, "Copied By Hand");
+
+        let repo_a = git2::Repository::open(&env.skills_dir).unwrap();
+        let head_tree = repo_a.head().unwrap().peel_to_tree().unwrap();
+        crate::core::merge::validate::validate_merged_tree(
+            &repo_a,
+            &head_tree,
+            &std::collections::BTreeSet::new(),
+        )
+        .expect("committed tree with adopted disk skill must pass merge validation");
+
+        // Device B clones the remote and indexes the skill cleanly with the same skill_id.
+        let base_b = env._tmp.path().join("device-b");
+        central_repo::set_test_base_dir_override(Some(base_b.clone()));
+        std::fs::create_dir_all(central_repo::skills_dir()).unwrap();
+        let store_b = SkillStore::new(&base_b.join("test.db")).unwrap();
+
+        clone_backup_unchecked(&store_b, remote.to_str().unwrap(), false).unwrap();
+        let device_b_skills = store_b.get_all_skills().unwrap();
+        assert_eq!(device_b_skills.len(), 1);
+        assert_eq!(device_b_skills[0].id, device_a_skills[0].id);
+        assert_eq!(device_b_skills[0].name, "Copied By Hand");
+    }
 }
 
 pub(crate) fn reconcile_skills_index_unlocked(store: &SkillStore) -> anyhow::Result<()> {
-    sync_metadata::cleanup_temporary_files()?;
-    if sync_metadata::has_complete_skill_snapshot() {
-        sync_metadata::reindex_from_metadata_unlocked(store)?;
-        return Ok(());
-    }
-
     let skills_dir = central_repo::skills_dir();
     std::fs::create_dir_all(&skills_dir)?;
-
-    // Remove stale DB records whose central directories no longer exist.
-    let existing = store.get_all_skills()?;
-    for skill in existing {
-        if !std::path::Path::new(&skill.central_path).exists() {
-            store.delete_skill(&skill.id)?;
-        }
-    }
-
-    // Add missing DB records for directories present in central repo.
-    for entry in WalkDir::new(&skills_dir)
-        .min_depth(1)
-        .max_depth(6)
-        .into_iter()
-        .filter_entry(|e| e.file_name().to_string_lossy() != ".git")
-        .flatten()
-    {
-        let path = entry.path().to_path_buf();
-        if !entry.file_type().is_dir() || !skill_metadata::is_valid_skill_dir(&path) {
-            continue;
-        }
-
-        let central_path = path.to_string_lossy().to_string();
-        if store.get_skill_by_central_path(&central_path)?.is_some() {
-            continue;
-        }
-
-        let meta = crate::core::skill_metadata::parse_skill_md(&path);
-        let inferred_name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "unknown-skill".to_string());
-        let name = meta
-            .name
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(inferred_name);
-        let now = chrono::Utc::now().timestamp_millis();
-
-        let record = crate::core::skill_store::SkillRecord {
-            id: uuid::Uuid::new_v4().to_string(),
-            name,
-            description: meta.description,
-            source_type: "import".to_string(),
-            source_ref: Some(central_path.clone()),
-            source_ref_resolved: None,
-            source_subpath: None,
-            source_branch: None,
-            source_revision: None,
-            remote_revision: None,
-            central_path,
-            content_hash: crate::core::content_hash::hash_directory(&path).ok(),
-            enabled: true,
-            created_at: now,
-            updated_at: now,
-            status: "ok".to_string(),
-            update_status: "local_only".to_string(),
-            last_checked_at: Some(now),
-            last_check_error: None,
-        };
-
-        store.insert_skill(&record)?;
-    }
-
-    sync_metadata::write_all_from_db_unlocked(store)
+    sync_metadata::reconcile_disk_skills_unlocked(store)?;
+    Ok(())
 }

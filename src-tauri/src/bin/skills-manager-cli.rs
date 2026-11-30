@@ -3792,6 +3792,7 @@ fn run_git(
             // merge_engine=system opts out). A raw line merge from this CLI
             // would read as an old-client violation on other devices (§6).
             let dir = central_repo::skills_dir();
+            sync_metadata::reconcile_disk_skills(store)?;
             {
                 let _lock = RepoLock::acquire_foreground("git pull")?;
                 let device = store
@@ -3804,8 +3805,8 @@ fn run_git(
                 let _ = git_backup::configure_device_identity(&dir, &device);
                 merge::gated_pull_unlocked(store, &dir)?;
             }
-            // Reconcile the DB from the merged metadata (takes its own lock).
-            sync_metadata::reindex_from_metadata(store)?;
+            // Reconcile the DB from the merged metadata and disk (takes its own lock).
+            sync_metadata::reconcile_disk_skills(store)?;
             print_json(&git_backup::get_status(&dir)?, json);
         }
         GitCommand::Push => {
