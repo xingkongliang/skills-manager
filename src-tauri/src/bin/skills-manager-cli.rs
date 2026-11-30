@@ -152,6 +152,9 @@ enum SkillsCommand {
         all: bool,
         #[arg(long)]
         force: bool,
+        /// Skip remote upstream probes (git / skillssh) and check only local/import skills on disk
+        #[arg(long)]
+        offline: bool,
     },
     Remove {
         references: Vec<String>,
@@ -1006,8 +1009,9 @@ fn run_skills(args: SkillsArgs, store: &SkillStore, json: bool) -> anyhow::Resul
             reference,
             all,
             force,
+            offline,
         } => {
-            let reports = run_check(store, reference.as_deref(), all, force)?;
+            let reports = run_check(store, reference.as_deref(), all, force, offline)?;
             print_json(&reports, json);
         }
         SkillsCommand::Remove {
@@ -2052,6 +2056,7 @@ fn run_check(
     reference: Option<&str>,
     all: bool,
     force: bool,
+    offline: bool,
 ) -> anyhow::Result<Vec<CheckReport>> {
     let targets = select_skill_ids(store, reference, all)?;
     let proxy_url = store.proxy_url();
@@ -2060,10 +2065,10 @@ fn run_check(
     for skill in targets {
         // Local and import skills are compared with their source folder, as the
         // app does (#590). Website snapshots have nothing to compare against.
-        if !matches!(
-            skill.source_type.as_str(),
-            "git" | "skillssh" | "local" | "import"
-        ) {
+        // In --offline mode, remote sources are skipped without network I/O.
+        let is_remote = matches!(skill.source_type.as_str(), "git" | "skillssh");
+        let is_local = matches!(skill.source_type.as_str(), "local" | "import");
+        if (!is_remote && !is_local) || (offline && is_remote) {
             reports.push(CheckReport {
                 skill_id: skill.id.clone(),
                 name: skill.name.clone(),
@@ -4708,7 +4713,7 @@ mod tests {
         installed.last_checked_at = Some(chrono::Utc::now().timestamp_millis());
         store.insert_skill(&installed).unwrap();
         let check = || {
-            run_check(&store, Some("demo"), false, false)
+            run_check(&store, Some("demo"), false, false, false)
                 .unwrap()
                 .remove(0)
         };
@@ -4724,16 +4729,101 @@ mod tests {
         assert_eq!(check().update_status, "source_missing");
 
         store.insert_skill(&record("imported", "import")).unwrap();
-        let report = run_check(&store, Some("imported"), false, false)
+        let report = run_check(&store, Some("imported"), false, false, false)
             .unwrap()
             .remove(0);
         assert_eq!(report.update_status, "source_missing");
 
         store.insert_skill(&record("site", "well-known")).unwrap();
-        let report = run_check(&store, Some("site"), false, true)
+        let report = run_check(&store, Some("site"), false, true, false)
             .unwrap()
             .remove(0);
         assert!(report.skipped);
+    }
+
+    #[test]
+    fn check_offline_skips_remote_sources_and_checks_local_skills() {
+        let parsed = Cli::try_parse_from([
+            "skills-manager-cli",
+            "skills",
+            "check",
+            "--all",
+            "--offline",
+        ])
+        .unwrap();
+        match parsed.command {
+            Command::Skills {
+                action: SkillsCommand::Check { all, offline, .. },
+            } => {
+                assert!(all);
+                assert!(offline);
+            }
+            _ => panic!("expected SkillsCommand::Check"),
+        }
+
+        let tmp = tempdir().unwrap();
+        let store = SkillStore::new(&tmp.path().join("skills.db")).unwrap();
+        let source = tmp.path().join("work/demo");
+        let central = tmp.path().join("central/demo");
+        for dir in [&source, &central] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("SKILL.md"), "---\nname: demo\n---\n").unwrap();
+        }
+        let hash = installer::hash_local_source(&source).unwrap();
+        let base_record = |id: &str, source_type: &str, source_ref: &str| SkillRecord {
+            id: id.to_string(),
+            name: id.to_string(),
+            description: None,
+            source_type: source_type.to_string(),
+            source_ref: Some(source_ref.to_string()),
+            source_ref_resolved: None,
+            source_subpath: None,
+            source_branch: None,
+            source_revision: None,
+            remote_revision: None,
+            central_path: central.with_file_name(id).to_string_lossy().to_string(),
+            content_hash: Some(hash.clone()),
+            enabled: true,
+            created_at: 1,
+            updated_at: 1,
+            status: "ok".to_string(),
+            update_status: "unknown".to_string(),
+            last_checked_at: None,
+            last_check_error: None,
+        };
+
+        let mut local_skill = base_record("demo", "local", &source.to_string_lossy());
+        local_skill.update_status = "local_only".to_string();
+        store.insert_skill(&local_skill).unwrap();
+
+        let mut git_skill = base_record("remote-git", "git", "https://127.0.0.1:1/nonexistent.git");
+        git_skill.update_status = "up_to_date".to_string();
+        store.insert_skill(&git_skill).unwrap();
+
+        let mut skillssh_skill = base_record("remote-skillssh", "skillssh", "owner/repo");
+        skillssh_skill.update_status = "error".to_string();
+        skillssh_skill.last_check_error = Some("previous network error".to_string());
+        store.insert_skill(&skillssh_skill).unwrap();
+
+        let reports = run_check(&store, None, true, false, true).unwrap();
+        assert_eq!(reports.len(), 3);
+
+        let local_report = reports.iter().find(|r| r.skill_id == "demo").unwrap();
+        assert!(!local_report.skipped);
+        assert_eq!(local_report.update_status, "up_to_date");
+
+        let git_report = reports.iter().find(|r| r.skill_id == "remote-git").unwrap();
+        assert!(git_report.skipped);
+        assert_eq!(git_report.update_status, "up_to_date");
+        assert!(git_report.last_check_error.is_none());
+
+        let skillssh_report = reports.iter().find(|r| r.skill_id == "remote-skillssh").unwrap();
+        assert!(skillssh_report.skipped);
+        assert_eq!(skillssh_report.update_status, "error");
+        assert_eq!(
+            skillssh_report.last_check_error.as_deref(),
+            Some("previous network error")
+        );
     }
 }
 
