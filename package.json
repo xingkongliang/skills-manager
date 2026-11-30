@@ -11,12 +11,13 @@
     "lint": "eslint . && node scripts/check-ui-spec.mjs && node scripts/check-i18n.mjs",
     "preview": "vite preview",
     "release:prepare": "node scripts/prepare-release.mjs",
-    "tauri": "tauri",
-    "tauri:dev": "tauri dev --config src-tauri/tauri.dev.conf.json",
-    "tauri:build": "tauri build",
+    "tauri": "node scripts/run-tauri.mjs",
+    "tauri:dev": "node scripts/run-tauri.mjs dev --config src-tauri/tauri.dev.conf.json",
+    "tauri:build": "node scripts/run-tauri.mjs build",
     "cli": "node scripts/run-rust-cli.mjs cli",
     "cli:build": "node scripts/run-rust-cli.mjs build",
-    "cli:install": "node scripts/run-rust-cli.mjs install"
+    "cli:install": "node scripts/run-rust-cli.mjs install",
+    "rust:test": "node scripts/run-rust-cli.mjs test"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",

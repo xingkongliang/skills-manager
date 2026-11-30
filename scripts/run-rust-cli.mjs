@@ -1,26 +1,36 @@
 import { existsSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { resolveRustToolchainEnv } from './rust-toolchain.mjs';
+
+let env;
+try {
+  env = resolveRustToolchainEnv(process.env);
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(1);
+}
 
 function canRun(command, args = ['--version']) {
-  const result = spawnSync(command, args, { stdio: 'ignore' });
+  const result = spawnSync(command, args, { stdio: 'ignore', env });
   return result.status === 0;
 }
 
 function resolveCargo() {
-  if (process.env.CARGO && existsSync(process.env.CARGO)) {
-    return process.env.CARGO;
+  if (env.CARGO && existsSync(env.CARGO)) {
+    return env.CARGO;
   }
 
   if (canRun('cargo')) {
     return 'cargo';
   }
 
-  const rustupCheck = spawnSync('rustup', ['which', 'rustc'], { encoding: 'utf8' });
+  const rustupCheck = spawnSync('rustup', ['which', 'rustc'], { encoding: 'utf8', env });
   if (rustupCheck.status === 0) {
     const rustcPath = rustupCheck.stdout.trim();
     if (rustcPath) {
-      const cargoPath = join(dirname(rustcPath), 'cargo');
+      const cargoName = process.platform === 'win32' ? 'cargo.exe' : 'cargo';
+      const cargoPath = join(dirname(rustcPath), cargoName);
       if (existsSync(cargoPath)) {
         return cargoPath;
       }
@@ -43,7 +53,9 @@ const cargoArgs =
       ? ['build', ...baseArgs]
       : mode === 'install'
         ? ['install', '--path', 'src-tauri', '--bin', 'skills-manager-cli', '--locked', '--force']
-        : null;
+        : mode === 'test'
+          ? ['test', '--manifest-path', 'src-tauri/Cargo.toml', ...extraArgs]
+          : null;
 
 if (!cargoArgs) {
   console.error(`unknown mode: ${mode}`);
@@ -53,8 +65,8 @@ if (!cargoArgs) {
 const result = spawnSync(cargo, cargoArgs, {
   stdio: 'inherit',
   env: {
-    ...process.env,
-    PATH: `${dirname(cargo)}${delimiter}${process.env.PATH ?? ''}`,
+    ...env,
+    PATH: `${dirname(cargo)}${delimiter}${env.PATH ?? ''}`,
   },
 });
 
