@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.46.2] - 2026-12-01
+
+### Release Overview
+- The sidebar shows the distributor mark of this build next to Settings.
+
+### User-facing
+- **Distributor mark** — The Settings row at the bottom of the sidebar now shows "雷动众联" on its right. It is fixed text for this build rather than a translated label, sits at 12px in the muted colour, and stays clear of the amber update dot.
+
+### Developer & Governance
+- The mark is a plain `<span>` in `Sidebar.tsx`, deliberately outside i18n: it identifies who distributes this build and must not change with the UI language.
 ## [1.46.1] - 2026-12-01
 
 ### Release Overview
