@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.46.0] - 2026-12-01
+
+### Release Overview
+- The skill library can be sorted, installing from a Git repository keeps the repositories you have used, and updates are served from this fork.
+
+### User-facing
+- **Sort the skill library** — The toolbar gains a sort menu: by name (default, ascending), creation time or last update, each in either direction. A "prioritize enabled" switch keeps the skills enabled in the current preset first; turn it off and the whole list follows the sort. The choice is remembered between launches.
+- **Recent repositories when installing from Git** — The Git install flow keeps a history of repositories you have used, with how many skills each holds and how many are already installed, so you can reopen one and import only what is new. The preview also shows the repository's total skill count next to the selected count.
+
+### Developer & Governance
+- Update checks and the updater manifest now point at the `1058817442/skills-manager` fork, and the updater trusts a new minisign key. Installs that still carry the previous key cannot update in place.
+- `scripts/prepare-release.mjs` now accepts a CRLF `src-tauri/Cargo.lock`, so the release script runs on a Windows checkout.
 ## [1.45.0] - 2026-11-14
 
 ### Release Overview
