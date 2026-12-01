@@ -170,18 +170,51 @@ pub async fn open_central_repo_folder() -> Result<(), AppError> {
     .await?
 }
 
+/// Owner/repo of the release feed the updater is configured to use.
+///
+/// Read from `plugins.updater.endpoints` in the effective app config, so a fork
+/// only overrides its config (see `tauri.fork.conf.json`) and the version check
+/// here keeps talking about the same repository as the installer. Falls back to
+/// the upstream repository when no GitHub endpoint is configured.
+fn release_repo(app: &tauri::AppHandle) -> (String, String) {
+    const DEFAULT: (&str, &str) = ("xingkongliang", "skills-manager");
+    let endpoint = app
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|updater| updater.get("endpoints"))
+        .and_then(|endpoints| endpoints.as_array())
+        .and_then(|endpoints| endpoints.first())
+        .and_then(|endpoint| endpoint.as_str());
+
+    if let Some(rest) = endpoint.and_then(|url| url.strip_prefix("https://github.com/")) {
+        let mut parts = rest.split('/');
+        if let (Some(owner), Some(repo)) = (parts.next(), parts.next()) {
+            if !owner.is_empty() && !repo.is_empty() {
+                return (owner.to_string(), repo.to_string());
+            }
+        }
+    }
+
+    (DEFAULT.0.to_string(), DEFAULT.1.to_string())
+}
+
 #[tauri::command]
 pub async fn check_app_update(
     app: tauri::AppHandle,
     store: State<'_, Arc<SkillStore>>,
 ) -> Result<AppUpdateInfo, AppError> {
     let current_version = app.config().version.clone().unwrap_or_default();
+    let (owner, repo) = release_repo(&app);
+    let releases_api = format!("https://api.github.com/repos/{owner}/{repo}/releases/latest");
+    let releases_page = format!("https://github.com/{owner}/{repo}/releases");
     let proxy_url = store.proxy_url();
     tauri::async_runtime::spawn_blocking(move || {
         let client = skillssh_api::build_http_client(proxy_url.as_deref(), 15);
 
         let resp: serde_json::Value = client
-            .get("https://api.github.com/repos/xingkongliang/skills-manager/releases/latest")
+            .get(releases_api.as_str())
             .send()
             .map_err(|e| AppError::network(format!("Network error: {e}")))?
             .json()
@@ -193,7 +226,7 @@ pub async fn check_app_update(
         let latest_version = tag.strip_prefix('v').unwrap_or(tag).to_string();
         let release_url = resp["html_url"]
             .as_str()
-            .unwrap_or("https://github.com/xingkongliang/skills-manager/releases")
+            .unwrap_or(releases_page.as_str())
             .to_string();
 
         let has_update = version_gt(&latest_version, &current_version);
