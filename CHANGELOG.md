@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.46.1] - 2026-12-01
+
+### Release Overview
+- The in-app update check no longer fails when GitHub's anonymous API quota is used up.
+
+### User-facing
+- **"Check for updates" works even when GitHub's API is rate limited** — The check used to call GitHub's REST API, which allows 60 requests per hour per IP; once that quota was gone (shared and NAT addresses reach it quickly) the app reported "auto update failed" although the release was fine. It now reads the signed update manifest that the installer itself uses — a release asset served from a CDN, with no such quota — and only falls back to the API if that document cannot be read.
+- **A clearer message when the check really fails** — A failed check now says "Could not check for updates. Please try again later." instead of the install-failure text that announced a redirect to the download page.
+
+### Developer & Governance
+- `check_app_update` derives both the repository and the manifest URL from the configured updater endpoint (`tauri.fork.conf.json`), so a fork no longer needs to patch this command.
 ## [1.46.0] - 2026-12-01
 
 ### Release Overview
