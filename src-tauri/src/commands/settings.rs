@@ -170,6 +170,20 @@ pub async fn open_central_repo_folder() -> Result<(), AppError> {
     .await?
 }
 
+/// The updater endpoint from the effective app config (`tauri.conf.json` plus
+/// any `--config` overlay such as `tauri.fork.conf.json`).
+fn updater_endpoint(app: &tauri::AppHandle) -> Option<String> {
+    app.config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|updater| updater.get("endpoints"))
+        .and_then(|endpoints| endpoints.as_array())
+        .and_then(|endpoints| endpoints.first())
+        .and_then(|endpoint| endpoint.as_str())
+        .map(str::to_string)
+}
+
 /// Owner/repo of the release feed the updater is configured to use.
 ///
 /// Read from `plugins.updater.endpoints` in the effective app config, so a fork
@@ -178,17 +192,10 @@ pub async fn open_central_repo_folder() -> Result<(), AppError> {
 /// the upstream repository when no GitHub endpoint is configured.
 fn release_repo(app: &tauri::AppHandle) -> (String, String) {
     const DEFAULT: (&str, &str) = ("xingkongliang", "skills-manager");
-    let endpoint = app
-        .config()
-        .plugins
-        .0
-        .get("updater")
-        .and_then(|updater| updater.get("endpoints"))
-        .and_then(|endpoints| endpoints.as_array())
-        .and_then(|endpoints| endpoints.first())
-        .and_then(|endpoint| endpoint.as_str());
 
-    if let Some(rest) = endpoint.and_then(|url| url.strip_prefix("https://github.com/")) {
+    let endpoint = updater_endpoint(app);
+    if let Some(rest) = endpoint.as_deref().and_then(|url| url.strip_prefix("https://github.com/"))
+    {
         let mut parts = rest.split('/');
         if let (Some(owner), Some(repo)) = (parts.next(), parts.next()) {
             if !owner.is_empty() && !repo.is_empty() {
@@ -200,6 +207,36 @@ fn release_repo(app: &tauri::AppHandle) -> (String, String) {
     (DEFAULT.0.to_string(), DEFAULT.1.to_string())
 }
 
+/// Version advertised by the signed update manifest the installer itself reads.
+///
+/// That file is a release asset served from a CDN, so - unlike the REST API -
+/// it is not subject to the 60-requests-per-hour anonymous limit that made the
+/// check report "auto update failed" whenever the IP had used up its quota.
+fn manifest_update(
+    client: &reqwest::blocking::Client,
+    endpoint: &str,
+    current_version: &str,
+    releases_page: &str,
+) -> Option<AppUpdateInfo> {
+    let resp = client.get(endpoint).send().ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let manifest: serde_json::Value = resp.json().ok()?;
+    let version = manifest["version"].as_str()?.trim();
+    let latest_version = version.strip_prefix('v').unwrap_or(version);
+    if latest_version.is_empty() {
+        return None;
+    }
+
+    Some(AppUpdateInfo {
+        has_update: version_gt(latest_version, current_version),
+        current_version: current_version.to_string(),
+        latest_version: latest_version.to_string(),
+        release_url: releases_page.to_string(),
+    })
+}
+
 #[tauri::command]
 pub async fn check_app_update(
     app: tauri::AppHandle,
@@ -207,12 +244,22 @@ pub async fn check_app_update(
 ) -> Result<AppUpdateInfo, AppError> {
     let current_version = app.config().version.clone().unwrap_or_default();
     let (owner, repo) = release_repo(&app);
+    let endpoint = updater_endpoint(&app);
     let releases_api = format!("https://api.github.com/repos/{owner}/{repo}/releases/latest");
     let releases_page = format!("https://github.com/{owner}/{repo}/releases");
     let proxy_url = store.proxy_url();
     tauri::async_runtime::spawn_blocking(move || {
         let client = skillssh_api::build_http_client(proxy_url.as_deref(), 15);
 
+        // Preferred: the signed manifest the installer itself reads. No API quota.
+        if let Some(endpoint) = endpoint.as_deref() {
+            if let Some(info) = manifest_update(&client, endpoint, &current_version, &releases_page)
+            {
+                return Ok(info);
+            }
+        }
+
+        // Fallback: the anonymous REST API, which is rate limited per IP (60/hour).
         let resp: serde_json::Value = client
             .get(releases_api.as_str())
             .send()

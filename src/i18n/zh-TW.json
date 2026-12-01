@@ -695,6 +695,7 @@
     "viewUpdate": "查看",
     "updateRelocate": "請先把 Skills Manager 移到「應用程式」資料夾，並從那裡啟動，才能在應用內更新。",
     "updateError": "自動更新失敗，正在跳轉下載頁…",
+    "checkUpdateError": "檢查更新失敗，請稍後再試",
     "reportIssue": "回報問題",
     "reportIssueHint": "複製應用 / 系統資訊和最近日誌摘要到剪貼簿並開啟新的 GitHub issue",
     "reportIssueExportHint": "如果問題複雜，請點擊設定 → 關於中的「匯出日誌」按鈕，把產生的 zip 拖到 issue 附件區。",

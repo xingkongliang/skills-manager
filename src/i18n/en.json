@@ -731,6 +731,7 @@
     "viewUpdate": "View",
     "updateRelocate": "Move Skills Manager to your Applications folder and open it from there to update in place.",
     "updateError": "Auto-update failed. Opening download page…",
+    "checkUpdateError": "Could not check for updates. Please try again later.",
     "reportIssue": "Report Issue",
     "reportIssueHint": "Copy app/OS info and recent log excerpt to clipboard and open a new GitHub issue",
     "reportIssueExportHint": "If the issue is complex, click 'Export Logs' in Settings → About and attach the zip to this issue.",

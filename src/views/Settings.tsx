@@ -726,7 +726,7 @@ export function Settings() {
         toast.success(t("settings.noUpdate"));
       }
     } catch {
-      toast.error(t("settings.updateError"));
+      toast.error(t("settings.checkUpdateError"));
     } finally {
       setCheckingUpdate(false);
     }

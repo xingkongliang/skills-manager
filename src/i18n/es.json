@@ -813,6 +813,7 @@
     "trayIconOffHint": "El icono de la bandeja está oculto, por lo que cerrar la ventana cerrará la aplicación.",
     "updateAvailable": "¡Nueva versión {{version}} disponible!",
     "updateError": "Error en la actualización automática. Abriendo página de descarga…",
+    "checkUpdateError": "No se pudo comprobar si hay actualizaciones. Inténtalo más tarde.",
     "updateRelocate": "Mueve Skills Manager a tu carpeta de Aplicaciones y ábrelo desde allí para actualizarlo directamente.",
     "version": "Skills Manager {{version}}",
     "viewUpdate": "Ver",
