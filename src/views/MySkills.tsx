@@ -120,6 +120,7 @@ function SortableSkillItem({
   const handle = !disabled ? (
     <div
       ref={setActivatorNodeRef}
+      {...attributes}
       {...listeners}
       onClick={(e) => e.stopPropagation()}
       title={handleTitle}
@@ -133,7 +134,7 @@ function SortableSkillItem({
   ) : null;
 
   return (
-    <div ref={setNodeRef} style={style} {...attributes} className={cn("h-full", className)}>
+    <div ref={setNodeRef} style={style} className={cn("h-full", className)}>
       {children(handle)}
     </div>
   );
@@ -1575,7 +1576,7 @@ export function MySkills() {
                       : undefined
                   }
                   handleTitle={t("mySkills.dragToReorder")}
-                  handleClassName="absolute inset-0 flex cursor-grab items-center justify-center rounded-md text-faint opacity-0 transition-opacity hover:text-muted group-hover:opacity-100 active:cursor-grabbing"
+                  handleClassName="absolute inset-0 flex cursor-grab items-center justify-center rounded-md text-faint opacity-0 transition-opacity hover:text-muted group-hover:opacity-100 focus:opacity-100 active:cursor-grabbing"
                 >
                 {(dragHandle) => (
                 <div
@@ -1757,7 +1758,7 @@ export function MySkills() {
                 disabled={!canDrag}
                 className={menuSkillId === skill.id ? "relative z-30" : undefined}
                 handleTitle={t("mySkills.dragToReorder")}
-                handleClassName="absolute inset-0 flex cursor-grab items-center justify-center rounded-md text-faint opacity-0 transition-opacity hover:text-muted group-hover:opacity-100 active:cursor-grabbing"
+                handleClassName="absolute inset-0 flex cursor-grab items-center justify-center rounded-md text-faint opacity-0 transition-opacity hover:text-muted group-hover:opacity-100 focus:opacity-100 active:cursor-grabbing"
               >
               {(dragHandle) => (
               <div
