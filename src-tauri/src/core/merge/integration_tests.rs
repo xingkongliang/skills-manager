@@ -105,6 +105,15 @@ impl Env {
 }
 
 impl Device {
+    fn set_installed_name(&self, id: &str, name: &str) {
+        let mut meta = self.meta_of(id).unwrap();
+        meta.name = Some(name.to_string());
+        std::fs::write(
+            self.skills.join(format!(".skills-manager/skills/{id}.json")),
+            sync_metadata::canonical_json_bytes(&meta).unwrap(),
+        ).unwrap();
+    }
+
     fn activate(&self) {
         central_repo::set_test_base_dir_override(Some(self.base.clone()));
     }
@@ -120,6 +129,7 @@ impl Device {
         let meta = SkillMetaFile {
             schema_version: 1,
             skill_id: id.to_string(),
+            name: None,
             path: path.to_string(),
             path_key: sync_metadata::path_key(path),
             enabled,
@@ -386,6 +396,7 @@ fn resolve_use_remote_adopts_pinned_version() {
     let (a, b) = seeded_pair(&env);
     b.activate();
     b.write_skill("skill-1", "alpha", "edited on B");
+    b.set_installed_name("skill-1", "custom-installed-name");
     b.commit("edit on B");
     b.push();
     a.activate();
@@ -395,9 +406,12 @@ fn resolve_use_remote_adopts_pinned_version() {
 
     a.activate();
     resolve_conflict_unlocked(&a.store, &a.skills, "skill-1", ResolveAction::UseRemote).unwrap();
+    a.reindex();
     assert_eq!(a.skill_md("alpha"), "edited on B");
     let meta = a.meta_of("skill-1").unwrap();
     assert_eq!(meta.path, "alpha");
+    assert_eq!(meta.name.as_deref(), Some("custom-installed-name"));
+    assert_eq!(a.store.get_skill_by_id("skill-1").unwrap().unwrap().name, "custom-installed-name");
     assert!(a.store.list_pending_conflicts().unwrap().is_empty());
     // Clean tree: everything was committed by the resolution.
     assert!(!git_backup::has_uncommitted_changes(&a.skills).unwrap());
@@ -451,6 +465,7 @@ fn resolve_keep_both_duplicates_under_device_suffix() {
     let (a, b) = seeded_pair(&env);
     b.activate();
     b.write_skill("skill-1", "alpha", "edited on B");
+    b.set_installed_name("skill-1", "custom-installed-name");
     b.commit("edit on B");
     b.push();
     a.activate();
@@ -460,6 +475,7 @@ fn resolve_keep_both_duplicates_under_device_suffix() {
 
     a.activate();
     resolve_conflict_unlocked(&a.store, &a.skills, "skill-1", ResolveAction::KeepBoth).unwrap();
+    a.reindex();
     // Local version untouched; theirs extracted next to it with a new id.
     assert_eq!(a.skill_md("alpha"), "edited on A");
     let dup = a.skills.join("alpha (Device B)");
@@ -478,6 +494,8 @@ fn resolve_keep_both_duplicates_under_device_suffix() {
     assert_eq!(metas.len(), 2);
     let dup_meta = metas.iter().find(|m| m.skill_id != "skill-1").unwrap();
     assert_eq!(dup_meta.path, "alpha (Device B)");
+    assert_eq!(dup_meta.name.as_deref(), Some("custom-installed-name"));
+    assert_eq!(a.store.get_skill_by_id(&dup_meta.skill_id).unwrap().unwrap().name, "custom-installed-name");
     assert!(a.store.list_pending_conflicts().unwrap().is_empty());
     assert!(!git_backup::has_uncommitted_changes(&a.skills).unwrap());
 }

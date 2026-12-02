@@ -617,6 +617,7 @@ mod tests {
             let meta = crate::core::sync_metadata::SkillMetaFile {
                 schema_version: 1,
                 skill_id: "skill-1".to_string(),
+                name: None,
                 path: "alpha".to_string(),
                 path_key: "alpha".to_string(),
                 enabled: true,
