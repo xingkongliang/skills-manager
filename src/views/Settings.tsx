@@ -208,7 +208,7 @@ export function Settings() {
   const [editingIconFor, setEditingIconFor] = useState<string | null>(null);
   const [showMoreAgents, setShowMoreAgents] = useState(false);
 
-  const GITHUB_URL = "https://github.com/xingkongliang/skills-manager";
+  const GITHUB_URL = "https://github.com/1058817442/skills-manager";
   const WEBSITE_URL = "https://skillsmanager.dev";
 
   const startEditPath = useCallback((key: string, currentPath: string) => {
@@ -726,7 +726,7 @@ export function Settings() {
         toast.success(t("settings.noUpdate"));
       }
     } catch {
-      toast.error(t("settings.updateError"));
+      toast.error(t("settings.checkUpdateError"));
     } finally {
       setCheckingUpdate(false);
     }

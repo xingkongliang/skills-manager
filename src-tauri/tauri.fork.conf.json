@@ -1,0 +1,10 @@
+{
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDU4MTNDMUY1QjMzMDAzQUQKUldTdEF6Q3o5Y0VUV1B3Z1NEYTBlcG9GUjZHNXR4c3hpSFR3ZzFyMDZ5YjZkVjRvSEdlMHBBY24K",
+      "endpoints": [
+        "https://github.com/1058817442/skills-manager/releases/latest/download/latest.json"
+      ]
+    }
+  }
+}
