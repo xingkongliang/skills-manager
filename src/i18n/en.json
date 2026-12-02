@@ -372,7 +372,8 @@
       "available": "Update available",
       "error": "Check failed",
       "localOnly": "Local source",
-      "sourceMissing": "Source missing"
+      "sourceMissing": "Source missing",
+      "sourceGone": "Upstream removed"
     },
     "updateActions": {
       "check": "Check",
@@ -438,6 +439,7 @@
     "selectHint": "Click skills to select",
     "batchUpdate": "Update {{count}}",
     "batchUpdated": "{{count}} skills refreshed",
+    "batchSourceGone": "{{count}} skills removed upstream; local copies kept",
     "batchAlreadyUpToDate": "{{count}} skills already up to date",
     "batchUpdateFailed": "{{count}} skills failed to refresh",
     "deleteSelected": "Delete {{count}}",

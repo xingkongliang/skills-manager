@@ -283,17 +283,22 @@ function SkillDetailPanelContent({
   }));
 
   const statusBadge =
-    skill.update_status === "source_missing"
-      ? t("mySkills.updateStatus.sourceMissing")
-      : skill.update_status === "error"
-        ? t("mySkills.updateStatus.error")
-        : null;
+    skill.update_status === "source_gone"
+      ? t("mySkills.updateStatus.sourceGone")
+      : skill.update_status === "source_missing"
+        ? t("mySkills.updateStatus.sourceMissing")
+        : skill.update_status === "error"
+          ? t("mySkills.updateStatus.error")
+          : null;
   const showUpdatePill = skill.update_status === "update_available" && !!canRefresh && !!onRefresh;
 
   const actions = (
     <>
       {statusBadge && (
-        <span className="rounded-full bg-danger-bg px-2 py-0.5 text-[11px] font-medium text-danger">
+        <span className={cn(
+          "rounded-full px-2 py-0.5 text-[11px] font-medium",
+          skill.update_status === "source_gone" ? "bg-surface-active text-muted" : "bg-danger-bg text-danger",
+        )}>
           {statusBadge}
         </span>
       )}

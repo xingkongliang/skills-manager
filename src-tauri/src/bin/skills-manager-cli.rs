@@ -625,6 +625,7 @@ struct InstallReport {
 
 #[derive(Debug, Serialize)]
 struct UpdateReport {
+    update_status: String,
     skill_id: String,
     name: String,
     source_type: String,
@@ -1978,10 +1979,24 @@ fn run_update(
     let mut reports = Vec::new();
 
     for skill in targets {
+        if all && skill.update_status == "source_gone" {
+            reports.push(UpdateReport {
+                update_status: skill.update_status.clone(),
+                skill_id: skill.id.clone(),
+                name: skill.name.clone(),
+                source_type: skill.source_type.clone(),
+                refreshed: false,
+                error: None,
+                skipped: true,
+                held_back_removals: Vec::new(),
+            });
+            continue;
+        }
         let report = match skill.source_type.as_str() {
             "git" | "skillssh" => {
                 match cmd::update_git_skill_internal(store, &skill.id, proxy_url.as_deref(), None, None) {
                     Ok(r) => UpdateReport {
+                        update_status: r.skill.update_status.clone(),
                         skill_id: skill.id.clone(),
                         name: skill.name.clone(),
                         source_type: skill.source_type.clone(),
@@ -1995,6 +2010,7 @@ fn run_update(
                             .collect(),
                     },
                     Err(e) => UpdateReport {
+                        update_status: "error".to_string(),
                         skill_id: skill.id.clone(),
                         name: skill.name.clone(),
                         source_type: skill.source_type.clone(),
@@ -2007,6 +2023,7 @@ fn run_update(
             }
             "local" | "import" => match cmd::reimport_local_skill_internal(store, &skill.id, None) {
                 Ok(r) => UpdateReport {
+                    update_status: r.skill.update_status.clone(),
                     skill_id: skill.id.clone(),
                     name: skill.name.clone(),
                     source_type: skill.source_type.clone(),
@@ -2020,6 +2037,7 @@ fn run_update(
                         .collect(),
                 },
                 Err(e) => UpdateReport {
+                    update_status: "error".to_string(),
                     skill_id: skill.id.clone(),
                     name: skill.name.clone(),
                     source_type: skill.source_type.clone(),
@@ -2030,6 +2048,7 @@ fn run_update(
                 },
             },
             other => UpdateReport {
+                update_status: skill.update_status.clone(),
                 skill_id: skill.id.clone(),
                 name: skill.name.clone(),
                 source_type: skill.source_type.clone(),
@@ -4633,6 +4652,7 @@ mod tests {
 
         // A held-back update is reported, not failed.
         let held_back = UpdateReport {
+            update_status: "update_available".to_string(),
             skill_id: "x".to_string(),
             name: "x".to_string(),
             source_type: "git".to_string(),
@@ -4642,6 +4662,45 @@ mod tests {
             held_back_removals: vec!["library: notes.md".to_string()],
         };
         assert!(update_outcome(&[held_back]).is_ok());
+    }
+
+    #[test]
+    fn update_all_skips_terminal_sources_and_reports_the_state() {
+        let tmp = tempdir().unwrap();
+        let store = SkillStore::new(&tmp.path().join("skills.db")).unwrap();
+        store
+            .insert_skill(&SkillRecord {
+                id: "gone".into(),
+                name: "gone".into(),
+                description: None,
+                source_type: "git".into(),
+                source_ref: Some("file:///missing".into()),
+                source_ref_resolved: None,
+                source_subpath: Some("skills/gone".into()),
+                source_branch: None,
+                source_revision: None,
+                remote_revision: None,
+                central_path: tmp.path().join("gone").display().to_string(),
+                content_hash: None,
+                enabled: true,
+                created_at: 1,
+                updated_at: 1,
+                status: "ok".into(),
+                update_status: "source_gone".into(),
+                last_checked_at: Some(1),
+                last_check_error: None,
+            })
+            .unwrap();
+        let reports = run_update(&store, None, true).unwrap();
+        assert_eq!(reports.len(), 1);
+        let json = serde_json::to_value(&reports[0]).unwrap();
+        assert_eq!(json["update_status"], "source_gone");
+        assert_eq!(json["skipped"], true);
+        assert_eq!(json["refreshed"], false);
+        assert!(json["error"].is_null());
+        assert!(update_outcome(&reports).is_ok());
+        let check = run_check(&store, None, true, false).unwrap();
+        assert_eq!(check[0].update_status, "source_gone");
     }
 
     /// A dry run has to fail where the real run fails; it used to preview a

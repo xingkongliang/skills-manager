@@ -161,6 +161,10 @@ Each result has `install_ref` (paste straight into `skills install`), `installs`
 
 If any skill fails to update, `update` exits non-zero with the usual error envelope on stderr; the per-skill reports still go to stdout, each failed one with its `error`, and the skills that did update stay updated. Naming a website skill is such a failure; `--all` passes over it instead.
 
+Git updates that finish looking for a skill (including the skills.sh locator fallback) and confirm it is absent now return `update_status: "source_gone"`, `refreshed: false`, and `error: null`. This is a terminal source state, not a successful refresh or an update failure; the local copy and source binding are kept. Previously this case returned a non-null `error` and failed the command. Scripts must read `update_status` rather than infer "up to date" from `refreshed: false`. Every update report now includes `update_status`.
+
+Background checks and automatic updates skip these skills. `skills update --all` reports them with `skipped: true`. Ordinary `skills check` preserves the state; `skills check --force` explicitly retries the revision check, and `skills update <ref>` retries the full lookup and can recover a moved or restored skill. A revision-only check does not itself prove deletion or locator recovery. Network failures, unsafe paths, and unresolved symbolic links remain errors.
+
 `check` is the dry-run partner of `update`. A skill installed from a local folder is compared with that folder, not with any Git remote: `update_available` means the folder changed since it was imported, and `source_missing` means the folder is gone. This check always runs; the cache that spares Git remotes a round-trip within an hour (bypass it with `--force`) does not apply to it. Website skills have nothing to compare against and come back `skipped: true`.
 
 **An update replaces the skill's directory wholesale**, so anything written inside it that the new version does not have would be destroyed. When the CLI detects that, it applies nothing and reports the paths instead:

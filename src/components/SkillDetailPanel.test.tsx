@@ -267,3 +267,9 @@ describe("SkillDetailPanel source loading", () => {
     expect(document.body.textContent).not.toContain("mySkills.detail.fileNotFound");
   });
 });
+
+it("labels an upstream removal without offering it as an update", async () => {
+  await render(true, { ...gitSkill, update_status: "source_gone" });
+  expect(document.body.textContent).toContain("mySkills.updateStatus.sourceGone");
+  expect(document.body.textContent).not.toContain("mySkills.updateActions.alreadyUpToDate");
+});
