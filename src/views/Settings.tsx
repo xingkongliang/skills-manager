@@ -189,6 +189,8 @@ export function Settings() {
   const [proxyInput, setProxyInput] = useState("");
   const [proxySaving, setProxySaving] = useState(false);
   const [textSize, setTextSize] = useState("default");
+  const [customDescriptions, setCustomDescriptions] = useState<boolean | null>(null);
+  const [savingCustomDescriptions, setSavingCustomDescriptions] = useState(false);
   const [autoUpdateInterval, setAutoUpdateInterval] = useState("off");
   const [autoUpdateApply, setAutoUpdateApply] = useState("off");
   const [autoUpdateLastRun, setAutoUpdateLastRun] = useState<string | null>(null);
@@ -375,6 +377,9 @@ export function Settings() {
       const normalized = (v ?? "true").trim().toLowerCase();
       setShowTrayIcon(!(normalized === "false" || normalized === "0" || normalized === "no" || normalized === "off"));
     });
+    api.getSettings(api.CUSTOM_SKILL_DESCRIPTIONS_SETTING)
+      .then((value) => setCustomDescriptions(value === "true"))
+      .catch(() => setCustomDescriptions(false));
     api.getSettings("text_size").then((v) => { if (v) { setTextSize(v); applyTextSize(v); } });
     api.getSettings("auto_update_check_interval").then((v) => { if (v) setAutoUpdateInterval(v); });
     api.getSettings("auto_update_apply").then((v) => { if (v) setAutoUpdateApply(v); });
@@ -1527,6 +1532,31 @@ export function Settings() {
                   );
                 })}
               </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 px-5 py-4">
+              <div className="min-w-0 flex-1">
+                <h3 className="text-[14px] font-semibold text-primary">{t("settings.customSkillDescriptions")}</h3>
+                <p className="mt-0.5 text-[12px] text-muted">{t("settings.customSkillDescriptionsDesc")}</p>
+              </div>
+              <ToggleSwitch
+                checked={customDescriptions === true}
+                disabled={customDescriptions === null}
+                loading={savingCustomDescriptions}
+                title={t("settings.customSkillDescriptions")}
+                onChange={async () => {
+                  const next = !customDescriptions;
+                  setSavingCustomDescriptions(true);
+                  try {
+                    await api.setSettings(api.CUSTOM_SKILL_DESCRIPTIONS_SETTING, String(next));
+                    setCustomDescriptions(next);
+                  } catch (error) {
+                    toast.error(getErrorMessage(error, t("common.error")));
+                  } finally {
+                    setSavingCustomDescriptions(false);
+                  }
+                }}
+              />
             </div>
 
             {/* Text size */}

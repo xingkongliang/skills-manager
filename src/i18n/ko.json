@@ -234,6 +234,8 @@
     "hint": "사이드바의 백업 페이지에서 언제든 백업을 연결하거나 복원할 수 있습니다."
   },
   "mySkills": {
+    "editCustomDescription": "사용자 지정 설명 편집",
+    "deleteCustomDescription": "사용자 지정 설명 삭제",
     "title": "라이브러리",
     "applyToDefault": "프리셋 적용",
     "applied": "적용됨",
@@ -560,6 +562,8 @@
     }
   },
   "settings": {
+    "customSkillDescriptions": "사용자 지정 스킬 설명",
+    "customSkillDescriptionsDesc": "라이브러리에서 사용자 지정 스킬 설명을 표시하고 편집합니다.",
     "title": "설정",
     "supportedAgents": "지원 에이전트",
     "agentsSummary": "찾음 {{detected}}개, 사용 {{enabled}}개, 사용자 지정 {{custom}}개",

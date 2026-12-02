@@ -234,6 +234,8 @@
     "hint": "之后随时可以在侧边栏的「备份」页连接或恢复备份。"
   },
   "mySkills": {
+    "editCustomDescription": "编辑自定义描述",
+    "deleteCustomDescription": "删除自定义描述",
     "title": "技能库",
     "applyToDefault": "应用 Preset",
     "applied": "已应用",
@@ -601,6 +603,8 @@
     }
   },
   "settings": {
+    "customSkillDescriptions": "自定义技能描述",
+    "customSkillDescriptionsDesc": "在技能库中显示和编辑自定义技能描述。",
     "title": "设置",
     "supportedAgents": "支持的 Agent",
     "agentsSummary": "已检测 {{detected}} 个，已启用 {{enabled}} 个，自定义 {{custom}} 个",

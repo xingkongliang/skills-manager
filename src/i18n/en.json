@@ -234,6 +234,8 @@
     "hint": "You can connect or restore a backup at any time from the Backup page in the sidebar."
   },
   "mySkills": {
+    "editCustomDescription": "Edit custom description",
+    "deleteCustomDescription": "Remove custom description",
     "title": "Library",
     "applyToDefault": "Apply Preset",
     "applied": "Applied",
@@ -601,6 +603,8 @@
     }
   },
   "settings": {
+    "customSkillDescriptions": "Custom Skill Descriptions",
+    "customSkillDescriptionsDesc": "Show and edit custom skill descriptions in the Library.",
     "title": "Settings",
     "supportedAgents": "Supported Agents",
     "agentsSummary": "{{detected}} detected, {{enabled}} enabled, {{custom}} custom",

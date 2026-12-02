@@ -134,6 +134,7 @@ impl Device {
             path_key: sync_metadata::path_key(path),
             enabled,
             tags: tags.iter().map(|s| s.to_string()).collect(),
+            custom_description: None,
             source: SourceMeta {
                 source_type: "import".to_string(),
                 ref_: None,
@@ -268,6 +269,51 @@ fn content_edit_plus_rename_compose_and_both_directions_converge() {
     // Tree-OID convergence (§10): both devices merged the same pair of
     // commits from opposite viewpoints and must land on the same tree.
     assert_eq!(a.tree_oid(), b.tree_oid());
+}
+
+#[test]
+fn custom_descriptions_sync_edits_and_removal_independently_of_skill_content() {
+    let env = setup();
+    let (a, b) = seeded_pair(&env);
+
+    a.activate();
+    sync_metadata::set_custom_description(&a.store, "skill-1", Some("First line\nSecond line".into()))
+        .unwrap();
+    let local_json = std::fs::read_to_string(a.base.join("custom-skill-descriptions.json")).unwrap();
+    let descriptions: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(&local_json).unwrap();
+    assert_eq!(descriptions["skill-1"], "First line\nSecond line");
+    assert_eq!(a.skill_md("alpha"), "base content");
+
+    // A later library update rewrites sync metadata using the local JSON.
+    std::fs::write(a.skills.join("alpha/SKILL.md"), "updated locally").unwrap();
+    sync_metadata::write_all_from_db_unlocked(&a.store).unwrap();
+    a.commit("add custom description and update skill");
+    a.push();
+    assert!(b.pull().new_conflicts.is_empty());
+    assert_eq!(
+        sync_metadata::read_custom_descriptions().unwrap()["skill-1"],
+        "First line\nSecond line"
+    );
+
+    // A description edit and a concurrent upstream update compose.
+    sync_metadata::set_custom_description(&b.store, "skill-1", Some("Edited".into())).unwrap();
+    b.commit("edit custom description");
+    a.activate();
+    std::fs::write(a.skills.join("alpha/SKILL.md"), "updated upstream").unwrap();
+    a.commit("update skill upstream");
+    a.push();
+    assert!(b.pull().new_conflicts.is_empty());
+    assert_eq!(b.skill_md("alpha"), "updated upstream");
+    assert_eq!(sync_metadata::read_custom_descriptions().unwrap()["skill-1"], "Edited");
+
+    sync_metadata::set_custom_description(&b.store, "skill-1", None).unwrap();
+    b.commit("remove custom description");
+    b.push();
+    assert!(a.pull().new_conflicts.is_empty());
+    assert!(sync_metadata::read_custom_descriptions().unwrap().is_empty());
+    assert_eq!(a.skill_md("alpha"), "updated upstream");
+    assert!(a.meta_of("skill-1").unwrap().custom_description.is_none());
 }
 
 // ── line endings (core.autocrlf) ──
