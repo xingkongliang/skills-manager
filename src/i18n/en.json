@@ -234,6 +234,7 @@
     "hint": "You can connect or restore a backup at any time from the Backup page in the sidebar."
   },
   "mySkills": {
+    "editDescription": "Edit Description",
     "editCustomDescription": "Edit custom description",
     "deleteCustomDescription": "Remove custom description",
     "title": "Library",

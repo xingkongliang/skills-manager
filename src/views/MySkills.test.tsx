@@ -91,7 +91,7 @@ describe.each(["grid", "list"] as const)("MySkills %s accessibility", (mode) => 
       const node = await render(mode);
       expect(node.textContent).not.toContain("Private description");
       click(node.querySelector<HTMLElement>('[aria-label="mySkills.moreActions"]')!);
-      expect(node.textContent).not.toContain("mySkills.editCustomDescription");
+      expect(node.textContent).not.toContain("mySkills.editDescription");
     } finally {
       delete skills[0].custom_description;
     }
@@ -117,7 +117,7 @@ describe.each(["grid", "list"] as const)("MySkills %s accessibility", (mode) => 
         Array.from(node.querySelectorAll("button")).find((item) => item.textContent === label)!;
       const openEditor = () => {
         click(node.querySelector<HTMLElement>('[aria-label="mySkills.moreActions"]')!);
-        click(button("mySkills.editCustomDescription"));
+        click(button("mySkills.editDescription"));
         return node.querySelector("textarea")!;
       };
       const setText = (textarea: HTMLTextAreaElement, text: string) => {

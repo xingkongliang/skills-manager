@@ -1225,7 +1225,7 @@ export function MySkills() {
     ...(customDescriptions
       ? [{
           key: "description",
-          label: t("mySkills.editCustomDescription"),
+          label: t("mySkills.editDescription"),
           icon: <Pencil className="h-3.5 w-3.5" />,
           onSelect: () => setDescriptionSkill(skill),
         }]

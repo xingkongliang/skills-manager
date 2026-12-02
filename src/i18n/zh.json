@@ -234,6 +234,7 @@
     "hint": "之后随时可以在侧边栏的「备份」页连接或恢复备份。"
   },
   "mySkills": {
+    "editDescription": "编辑描述",
     "editCustomDescription": "编辑自定义描述",
     "deleteCustomDescription": "删除自定义描述",
     "title": "技能库",

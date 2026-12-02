@@ -234,6 +234,7 @@
     "hint": "사이드바의 백업 페이지에서 언제든 백업을 연결하거나 복원할 수 있습니다."
   },
   "mySkills": {
+    "editDescription": "설명 편집",
     "editCustomDescription": "사용자 지정 설명 편집",
     "deleteCustomDescription": "사용자 지정 설명 삭제",
     "title": "라이브러리",
