@@ -25,7 +25,7 @@
   &nbsp;·&nbsp;
   作者 Jay.TL：<a href="https://space.bilibili.com/234125543">B 站</a>
   &nbsp;·&nbsp;
-  公众号「Jay.TL」
+  <a href="#关注作者">公众号「Jay.TL」</a>
   &nbsp;·&nbsp;
   <a href="https://x.com/JayTL00">X @JayTL00</a>
 </p>
@@ -283,6 +283,14 @@ npm run cli:build
   <a href="https://github.com/xingkongliang/star-history-svg">
     <img src="assets/star-history.svg" width="800" alt="xingkongliang/skills-manager 的 Star History 图" />
   </a>
+</p>
+
+## 关注作者
+
+<p align="center">
+  <img src="assets/wechat-oa-qrcode.jpg" width="180" alt="公众号「Jay.TL」二维码" />
+  <br />
+  微信扫码关注公众号「Jay.TL」
 </p>
 
 ## License
