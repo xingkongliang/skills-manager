@@ -22,6 +22,12 @@
 
 <p align="center">
   <a href="./README.md">English</a>
+  &nbsp;·&nbsp;
+  作者 Jay.TL：<a href="https://space.bilibili.com/234125543">B 站</a>
+  &nbsp;·&nbsp;
+  公众号「Jay.TL」
+  &nbsp;·&nbsp;
+  <a href="https://x.com/JayTL00">X @JayTL00</a>
 </p>
 
 <p align="center">
