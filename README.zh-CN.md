@@ -291,6 +291,8 @@ npm run cli:build
   <img src="assets/wechat-oa-qrcode.jpg" width="180" alt="公众号「Jay.TL」二维码" />
   <br />
   微信扫码关注公众号「Jay.TL」
+  <br />
+  分享 AI 工具与 Agent 实测、独立开发复盘与真实踩坑记录。
 </p>
 
 ## License
