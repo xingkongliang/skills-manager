@@ -355,7 +355,7 @@ export function Settings() {
   useEffect(() => {
     if (!appVersion) return;
     let cancelled = false;
-    loadChangelog(i18n.language)
+    loadChangelog()
       .then((entries) => {
         if (!cancelled) setCurrentRelease(selectWhatsNew(entries, appVersion, null));
       })

@@ -90,7 +90,6 @@ jobs:
         run: |
           VERSION=$(node -p "require('./package.json').version")
           BODY_EN=$(sed -n "/^## \[${VERSION}\]/,/^## \[/{ /^## \[${VERSION}\]/d; /^## \[/d; p; }" CHANGELOG.md | awk -f scripts/strip-empty-sections.awk)
-          BODY_ZH=$(sed -n "/^## \[${VERSION}\]/,/^## \[/{ /^## \[${VERSION}\]/d; /^## \[/d; p; }" CHANGELOG-zh.md | awk -f scripts/strip-empty-sections.awk)
           # Release date: prefer the date on the CHANGELOG heading; fall back to today.
           RELEASE_DATE=$(grep -m1 "^## \[${VERSION}\] - " CHANGELOG.md | sed -E "s/^## \[${VERSION}\] - ([0-9-]+).*/\1/")
           if [ -z "$RELEASE_DATE" ]; then RELEASE_DATE=$(date -u +%Y-%m-%d); fi
@@ -98,34 +97,18 @@ jobs:
           PREV_TAG=$(git tag --sort=-v:refname --merged "${{ github.ref_name }}" | grep -v "^${{ github.ref_name }}$" | head -n1)
           if [ -n "$PREV_TAG" ]; then
             COMPARE_URL="https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${{ github.ref_name }}"
-            RANGE_LINE="递交范围：[\`${PREV_TAG}...${{ github.ref_name }}\`](${COMPARE_URL})"
-            RANGE_LINE_EN="Commit range: [\`${PREV_TAG}...${{ github.ref_name }}\`](${COMPARE_URL})"
-            FULL_LINE="**完整变更**：[\`${PREV_TAG}...${{ github.ref_name }}\`](${COMPARE_URL})"
+            RANGE_LINE="Commit range: [\`${PREV_TAG}...${{ github.ref_name }}\`](${COMPARE_URL})"
+            FULL_LINE="**Full changes**: [\`${PREV_TAG}...${{ github.ref_name }}\`](${COMPARE_URL})"
           else
-            RANGE_LINE="递交范围：首个发布版本"
-            RANGE_LINE_EN="Commit range: initial release"
-            FULL_LINE="**完整变更**：首个发布版本"
+            RANGE_LINE="Commit range: initial release"
+            FULL_LINE="**Full changes**: initial release"
           fi
           {
             echo "body<<EOF"
             echo "## Skills Manager ${{ github.ref_name }}"
             echo ""
-            echo "发布日期：\`${RELEASE_DATE}\`"
-            echo "${RANGE_LINE}"
-            echo ""
-            echo "$BODY_ZH"
-            echo ""
-            echo "### 当前校验状态"
-            echo ""
-            echo "- ✅ 跨平台构建通过（Windows x64 / Linux x64 / Linux ARM64）"
-            echo "- ✅ TypeScript typecheck 通过"
-            echo ""
-            echo "---"
-            echo ""
-            echo "<details><summary>English release notes</summary>"
-            echo ""
             echo "Release date: \`${RELEASE_DATE}\`"
-            echo "${RANGE_LINE_EN}"
+            echo "${RANGE_LINE}"
             echo ""
             echo "$BODY_EN"
             echo ""
@@ -134,13 +117,11 @@ jobs:
             echo "- ✅ Cross-platform build passed (Windows x64 / Linux x64 / Linux ARM64)"
             echo "- ✅ TypeScript typecheck passed"
             echo ""
-            echo "</details>"
-            echo ""
             echo "---"
             echo ""
             echo "${FULL_LINE}"
             echo ""
-            echo "Full changelog files: [English](https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md) | [中文](https://github.com/${{ github.repository }}/blob/main/CHANGELOG-zh.md)"
+            echo "Full changelog: [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md)"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 

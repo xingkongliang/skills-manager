@@ -145,7 +145,6 @@ export function WhatsNewDialog({ entries, onClose }: Props) {
  * Any failure stays silent: this must never get in the way of starting up.
  */
 export function WhatsNewOnUpdate() {
-  const { i18n } = useTranslation();
   const { managedSkills, loading } = useApp();
   // Once per launch: `loading` flips back on every library refresh.
   const checkedRef = useRef(false);
@@ -165,7 +164,7 @@ export function WhatsNewOnUpdate() {
           current,
           lastSeen: lastSeen || null,
           hasLibrary,
-          loadEntries: () => loadChangelog(i18n.language),
+          loadEntries: loadChangelog,
         });
         if (decision.record === "now") {
           await api.setSettings(WHATS_NEW_SEEN_KEY, current);
@@ -176,7 +175,7 @@ export function WhatsNewOnUpdate() {
         // Silent by design; the next launch tries again.
       }
     })();
-  }, [loading, managedSkills.length, i18n.language]);
+  }, [loading, managedSkills.length]);
 
   if (!shown) return null;
 
