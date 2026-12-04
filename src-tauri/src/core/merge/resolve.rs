@@ -180,6 +180,7 @@ fn apply_use_remote(
         path: target_path,
         enabled: theirs_skill.meta.enabled,
         tags: theirs_skill.meta.tags.clone(),
+        custom_description: theirs_skill.meta.custom_description.clone(),
         source: theirs_skill.meta.source.clone(),
     };
     write_worktree_meta(skills_dir, &meta)
@@ -226,6 +227,7 @@ fn apply_keep_both(
         path: target_path,
         enabled: theirs_skill.meta.enabled,
         tags: theirs_skill.meta.tags.clone(),
+        custom_description: theirs_skill.meta.custom_description.clone(),
         source: theirs_skill.meta.source.clone(),
     };
     write_worktree_meta(skills_dir, &meta)

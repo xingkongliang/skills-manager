@@ -234,6 +234,9 @@
     "hint": "Puedes conectar o restaurar una copia en cualquier momento desde la página Copia de seguridad en la barra lateral."
   },
   "mySkills": {
+    "editDescription": "Editar descripción",
+    "editCustomDescription": "Editar descripción personalizada",
+    "deleteCustomDescription": "Eliminar descripción personalizada",
     "addFirst": "Haz clic en \"Instalar skills\" para agregar skills a la biblioteca central",
     "agentCount": "{{count}} agentes",
     "agentToggleDisabled": "{{agent}} deshabilitado",
@@ -560,6 +563,8 @@
     "viewOnWeb": "Ver en skills.sh"
   },
   "settings": {
+    "customSkillDescriptions": "Descripciones personalizadas",
+    "customSkillDescriptionsDesc": "Muestra y edita descripciones personalizadas de habilidades en la biblioteca.",
     "about": "Acerca de",
     "addAgent": "Añadir",
     "addCustomAgent": "Nuevo agente",

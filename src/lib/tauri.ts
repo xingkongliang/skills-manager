@@ -22,6 +22,7 @@ export interface ManagedSkill {
   id: string;
   name: string;
   description: string | null;
+  custom_description?: string;
   source_type: string;
   source_ref: string | null;
   source_ref_resolved: string | null;
@@ -259,6 +260,9 @@ export const removeCustomTool = (key: string) =>
 
 // ── Skills ──
 
+export const setCustomSkillDescription = (skillId: string, description: string | null) =>
+  invoke<void>("set_custom_skill_description", { skillId, description });
+
 export const getManagedSkills = () =>
   invoke<ManagedSkill[]>("get_managed_skills");
 
@@ -480,6 +484,8 @@ export const searchSkillssh = (query: string, limit?: number) =>
   });
 
 // ── Settings ──
+
+export const CUSTOM_SKILL_DESCRIPTIONS_SETTING = "custom_skill_descriptions";
 
 export const getSettings = (key: string) =>
   invoke<string | null>("get_settings", { key });
