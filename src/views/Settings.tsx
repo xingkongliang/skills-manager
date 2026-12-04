@@ -8,7 +8,6 @@ import {
   Copy,
   Settings2,
   Github,
-  Globe,
   Loader2,
   ExternalLink,
   Sun,
@@ -208,8 +207,7 @@ export function Settings() {
   const [editingIconFor, setEditingIconFor] = useState<string | null>(null);
   const [showMoreAgents, setShowMoreAgents] = useState(false);
 
-  const GITHUB_URL = "https://github.com/xingkongliang/skills-manager";
-  const WEBSITE_URL = "https://skillsmanager.dev";
+  const GITHUB_URL = "https://github.com/RileyCornelius/skills-manager";
 
   const startEditPath = useCallback((key: string, currentPath: string) => {
     setEditingPathKey(key);
@@ -1980,13 +1978,6 @@ export function Settings() {
                   <FileArchive className="w-3 h-3" />
                 )}
                 {t("settings.exportLogs")}
-              </button>
-              <button
-                type="button"
-                onClick={() => { openUrl(WEBSITE_URL).catch(() => {}); }}
-                className={`${actionButtonClass} bg-surface-hover hover:bg-surface-active text-tertiary border-border`}
-              >
-                <Globe className="w-3 h-3" /> {t("settings.website")}
               </button>
               <button
                 type="button"

@@ -13,10 +13,23 @@ use super::skillssh_api::build_http_client;
 
 const API_BASE: &str = "https://api.github.com";
 
+const DEFAULT_OAUTH_CLIENT_ID: &str = "Ov23li4a3SMdhIiKo7IE";
+
 /// Public OAuth App client id for the GitHub Device Flow (backup redesign
 /// §3.2). Client ids are not secrets — shipping one in an open-source app is
 /// the standard device-flow setup; there is deliberately no client secret.
-pub const OAUTH_CLIENT_ID: &str = "Ov23li4a3SMdhIiKo7IE";
+/// Override at build time with `SKILLS_MANAGER_OAUTH_CLIENT_ID` when using a fork's
+/// own GitHub OAuth App.
+pub const OAUTH_CLIENT_ID: &str = match option_env!("SKILLS_MANAGER_OAUTH_CLIENT_ID") {
+    Some(id) => {
+        if id.is_empty() {
+            DEFAULT_OAUTH_CLIENT_ID
+        } else {
+            id
+        }
+    }
+    None => DEFAULT_OAUTH_CLIENT_ID,
+};
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct GithubConnectInfo {

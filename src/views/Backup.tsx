@@ -723,8 +723,10 @@ export function Backup() {
     }
   };
 
-  // Must match core/github_api.rs OAUTH_CLIENT_ID (public device-flow id).
-  const GITHUB_OAUTH_CLIENT_ID = "Ov23li4a3SMdhIiKo7IE";
+  // Must match core/github_api.rs OAUTH_CLIENT_ID (public device-flow id);
+  // release builds set both from the SKILLS_MANAGER_OAUTH_CLIENT_ID variable.
+  const GITHUB_OAUTH_CLIENT_ID =
+    import.meta.env.VITE_SKILLS_MANAGER_OAUTH_CLIENT_ID?.trim() || "Ov23li4a3SMdhIiKo7IE";
   const remoteUrlValue = gitStatus?.remote_url || remoteConfig || "";
   const isGithubRemote = remoteUrlValue.includes("github.com");
   const githubRepoWebUrl = (() => {

@@ -15,12 +15,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-latest
-            target: aarch64-apple-darwin
-            label: macOS-arm64
-          - platform: macos-latest
-            target: x86_64-apple-darwin
-            label: macOS-x64
           - platform: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             label: Linux-x64
@@ -33,10 +27,6 @@ jobs:
 
     runs-on: ${{ matrix.platform }}
     name: Build (${{ matrix.label }})
-    # Apple's notary service can leave a submission "In Progress" indefinitely and
-    # `notarytool submit --wait` has no timeout of its own, so v1.29.0 burned the
-    # full 6-hour GitHub limit on both macOS legs. The slowest healthy build so far
-    # is Windows at ~17 minutes, so an hour caps a hang while leaving real headroom.
     timeout-minutes: 60
 
     steps:
@@ -86,6 +76,8 @@ jobs:
         run: cargo check --manifest-path src-tauri/Cargo.toml
 
       - name: Build CLI binary
+        env:
+          SKILLS_MANAGER_OAUTH_CLIENT_ID: ${{ vars.SKILLS_MANAGER_OAUTH_CLIENT_ID }}
         run: >-
           cargo build --release
           --manifest-path src-tauri/Cargo.toml
@@ -125,7 +117,7 @@ jobs:
             echo ""
             echo "### 当前校验状态"
             echo ""
-            echo "- ✅ 跨平台构建通过（macOS Intel / macOS ARM / Windows x64 / Linux x64 / Linux ARM64）"
+            echo "- ✅ 跨平台构建通过（Windows x64 / Linux x64 / Linux ARM64）"
             echo "- ✅ TypeScript typecheck 通过"
             echo ""
             echo "---"
@@ -139,7 +131,7 @@ jobs:
             echo ""
             echo "### Current Verification"
             echo ""
-            echo "- ✅ Cross-platform build passed (macOS Intel / macOS ARM / Windows x64 / Linux x64 / Linux ARM64)"
+            echo "- ✅ Cross-platform build passed (Windows x64 / Linux x64 / Linux ARM64)"
             echo "- ✅ TypeScript typecheck passed"
             echo ""
             echo "</details>"
@@ -152,223 +144,22 @@ jobs:
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
-      # A missing secret must break the build loudly: tauri-action would otherwise
-      # fall back to a linker-only signature that has no sealed resources and fails
-      # `codesign --verify` (issue #138). The notarization key is delivered as
-      # base64 because Tauri wants a path to the .p8, not its contents.
-      - name: Prepare macOS signing credentials
-        if: startsWith(matrix.platform, 'macos')
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
-        run: |
-          set -euo pipefail
-          fail=0
-          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
-                      APPLE_API_ISSUER APPLE_API_KEY APPLE_API_KEY_BASE64; do
-            value=${!name:-}
-            if [ -z "$value" ]; then
-              echo "Missing repository secret: $name" >&2
-              fail=1
-            fi
-          done
-          if [ "$fail" -ne 0 ]; then
-            echo "macOS releases require Developer ID signing + notarization credentials." >&2
-            exit 1
-          fi
-          KEY_DIR="$RUNNER_TEMP/private_keys"
-          KEY_PATH="$KEY_DIR/AuthKey_${APPLE_API_KEY}.p8"
-          mkdir -p "$KEY_DIR"
-          printf '%s' "$APPLE_API_KEY_BASE64" | base64 --decode > "$KEY_PATH"
-          chmod 600 "$KEY_PATH"
-          if ! grep -q 'BEGIN PRIVATE KEY' "$KEY_PATH"; then
-            echo "APPLE_API_KEY_BASE64 did not decode to a PEM private key" >&2
-            exit 1
-          fi
-          echo "APPLE_API_KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
-
       - name: Build with Tauri
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # Sign macOS bundles with the Developer ID Application certificate and
-          # notarize them with Apple, so a downloaded build opens without any
-          # Gatekeeper prompt. Signing alone is not enough: macOS 10.15+ blocks
-          # quarantined apps that carry no notarization ticket.
-          # APPLE_API_KEY_PATH comes from the previous step via $GITHUB_ENV, and is
-          # only set on macOS runners.
-          APPLE_CERTIFICATE: ${{ startsWith(matrix.platform, 'macos') && secrets.APPLE_CERTIFICATE || '' }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ startsWith(matrix.platform, 'macos') && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
-          APPLE_SIGNING_IDENTITY: ${{ startsWith(matrix.platform, 'macos') && secrets.APPLE_SIGNING_IDENTITY || '' }}
-          APPLE_API_ISSUER: ${{ startsWith(matrix.platform, 'macos') && secrets.APPLE_API_ISSUER || '' }}
-          APPLE_API_KEY: ${{ startsWith(matrix.platform, 'macos') && secrets.APPLE_API_KEY || '' }}
+          SKILLS_MANAGER_OAUTH_CLIENT_ID: ${{ vars.SKILLS_MANAGER_OAUTH_CLIENT_ID }}
+          VITE_SKILLS_MANAGER_OAUTH_CLIENT_ID: ${{ vars.SKILLS_MANAGER_OAUTH_CLIENT_ID }}
         with:
           tagName: v__VERSION__
           releaseName: 'Skills Manager v__VERSION__'
           releaseBody: ${{ steps.changelog.outputs.body }}
-          # Publish only after every platform is verified. v1.29.0 shipped with
-          # Windows and Linux assets while both macOS legs were still notarizing,
-          # because assets go public the moment each leg finishes. tauri-action
-          # looks a draft up by listing releases, so concurrent matrix legs still
-          # converge on one draft rather than creating four.
+          # Publish only after every platform is verified.
           releaseDraft: true
           prerelease: false
-          updaterJsonKeepUniversal: true
           args: --target ${{ matrix.target }}
-
-      - name: Verify macOS signature and notarization
-        if: startsWith(matrix.platform, 'macos')
-        run: |
-          set -euo pipefail
-          verify_bundle() {
-            local label="$1" app="$2"
-            echo "=== Verifying $label: $app ==="
-            if [ ! -d "$app" ]; then
-              echo "Expected app bundle not found at $app" >&2
-              return 1
-            fi
-            codesign --verify --deep --strict --verbose=2 "$app"
-            # Capture once and match against the string: piping into `grep -q` lets
-            # grep exit first, and the SIGPIPE it sends codesign would surface as a
-            # spurious pipeline failure under `set -o pipefail`.
-            local sig_info
-            sig_info="$(codesign -dvvv "$app" 2>&1)"
-            grep -E 'Authority|Signature|Sealed Resources|Identifier|Timestamp' <<<"$sig_info"
-            # An unexpected fallback identity still yields a structurally valid
-            # signature, so assert the one Gatekeeper actually accepts.
-            grep -q 'Authority=Developer ID Application:' <<<"$sig_info" || {
-              echo "$label is not signed with a Developer ID Application certificate" >&2
-              return 1
-            }
-            # Notarization is rejected without the hardened runtime, so assert the flag
-            # rather than discovering it from a failed submission log.
-            grep -qE 'flags=[^)]*runtime' <<<"$sig_info" || {
-              echo "Hardened runtime is not enabled on $label" >&2
-              return 1
-            }
-            # The stapled ticket is what lets Gatekeeper approve a downloaded copy
-            # offline; spctl is the same check macOS performs on first launch.
-            xcrun stapler validate "$app"
-            spctl --assess --type execute --verbose=4 "$app"
-          }
-
-          BUNDLE_DIR="src-tauri/target/${{ matrix.target }}/release/bundle/macos"
-          verify_bundle "built bundle" "$BUNDLE_DIR/skills-manager.app"
-
-          # The .app.tar.gz — not the .app or the .dmg — is what the in-app
-          # updater downloads and unpacks over the running install, so it is the
-          # artifact whose signature and stapled ticket actually decide whether
-          # an updated copy still launches. Verifying only the build directory
-          # would not catch an archive that lost either one.
-          TAR_PATH="$(find "$BUNDLE_DIR" -maxdepth 1 -name '*.app.tar.gz' | head -1)"
-          if [ -z "$TAR_PATH" ]; then
-            echo "No updater archive (*.app.tar.gz) was produced" >&2
-            exit 1
-          fi
-          EXTRACT_DIR="$(mktemp -d)"
-          tar -xzf "$TAR_PATH" -C "$EXTRACT_DIR"
-          EXTRACTED_APP="$(find "$EXTRACT_DIR" -maxdepth 1 -name '*.app' | head -1)"
-          if [ -z "$EXTRACTED_APP" ]; then
-            echo "No .app found inside $TAR_PATH" >&2
-            exit 1
-          fi
-          verify_bundle "updater archive ($(basename "$TAR_PATH"))" "$EXTRACTED_APP"
-          rm -rf "$EXTRACT_DIR"
-
-          # `|| true`: with pipefail a missing dmg directory would abort the step
-          # with a bare exit 1 and no diagnostic.
-          DMG_DIR="src-tauri/target/${{ matrix.target }}/release/bundle/dmg"
-          DMG_PATH="$(find "$DMG_DIR" -maxdepth 1 -name '*.dmg' 2>/dev/null | head -1 || true)"
-          if [ -n "$DMG_PATH" ]; then
-            echo "Checking $DMG_PATH (informational: the .app inside carries its own ticket)"
-            xcrun stapler validate "$DMG_PATH" || echo "Note: .dmg itself is not stapled"
-          fi
-
-      - name: Sign and notarize macOS CLI binary
-        if: startsWith(matrix.platform, 'macos')
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-        run: |
-          set -euo pipefail
-          umask 077
-          CERTIFICATE_PATH="$RUNNER_TEMP/cli-signing-certificate.p12"
-          KEYCHAIN_PATH="$RUNNER_TEMP/cli-signing.keychain-db"
-          KEYCHAIN_PASSWORD="$(uuidgen)"
-          ORIGINAL_KEYCHAINS=()
-          while IFS= read -r keychain; do
-            keychain="${keychain#*\"}"
-            keychain="${keychain%\"*}"
-            if [ -n "$keychain" ]; then
-              ORIGINAL_KEYCHAINS+=("$keychain")
-            fi
-          done < <(security list-keychains -d user)
-          cleanup_keychain() {
-            if [ "${#ORIGINAL_KEYCHAINS[@]}" -gt 0 ]; then
-              security list-keychains -d user -s "${ORIGINAL_KEYCHAINS[@]}" \
-                2>/dev/null || true
-            fi
-            security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true
-            rm -f "$CERTIFICATE_PATH"
-          }
-          trap cleanup_keychain EXIT
-
-          # tauri-action imports the certificate into a temporary keychain that
-          # it removes when its own step ends. The standalone CLI is signed in a
-          # later step, so install the same certificate into a step-local keychain
-          # following GitHub's documented macOS signing pattern.
-          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$CERTIFICATE_PATH"
-          chmod 600 "$CERTIFICATE_PATH"
-          security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true
-          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security import "$CERTIFICATE_PATH" \
-            -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 \
-            -k "$KEYCHAIN_PATH"
-          security set-key-partition-list \
-            -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security list-keychains -d user -s "$KEYCHAIN_PATH"
-
-          CLI_PATH="src-tauri/target/${{ matrix.target }}/release/skills-manager-cli"
-          codesign --force --options runtime --timestamp \
-            --sign "$APPLE_SIGNING_IDENTITY" "$CLI_PATH"
-          codesign --verify --strict --verbose=2 "$CLI_PATH"
-          CLI_SIG_INFO="$(codesign -dvvv "$CLI_PATH" 2>&1)"
-          grep -E 'Authority|Identifier|Timestamp|flags=' <<<"$CLI_SIG_INFO"
-          grep -q 'Authority=Developer ID Application:' <<<"$CLI_SIG_INFO" || {
-            echo "CLI is not signed with a Developer ID Application certificate" >&2
-            exit 1
-          }
-          grep -qE 'flags=[^)]*runtime' <<<"$CLI_SIG_INFO" || {
-            echo "Hardened runtime is not enabled on the CLI" >&2
-            exit 1
-          }
-          CLI_ARCHIVE="$RUNNER_TEMP/skills-manager-cli-${{ matrix.label }}.zip"
-          ditto -c -k --keepParent "$CLI_PATH" "$CLI_ARCHIVE"
-          NOTARY_RESULT="$(xcrun notarytool submit "$CLI_ARCHIVE" \
-            --key "$APPLE_API_KEY_PATH" \
-            --key-id "$APPLE_API_KEY" \
-            --issuer "$APPLE_API_ISSUER" \
-            --wait --output-format json)"
-          printf '%s\n' "$NOTARY_RESULT"
-          jq -e '.status == "Accepted"' <<<"$NOTARY_RESULT" >/dev/null || {
-            echo "Apple did not accept the CLI notarization submission" >&2
-            exit 1
-          }
-          # A standalone executable cannot carry a stapled ticket, and
-          # `spctl --type execute` classifies a bare CLI as "not an app" even
-          # after notarization succeeds. The release gate is therefore the
-          # verified Developer ID signature plus Apple's explicit Accepted status.
 
       - name: Upload CLI binary to draft release
         if: startsWith(github.ref, 'refs/tags/')
@@ -433,10 +224,9 @@ jobs:
 
           fail=0
           for cli_asset in \
-            skills-manager-cli-macOS-arm64 \
-            skills-manager-cli-macOS-x64 \
             skills-manager-cli-Windows-x64.exe \
-            skills-manager-cli-Linux-x64; do
+            skills-manager-cli-Linux-x64 \
+            skills-manager-cli-Linux-arm64; do
             if ! echo "$asset_names" | grep -qx "$cli_asset"; then
               echo "Missing CLI release asset: ${cli_asset}" >&2
               fail=1
@@ -451,20 +241,9 @@ jobs:
             -H "Accept: application/octet-stream" \
             "https://api.github.com/repos/${REPO}/releases/assets/${asset_id}" -o /tmp/latest.json
 
-          # v1.29.0 published with no darwin entries at all because only Windows
-          # and Linux were asserted here, so every shipped platform is checked now.
-          for platform in darwin-aarch64 darwin-x86_64 windows-x86_64 linux-x86_64; do
+          for platform in windows-x86_64 linux-x86_64; do
             if ! jq -e --arg p "$platform" '.platforms[$p].signature and .platforms[$p].url' /tmp/latest.json >/dev/null; then
               echo "latest.json is missing a signed updater entry for ${platform}" >&2
-              fail=1
-            fi
-          done
-
-          # A macOS leg that dies during notarization still leaves the release
-          # looking plausible, so require its user-facing artifacts too.
-          for pattern in '\.dmg$' '\.app\.tar\.gz$'; do
-            if ! echo "$asset_names" | grep -qE "$pattern"; then
-              echo "Missing macOS asset matching ${pattern}" >&2
               fail=1
             fi
           done
@@ -483,8 +262,6 @@ jobs:
     runs-on: ubuntu-latest
     name: Publish release
     steps:
-      # Every platform built, signed, notarized and verified by this point, so
-      # this is the step that actually makes the release visible to users.
       - name: Publish the verified draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -494,23 +271,3 @@ jobs:
             --repo "${{ github.repository }}" \
             --draft=false
           echo "Published ${{ github.ref_name }}"
-
-      # skillsmanager.dev reads the version and download links from the GitHub
-      # API behind an hourly ISR cache, so a low-traffic page can advertise the
-      # previous release long after it shipped. Rebuilding on publish keeps the
-      # site in step. The hook is optional, and a failed rebuild must not turn a
-      # successful release red — the site catches up on its own within the hour.
-      - name: Rebuild skillsmanager.dev
-        env:
-          HOOK: ${{ secrets.VERCEL_DEPLOY_HOOK_URL }}
-        run: |
-          set -uo pipefail
-          if [ -z "${HOOK:-}" ]; then
-            echo "VERCEL_DEPLOY_HOOK_URL not set — skipping site rebuild."
-            exit 0
-          fi
-          if curl -fsS -X POST "$HOOK" -o /dev/null; then
-            echo "Triggered a skillsmanager.dev rebuild."
-          else
-            echo "::warning::Deploy hook failed; skillsmanager.dev will refresh on its own."
-          fi

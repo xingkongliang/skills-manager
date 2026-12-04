@@ -13,7 +13,7 @@ import {
 } from "../lib/changelog";
 import * as api from "../lib/tauri";
 
-const RELEASES_URL = "https://github.com/xingkongliang/skills-manager/releases";
+const RELEASES_URL = "https://github.com/RileyCornelius/skills-manager/releases";
 
 // No remark-gfm: its autolink regex uses lookbehind, which old WebKit rejects
 // with a SyntaxError that unmounts the app (#613, see SkillMarkdown.tsx). The

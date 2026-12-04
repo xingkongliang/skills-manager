@@ -31,9 +31,9 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IERBRUYwMTBDOEQ3MDdEODAKUldTQWZYQ05EQUh2Mm0wNDZtNm5VYWJpbjRaZVJQRUhrQ2tkOXc3MHBWZ2VaREo0OVd3WEU3d0oK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQzRjQzQkRCODU4MzRBMEQKUldRTlNvT0YyenYwUTlCZXVHeEE2dTdHRjFualFYU1YvS0tETElMb3B4cHBpNW80dEZyQTM3bzYK",
       "endpoints": [
-        "https://github.com/xingkongliang/skills-manager/releases/latest/download/latest.json"
+        "https://github.com/RileyCornelius/skills-manager/releases/latest/download/latest.json"
       ]
     }
   },

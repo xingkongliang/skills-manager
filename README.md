@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://skillsmanager.dev">skillsmanager.dev</a></strong>
+  A fork of <a href="https://github.com/xingkongliang/skills-manager">xingkongliang/skills-manager</a>
 </p>
 
 <p align="center">
@@ -22,18 +22,6 @@
 
 <p align="center">
   <a href="./README.zh-CN.md">中文说明</a>
-  &nbsp;·&nbsp;
-  <a href="https://x.com/JayTL00">@JayTL00 on X</a>
-  &nbsp;·&nbsp;
-  <a href="https://buymeacoffee.com/jaytl">Buy me a coffee</a>
-</p>
-
-<p align="center">
-  <a href="https://trendshift.io/repositories/23290?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-23290" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/23290" alt="xingkongliang%2Fskills-manager | Trendshift" width="250" height="55"/></a>
-</p>
-
-<p align="center">
-  <a href="https://skills.sh/xingkongliang/skills-manager"><img src="https://skills.sh/b/xingkongliang/skills-manager" alt="manage-skills on skills.sh" /></a>
 </p>
 
 <p align="center">
@@ -85,26 +73,13 @@
 
 ## Install
 
-### macOS
-
-Install with [Homebrew](https://brew.sh):
-
-```bash
-brew install --cask skills-manager
-```
-
-You can also download the `.dmg` for your Mac from the [latest release](https://github.com/xingkongliang/skills-manager/releases/latest).
-
 ### Windows and Linux
 
-Download the installer for your platform from the [latest release](https://github.com/xingkongliang/skills-manager/releases/latest): `.exe` or `.msi` for Windows, and `.AppImage`, `.deb`, or `.rpm` for Linux (x64 and arm64).
+Download the installer for your platform from the [latest release](https://github.com/RileyCornelius/skills-manager/releases/latest): `.exe` or `.msi` for Windows, and `.AppImage`, `.deb`, or `.rpm` for Linux (x64 and arm64).
 
-On Windows you can also install with [Scoop](https://scoop.sh):
+### macOS
 
-```powershell
-scoop bucket add extras
-scoop install extras/skills-manager
-```
+This fork does not publish macOS builds. Build the app from source instead (see [Build](#build)).
 
 Every installer ships the CLI inside the app — see [Where the binary lives](#where-the-binary-lives).
 
@@ -126,7 +101,7 @@ The Dashboard offers a one-time setup: pick the agents that should be able to do
 It is also an ordinary published skill, so it can be installed without the app:
 
 ```bash
-npx skills add xingkongliang/skills-manager
+npx skills add RileyCornelius/skills-manager
 ```
 
 ## Backup & Multi-Device Sync
@@ -239,7 +214,7 @@ The Windows app cannot create links inside WSL, so it can only copy skills there
 
 ```bash
 mkdir -p ~/.local/bin && curl -L -o ~/.local/bin/skills-manager-cli \
-  https://github.com/xingkongliang/skills-manager/releases/latest/download/skills-manager-cli-Linux-x64
+  https://github.com/RileyCornelius/skills-manager/releases/latest/download/skills-manager-cli-Linux-x64
 chmod +x ~/.local/bin/skills-manager-cli
 export PATH="$HOME/.local/bin:$PATH"
 skills-manager-cli agents add-custom hermes-work --path ~/.hermes/profiles/work/skills
@@ -261,7 +236,7 @@ npm run cli:install
 
 This drops the binary at `~/.cargo/bin/skills-manager-cli`. Re-run after pulling updates to refresh it.
 
-Official releases also publish standalone CLI binaries for macOS arm64/x64, Windows x64, and Linux x64. Download the matching `skills-manager-cli-*` asset, make it executable on macOS/Linux, and place it on PATH.
+Official releases also publish standalone CLI binaries for Windows x64, Linux x64, and Linux arm64. Download the matching `skills-manager-cli-*` asset, make it executable on Linux, and place it on PATH.
 
 #### Concurrent use with the desktop app
 
@@ -276,15 +251,13 @@ npm run cli:build
 
 ## Troubleshooting
 
-**macOS refuses to open the app.** Releases from **v1.29.0** onward are signed with an Apple Developer ID certificate and notarized, so they open normally. If you see "Apple could not verify…" or "App is damaged", you are on v1.28.5 or older — upgrading is the fix. (Upgrading changes the code signature, so macOS may ask once more for the `skills-manager-git-backup` keychain entry; click **Always Allow**.)
-
-Anything else — [open an issue](https://github.com/xingkongliang/skills-manager/issues), and attach the bundle from **Settings → Export Logs**.
+For any problem, [open an issue](https://github.com/RileyCornelius/skills-manager/issues), and attach the bundle from **Settings → Export Logs**.
 
 ## Star History
 
 <p align="center">
-  <a href="https://github.com/xingkongliang/star-history-svg">
-    <img src="assets/star-history.svg" width="800" alt="Star History chart for xingkongliang/skills-manager" />
+  <a href="https://github.com/RileyCornelius/skills-manager/stargazers">
+    <img src="assets/star-history.svg" width="800" alt="Star History chart for RileyCornelius/skills-manager" />
   </a>
 </p>
 
