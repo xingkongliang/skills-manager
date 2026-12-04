@@ -13,7 +13,7 @@ use crate::core::audit_log::AuditDraft;
 use crate::core::skill_store::{ProjectRecord, SkillRecord, SkillStore};
 use crate::core::timing::should_log_first_or_slow;
 use crate::core::{
-    error::AppError, file_manager, installer, project_scanner, sync_engine, sync_metadata,
+    error::AppError, file_edit::FileWriteOutcome, file_manager, installer, project_scanner, sync_engine, sync_metadata,
     tool_adapters, tool_service,
 };
 
@@ -46,6 +46,7 @@ pub struct ProjectSkillDocumentDto {
     pub skill_name: String,
     pub filename: String,
     pub content: String,
+    pub read_only_reason: Option<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -996,80 +997,140 @@ pub async fn get_project_skill_document(
 ) -> Result<ProjectSkillDocumentDto, AppError> {
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        ensure_safe_skill_relative_path(&skill_relative_path)?;
-
-        let record = store
-            .get_project_by_id(&project_id)
-            .map_err(AppError::db)?
-            .ok_or_else(|| AppError::not_found("Workspace not found"))?;
-
-        let (skills_root, disabled_root) = resolve_agent_skills_roots(&store, &record, &agent)
-            .ok_or_else(|| AppError::not_found(format!("Unknown workspace agent: {}", agent)))?;
-        let disabled_root_copy = disabled_root.clone();
-        let skill_dir = skills_root.join(&skill_relative_path);
-        let skill_dir = if skill_dir.is_dir() {
-            ensure_dir_within_root(&skill_dir, &skills_root)?;
-            skill_dir
-        } else if let Some(disabled_root) = disabled_root {
-            let disabled = disabled_root.join(&skill_relative_path);
-            if disabled.is_dir() {
-                ensure_dir_within_root(&disabled, &disabled_root)?;
-                disabled
-            } else {
-                return Err(AppError::not_found("Skill directory not found"));
-            }
-        } else {
-            return Err(AppError::not_found("Skill directory not found"));
-        };
-
-        // Collect all allowed roots for symlink target validation
-        let mut allowed_roots: Vec<PathBuf> = vec![skills_root.clone()];
-        if let Some(dr) = disabled_root_copy {
-            allowed_roots.push(dr);
-        }
-        // For project workspaces, also allow the project root itself
-        if record.workspace_type != "linked" {
-            allowed_roots.push(PathBuf::from(&record.path));
-        }
-
-        let candidates = ["SKILL.md", "skill.md", "CLAUDE.md", "README.md"];
-        for candidate in &candidates {
-            let file_path = skill_dir.join(candidate);
-            if !file_path.exists() {
-                continue;
-            }
-            // For symlinks, verify the resolved target stays within an allowed root
-            if let Ok(meta) = std::fs::symlink_metadata(&file_path) {
-                if meta.file_type().is_symlink() {
-                    let resolved = match std::fs::canonicalize(&file_path) {
-                        Ok(r) => r,
-                        Err(_) => continue, // broken symlink
-                    };
-                    let in_allowed_root = allowed_roots.iter().any(|root| {
-                        std::fs::canonicalize(root)
-                            .map(|canon| resolved.starts_with(&canon))
-                            .unwrap_or(false)
-                    });
-                    if !in_allowed_root {
-                        continue;
-                    }
-                }
-            }
-            if file_path.is_file() {
-                let content = std::fs::read_to_string(&file_path)?;
-                return Ok(ProjectSkillDocumentDto {
-                    skill_name: skill_relative_path,
-                    filename: candidate.to_string(),
-                    content,
-                });
-            }
-        }
-
-        Err(AppError::not_found(
-            "No document file found in skill directory",
-        ))
+        let (filename, file_path, allowed_roots) =
+            resolve_project_skill_document(&store, &project_id, &skill_relative_path, &agent)?;
+        let content = crate::core::file_edit::read_text_file(&file_path)?;
+        let read_only_reason = crate::commands::skills::workspace_document_read_only_reason(
+            &store,
+            &file_path,
+            &allowed_roots,
+        )?;
+        Ok(ProjectSkillDocumentDto {
+            skill_name: skill_relative_path,
+            filename,
+            content,
+            read_only_reason,
+        })
     })
     .await?
+}
+
+/// Saves a project skill document if its name and expected text still match.
+#[tauri::command]
+pub async fn write_project_skill_document(
+    project_id: String,
+    skill_relative_path: String,
+    agent: String,
+    filename: String,
+    expected: String,
+    contents: String,
+    store: State<'_, Arc<SkillStore>>,
+) -> Result<FileWriteOutcome, AppError> {
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (resolved, file_path, allowed_roots) =
+            resolve_project_skill_document(&store, &project_id, &skill_relative_path, &agent)?;
+        ensure_same_document(&resolved, &filename)?;
+        crate::commands::skills::write_workspace_skill_path(
+            &store,
+            &file_path,
+            &allowed_roots,
+            &expected,
+            &contents,
+        )
+    })
+    .await?
+}
+
+pub(crate) fn ensure_same_document(resolved: &str, filename: &str) -> Result<(), AppError> {
+    if resolved != filename {
+        return Err(AppError::invalid_input(format!(
+            "The skill's document is now {resolved}, not {filename}; reload it before saving"
+        )));
+    }
+    Ok(())
+}
+
+// A linked skill directory can point outside the workspace, where reads are allowed.
+fn resolve_project_skill_document(
+    store: &SkillStore,
+    project_id: &str,
+    skill_relative_path: &str,
+    agent: &str,
+) -> Result<(String, PathBuf, Vec<PathBuf>), AppError> {
+    ensure_safe_skill_relative_path(skill_relative_path)?;
+
+    let record = store
+        .get_project_by_id(project_id)
+        .map_err(AppError::db)?
+        .ok_or_else(|| AppError::not_found("Workspace not found"))?;
+
+    let (skills_root, disabled_root) = resolve_agent_skills_roots(store, &record, agent)
+        .ok_or_else(|| AppError::not_found(format!("Unknown workspace agent: {}", agent)))?;
+    let disabled_root_copy = disabled_root.clone();
+    let skill_dir = skills_root.join(skill_relative_path);
+    let skill_dir = if skill_dir.is_dir() {
+        ensure_dir_within_root(&skill_dir, &skills_root)?;
+        skill_dir
+    } else if let Some(disabled_root) = disabled_root {
+        let disabled = disabled_root.join(skill_relative_path);
+        if disabled.is_dir() {
+            ensure_dir_within_root(&disabled, &disabled_root)?;
+            disabled
+        } else {
+            return Err(AppError::not_found("Skill directory not found"));
+        }
+    } else {
+        return Err(AppError::not_found("Skill directory not found"));
+    };
+
+    let mut allowed_roots: Vec<PathBuf> = vec![skills_root.clone()];
+    if let Some(dr) = disabled_root_copy {
+        allowed_roots.push(dr);
+    }
+    if record.workspace_type != "linked" {
+        allowed_roots.push(PathBuf::from(&record.path));
+    }
+
+    let (filename, path) = find_skill_document(&skill_dir, &allowed_roots)?;
+    Ok((filename, path, allowed_roots))
+}
+
+/// Finds the first document whose file link, if present, resolves within `allowed_roots`.
+pub(crate) fn find_skill_document(
+    skill_dir: &Path,
+    allowed_roots: &[PathBuf],
+) -> Result<(String, PathBuf), AppError> {
+    let candidates = ["SKILL.md", "CLAUDE.md", "README.md"];
+    for candidate in crate::core::file_edit::entries_named(skill_dir, &candidates) {
+        let file_path = skill_dir.join(&candidate);
+        if !file_path.exists() {
+            continue;
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(&file_path) {
+            if meta.file_type().is_symlink() {
+                let resolved = match std::fs::canonicalize(&file_path) {
+                    Ok(r) => r,
+                    Err(_) => continue,
+                };
+                let in_allowed_root = allowed_roots.iter().any(|root| {
+                    std::fs::canonicalize(root)
+                        .map(|canon| resolved.starts_with(&canon))
+                        .unwrap_or(false)
+                });
+                if !in_allowed_root {
+                    continue;
+                }
+            }
+        }
+        if file_path.is_file() {
+            return Ok((candidate, file_path));
+        }
+    }
+
+    Err(AppError::not_found(
+        "No document file found in skill directory",
+    ))
 }
 
 #[tauri::command]
@@ -3530,5 +3591,38 @@ mod project_plan_tests {
         apply_project_deploy(&fx.store, &plan).unwrap();
         let target = fx.repo.join(".agents/skills/demo");
         assert!(fs::symlink_metadata(&target).unwrap().file_type().is_symlink());
+    }
+
+    fn link_dir(src: &Path, dst: &Path) {
+        fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(src, dst).unwrap();
+        #[cfg(windows)]
+        junction::create(src, dst).unwrap();
+    }
+
+    #[test]
+    fn a_document_save_through_a_folder_linked_outside_the_project_is_refused() {
+        let fx = fixture(&["claude_code"]);
+        let outside = fx._tmp.path().join("other");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("README.md"), "theirs").unwrap();
+        link_dir(&outside, &fx.repo.join(".claude/skills/ext"));
+
+        let (name, doc, roots) =
+            resolve_project_skill_document(&fx.store, &fx.project_id, "ext", "claude_code")
+                .unwrap();
+        assert_eq!(name, "README.md");
+        assert_eq!(crate::core::file_edit::read_text_file(&doc).unwrap(), "theirs");
+
+        let result = crate::commands::skills::write_workspace_skill_path(
+            &fx.store,
+            &doc,
+            &roots,
+            "theirs",
+            "overwritten",
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read_to_string(outside.join("README.md")).unwrap(), "theirs");
     }
 }

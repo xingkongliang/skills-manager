@@ -1022,6 +1022,7 @@ pub fn run() {
             commands::skills::get_skill_source_diff,
             commands::skills::list_skill_files,
             commands::skills::read_skill_file,
+            commands::skills::write_skill_file,
             commands::skills::reveal_skill_folder,
             commands::skills::delete_managed_skill,
             commands::skills::delete_managed_skills,
@@ -1111,6 +1112,7 @@ pub fn run() {
             commands::projects::get_project_agent_targets,
             commands::projects::get_project_skills,
             commands::projects::get_project_skill_document,
+            commands::projects::write_project_skill_document,
             commands::projects::import_project_skill_to_center,
             commands::projects::export_skill_to_project,
             commands::projects::update_project_skill_to_center,
@@ -1121,6 +1123,7 @@ pub fn run() {
             // Agent local workspace
             commands::agent_workspace::get_global_local_skills,
             commands::agent_workspace::get_global_local_skill_document,
+            commands::agent_workspace::write_global_local_skill_document,
             commands::agent_workspace::import_global_local_skill_to_center,
             commands::agent_workspace::update_global_local_skill_from_center,
             commands::agent_workspace::delete_global_local_skill,

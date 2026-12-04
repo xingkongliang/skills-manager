@@ -554,7 +554,7 @@ fn reconcile_without_metadata_unlocked(
     Ok(summary)
 }
 
-fn resolved_skill_name(skill_dir: &Path, parsed_name: Option<String>) -> String {
+pub(crate) fn resolved_skill_name(skill_dir: &Path, parsed_name: Option<String>) -> String {
     let inferred = skill_dir
         .file_name()
         .map(|n| n.to_string_lossy().to_string())

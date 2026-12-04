@@ -5,12 +5,12 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tauri::State;
-use walkdir::WalkDir;
 
 use crate::core::{
     audit_log::AuditDraft,
     central_repo,
     error::AppError,
+    file_edit::{self, FileWriteOutcome},
     file_manager, git_fetcher,
     install_cancel::InstallCancelRegistry,
     installer, path_guard,
@@ -551,20 +551,19 @@ fn read_skill_file_in(dir: &Path, relative_path: &str) -> Result<SkillFileConten
         .into_iter()
         .find(|entry| entry.relative_path == relative_path)
         .ok_or_else(|| AppError::not_found(format!("File not found in skill: {relative_path}")))?;
-    // Judge the size before reading, so a large model or archive in the skill
-    // is not pulled into memory just to be reported as too large.
     let too_large = std::fs::metadata(&entry.path)
-        .map(|m| m.len() > MAX_DIFF_FILE_BYTES as u64)
+        .map(|m| m.len() > file_edit::MAX_EDIT_BYTES as u64)
         .unwrap_or(false);
     let (kind, text) = if too_large {
         ("too_large", None)
     } else {
-        // A read failure (permissions, a file removed since the walk) is an
-        // error, not "binary": classify_diff_bytes treats None as binary for
-        // the diff, where it means a side without the file.
         let bytes = std::fs::read(&entry.path)
             .map_err(|e| AppError::io(format!("Failed to read {relative_path}: {e}")))?;
-        classify_diff_bytes(Some(bytes))
+        if bytes.len() > file_edit::MAX_EDIT_BYTES {
+            ("too_large", None)
+        } else {
+            classify_text_bytes(bytes)
+        }
     };
     Ok(SkillFileContentDto {
         relative_path: entry.relative_path,
@@ -598,6 +597,193 @@ pub async fn read_skill_file(
         read_skill_file_in(&dir, &relative_path)
     })
     .await?
+}
+
+/// Saves a library skill file if its text still matches `expected`.
+#[tauri::command]
+pub async fn write_skill_file(
+    skill_id: String,
+    relative_path: String,
+    expected: String,
+    contents: String,
+    store: State<'_, Arc<SkillStore>>,
+) -> Result<FileWriteOutcome, AppError> {
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        write_skill_file_by_id(&store, &skill_id, &relative_path, &expected, &contents)
+    })
+    .await?
+}
+
+pub fn write_skill_file_by_id(
+    store: &SkillStore,
+    skill_id: &str,
+    relative_path: &str,
+    expected: &str,
+    contents: &str,
+) -> Result<FileWriteOutcome, AppError> {
+    let skill = store
+        .get_skill_by_id(skill_id)
+        .map_err(AppError::db)?
+        .ok_or_else(|| AppError::not_found("Skill not found"))?;
+    let path = editable_skill_file_in(Path::new(&skill.central_path), relative_path)?;
+    write_library_skill_path(store, &skill, &path, expected, contents)
+}
+
+fn editable_skill_file_in(dir: &Path, relative_path: &str) -> Result<PathBuf, AppError> {
+    let entry = crate::core::content_hash::list_content_files(dir)
+        .into_iter()
+        .find(|entry| entry.relative_path == relative_path)
+        .ok_or_else(|| AppError::not_found(format!("File not found in skill: {relative_path}")))?;
+    let size = std::fs::metadata(&entry.path)?.len();
+    if size > file_edit::MAX_EDIT_BYTES as u64 {
+        return Err(AppError::too_large(format!(
+            "File is too large to edit: {relative_path}"
+        )));
+    }
+    Ok(entry.path)
+}
+
+/// Holds the repository lock through the save and copy refresh so overlapping saves cannot reorder the copies.
+pub(crate) fn write_library_skill_path(
+    store: &SkillStore,
+    skill: &SkillRecord,
+    path: &Path,
+    expected: &str,
+    contents: &str,
+) -> Result<FileWriteOutcome, AppError> {
+    let outcome = sync_metadata::with_repo_lock("edit skill file", || {
+        Ok((|| {
+            crate::core::file_watcher::mute_self_writes(Path::new(&skill.central_path));
+            let outcome = file_edit::write_text_file_checked(path, expected, contents)?;
+            if outcome.is_saved() {
+                refresh_edited_skill_unlocked(store, &skill.id)?;
+                if let Err(err) = resync_copy_targets(store, &skill.id) {
+                    log::warn!(
+                        "edit skill file: could not refresh copies of {}: {}",
+                        skill.id,
+                        err.message
+                    );
+                }
+            }
+            Ok::<_, AppError>(outcome)
+        })())
+    })
+    .map_err(AppError::io)??;
+
+    if outcome.is_saved() {
+        crate::core::auto_backup::notify_central_change();
+    }
+    Ok(outcome)
+}
+
+fn refresh_edited_skill_unlocked(store: &SkillStore, skill_id: &str) -> Result<(), AppError> {
+    let prev = store
+        .get_skill_by_id(skill_id)
+        .map_err(AppError::db)?
+        .ok_or_else(|| AppError::not_found("Skill not found"))?;
+    let skill_dir = Path::new(&prev.central_path);
+    let parsed = skill_metadata::parse_skill_md(skill_dir);
+    let name = sync_metadata::resolved_skill_name(skill_dir, parsed.name);
+    let hashed = crate::core::content_hash::hash_directory_reusing(skill_dir, None);
+    let updated = SkillRecord {
+        name,
+        description: parsed.description,
+        content_hash: Some(hashed.hash.clone()),
+        updated_at: chrono::Utc::now().timestamp_millis(),
+        ..prev
+    };
+    store.upsert_skill(&updated).map_err(AppError::db)?;
+    if let Some(stamp) = &hashed.stamp {
+        let _ = store.set_content_stamp(skill_id, stamp, &hashed.hash);
+    }
+    sync_metadata::ensure_skill_metadata_unlocked(store, skill_id).map_err(AppError::db)?;
+    Ok(())
+}
+
+/// Finds the library skill that contains the resolved path.
+pub(crate) fn library_skill_containing(
+    store: &SkillStore,
+    path: &Path,
+) -> Result<Option<SkillRecord>, AppError> {
+    let Ok(canonical) = std::fs::canonicalize(path) else {
+        return Ok(None);
+    };
+    let skills = store.get_all_skills().map_err(AppError::db)?;
+    Ok(skills
+        .into_iter()
+        .filter_map(|skill| {
+            let root = std::fs::canonicalize(&skill.central_path).ok()?;
+            canonical
+                .starts_with(&root)
+                .then(|| (root.components().count(), skill))
+        })
+        .max_by_key(|(depth, _)| *depth)
+        .map(|(_, skill)| skill))
+}
+
+/// Saves to the resolved path and applies library save rules to files linked into the library.
+pub(crate) fn write_workspace_skill_path(
+    store: &SkillStore,
+    path: &Path,
+    allowed_roots: &[PathBuf],
+    expected: &str,
+    contents: &str,
+) -> Result<FileWriteOutcome, AppError> {
+    let canonical = std::fs::canonicalize(path)?;
+    match workspace_document_home(store, &canonical, allowed_roots)? {
+        WorkspaceDocumentHome::Library(skill) => {
+            write_library_skill_path(store, &skill, &canonical, expected, contents)
+        }
+        WorkspaceDocumentHome::Workspace => {
+            file_edit::write_text_file_checked(&canonical, expected, contents)
+        }
+        WorkspaceDocumentHome::Outside => {
+            Err(AppError::invalid_input(OUTSIDE_WORKSPACE_MESSAGE))
+        }
+    }
+}
+
+/// Returns the reason the workspace write rules forbid saving this document.
+pub(crate) fn workspace_document_read_only_reason(
+    store: &SkillStore,
+    path: &Path,
+    allowed_roots: &[PathBuf],
+) -> Result<Option<String>, AppError> {
+    let canonical = std::fs::canonicalize(path)?;
+    Ok(match workspace_document_home(store, &canonical, allowed_roots)? {
+        WorkspaceDocumentHome::Outside => Some(OUTSIDE_WORKSPACE_MESSAGE.to_string()),
+        _ => None,
+    })
+}
+
+const OUTSIDE_WORKSPACE_MESSAGE: &str =
+    "This document links to a folder outside the workspace; edit it at its real location";
+
+enum WorkspaceDocumentHome {
+    Library(SkillRecord),
+    Workspace,
+    Outside,
+}
+
+fn workspace_document_home(
+    store: &SkillStore,
+    canonical: &Path,
+    allowed_roots: &[PathBuf],
+) -> Result<WorkspaceDocumentHome, AppError> {
+    if let Some(skill) = library_skill_containing(store, canonical)? {
+        return Ok(WorkspaceDocumentHome::Library(skill));
+    }
+    let inside_allowed_root = allowed_roots.iter().any(|root| {
+        std::fs::canonicalize(root)
+            .map(|root| canonical.starts_with(root))
+            .unwrap_or(false)
+    });
+    Ok(if inside_allowed_root {
+        WorkspaceDocumentHome::Workspace
+    } else {
+        WorkspaceDocumentHome::Outside
+    })
 }
 
 /// Shows the skill's central copy in the file manager. The path comes from
@@ -638,12 +824,18 @@ const MAX_DIFF_FILE_BYTES: usize = 256 * 1024;
 fn classify_diff_bytes(bytes: Option<Vec<u8>>) -> (&'static str, Option<String>) {
     match bytes {
         Some(b) if b.len() > MAX_DIFF_FILE_BYTES => ("too_large", None),
-        Some(b) if b.contains(&0) => ("binary", None),
-        Some(b) => match String::from_utf8(b) {
-            Ok(text) => ("text", Some(text)),
-            Err(_) => ("binary", None),
-        },
+        Some(b) => classify_text_bytes(b),
         None => ("binary", None),
+    }
+}
+
+fn classify_text_bytes(bytes: Vec<u8>) -> (&'static str, Option<String>) {
+    if bytes.contains(&0) {
+        return ("binary", None);
+    }
+    match String::from_utf8(bytes) {
+        Ok(text) => ("text", Some(text)),
+        Err(_) => ("binary", None),
     }
 }
 
@@ -932,32 +1124,30 @@ pub async fn get_skill_source_diff(
 }
 
 fn read_skill_document_from_dir(dir: &Path) -> Result<(String, String), AppError> {
-    let candidates = [
-        "SKILL.md",
-        "skill.md",
-        "CLAUDE.md",
-        "claude.md",
-        "README.md",
-        "readme.md",
-    ];
+    const CANDIDATES: [&str; 3] = ["SKILL.md", "CLAUDE.md", "README.md"];
+    const MAX_DEPTH: usize = 4;
 
-    for name in &candidates {
-        let path = dir.join(name);
-        if path.exists() {
-            let content = std::fs::read_to_string(&path)?;
-            return Ok((name.to_string(), content));
+    for name in file_edit::entries_named(dir, &CANDIDATES) {
+        let path = dir.join(&name);
+        if path.is_file() {
+            let content = file_edit::read_text_file(&path)?;
+            return Ok((name, content));
         }
     }
 
-    for e in WalkDir::new(dir).max_depth(4).into_iter().flatten() {
-        let fname = e.file_name().to_string_lossy();
-        if candidates.contains(&fname.as_ref()) {
-            let content = std::fs::read_to_string(e.path())?;
-            return Ok((fname.to_string(), content));
-        }
-    }
-
-    Err(AppError::not_found("No documentation file found"))
+    let nested = crate::core::content_hash::list_content_files(dir)
+        .into_iter()
+        .find(|entry| {
+            let depth = entry.relative_path.matches('/').count() + 1;
+            let name = entry.relative_path.rsplit('/').next().unwrap_or_default();
+            (2..=MAX_DEPTH).contains(&depth)
+                && CANDIDATES.iter().any(|c| c.eq_ignore_ascii_case(name))
+        });
+    let Some(entry) = nested else {
+        return Err(AppError::not_found("No documentation file found"));
+    };
+    let content = file_edit::read_text_file(&entry.path)?;
+    Ok((entry.relative_path, content))
 }
 
 fn source_label_for_skill(skill: &SkillRecord) -> String {
@@ -5622,7 +5812,7 @@ mod tests {
         fs::write(skill.join("SKILL.md"), "# Demo\n").unwrap();
         fs::write(skill.join("references/notes.md"), "notes").unwrap();
         fs::write(skill.join("logo.bin"), [0u8, 1, 2, 3]).unwrap();
-        fs::write(skill.join("big.txt"), "a".repeat(MAX_DIFF_FILE_BYTES + 1)).unwrap();
+        fs::write(skill.join("big.txt"), "a".repeat(file_edit::MAX_EDIT_BYTES + 1)).unwrap();
         // A sibling outside the skill that a traversal would reach.
         fs::write(tmp.path().join("secret.txt"), "outside").unwrap();
         (tmp, skill)
@@ -5744,5 +5934,312 @@ mod tests {
             .iter()
             .all(|f| f.relative_path != "link.txt"));
         assert!(read_skill_file_in(&skill, "link.txt").is_err());
+    }
+
+    fn hash_of(dir: &Path) -> String {
+        crate::core::content_hash::hash_directory(dir).unwrap()
+    }
+
+    #[test]
+    fn skill_document_path_matches_the_file_listing() {
+        let tmp = tempdir().unwrap();
+        let skill = tmp.path().join("skill");
+        fs::create_dir_all(skill.join("docs/deep")).unwrap();
+        fs::create_dir_all(skill.join(".git")).unwrap();
+        fs::write(skill.join(".git/README.md"), "ignored").unwrap();
+        fs::write(skill.join("docs/deep/README.md"), "nested").unwrap();
+
+        let (path, content) = read_skill_document_from_dir(&skill).unwrap();
+        assert_eq!(path, "docs/deep/README.md");
+        assert_eq!(content, "nested");
+        assert!(editable_skill_file_in(&skill, &path).is_ok());
+
+        fs::write(skill.join("skill.md"), "lower").unwrap();
+        let (path, content) = read_skill_document_from_dir(&skill).unwrap();
+        assert_eq!(path, "skill.md");
+        assert_eq!(content, "lower");
+        assert!(editable_skill_file_in(&skill, &path).is_ok());
+    }
+
+    #[test]
+    fn skill_document_prefers_skill_md_at_the_top_level() {
+        let tmp = tempdir().unwrap();
+        let skill = tmp.path().join("skill");
+        fs::create_dir_all(skill.join("a")).unwrap();
+        fs::write(skill.join("a/SKILL.md"), "nested").unwrap();
+        fs::write(skill.join("README.md"), "readme").unwrap();
+
+        assert_eq!(read_skill_document_from_dir(&skill).unwrap().0, "README.md");
+
+        fs::write(skill.join("SKILL.md"), "skill").unwrap();
+        assert_eq!(read_skill_document_from_dir(&skill).unwrap().0, "SKILL.md");
+    }
+
+    #[test]
+    fn write_skill_file_only_writes_listed_small_files() {
+        let (tmp, skill) = skill_files_fixture();
+        let outside = tmp.path().join("secret.txt");
+        let absolute = outside.to_string_lossy().into_owned();
+        for path in [
+            "../secret.txt",
+            "references/../../secret.txt",
+            absolute.as_str(),
+            "./SKILL.md",
+            "references",
+            "missing.md",
+            "big.txt",
+        ] {
+            assert!(
+                editable_skill_file_in(&skill, path).is_err(),
+                "{path} must not be writable"
+            );
+        }
+        assert_eq!(
+            editable_skill_file_in(&skill, "references/notes.md").unwrap(),
+            skill.join("references/notes.md")
+        );
+    }
+
+    #[test]
+    fn write_skill_file_records_the_new_content() {
+        let repo = test_repo();
+        let dir = write_skill_dir("editable");
+        let before_hash = hash_of(&dir);
+        let mut record = sample_skill("skill-e", "editable", &dir);
+        record.content_hash = Some(before_hash.clone());
+        repo.store.insert_skill(&record).unwrap();
+        let original = fs::read_to_string(dir.join("SKILL.md")).unwrap();
+
+        let stale = write_skill_file_by_id(&repo.store, "skill-e", "SKILL.md", "stale", "x").unwrap();
+        assert_eq!(stale, FileWriteOutcome::Conflict { current: original.clone() });
+        assert_eq!(fs::read_to_string(dir.join("SKILL.md")).unwrap(), original);
+
+        let edited = "---\nname: renamed\ndescription: Now described\n---\nBody\n";
+        let saved = write_skill_file_by_id(&repo.store, "skill-e", "SKILL.md", &original, edited)
+            .unwrap();
+        assert_eq!(saved, FileWriteOutcome::Saved { contents: edited.into() });
+        assert_eq!(fs::read_to_string(dir.join("SKILL.md")).unwrap(), edited);
+
+        let after = repo.store.get_skill_by_id("skill-e").unwrap().unwrap();
+        assert_eq!(after.name, "renamed");
+        assert_eq!(after.description.as_deref(), Some("Now described"));
+        assert_eq!(
+            after.content_hash.as_deref(),
+            Some(hash_of(&dir).as_str())
+        );
+        assert_ne!(after.content_hash.as_deref(), Some(before_hash.as_str()));
+        assert!(after.updated_at > 1);
+        assert!(sync_metadata::metadata_dir().join("skills").exists());
+    }
+
+    #[test]
+    fn write_skill_file_refreshes_copy_deployments() {
+        let repo = test_repo();
+        let dir = write_skill_dir("copied");
+        let mut record = sample_skill("skill-c", "copied", &dir);
+        record.content_hash = Some(hash_of(&dir));
+        repo.store.insert_skill(&record).unwrap();
+        let target = repo._tmp.path().join("agent-skills/copied");
+        crate::core::sync_engine::sync_skill(
+            &dir,
+            &target,
+            crate::core::sync_engine::SyncMode::Copy,
+            crate::core::sync_engine::ReplacePolicy::NoClobber,
+        )
+        .unwrap();
+        repo.store
+            .insert_target(&SkillTargetRecord {
+                id: "t-c".to_string(),
+                skill_id: "skill-c".to_string(),
+                tool: "antigravity".to_string(),
+                target_path: target.to_string_lossy().to_string(),
+                mode: "copy".to_string(),
+                status: "ok".to_string(),
+                synced_at: Some(1),
+                last_error: None,
+                source_hash: record.content_hash.clone(),
+            })
+            .unwrap();
+        let original = fs::read_to_string(dir.join("SKILL.md")).unwrap();
+
+        write_skill_file_by_id(&repo.store, "skill-c", "SKILL.md", &original, "---\nname: copied\n---\nNew\n")
+            .unwrap();
+
+        assert_eq!(
+            fs::read_to_string(target.join("SKILL.md")).unwrap(),
+            "---\nname: copied\n---\nNew\n"
+        );
+    }
+
+    fn link_dir(src: &Path, dst: &Path) {
+        fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(src, dst).unwrap();
+        #[cfg(windows)]
+        junction::create(src, dst).unwrap();
+    }
+
+    #[test]
+    fn workspace_write_through_a_linked_folder_is_a_library_edit() {
+        let repo = test_repo();
+        let dir = write_skill_dir("linked");
+        let mut record = sample_skill("skill-l", "linked", &dir);
+        record.content_hash = Some(hash_of(&dir));
+        repo.store.insert_skill(&record).unwrap();
+        let workspace_skill = repo._tmp.path().join("project/.claude/skills/linked");
+        link_dir(&dir, &workspace_skill);
+        let doc = workspace_skill.join("SKILL.md");
+        let original = fs::read_to_string(&doc).unwrap();
+
+        assert_eq!(
+            library_skill_containing(&repo.store, &doc).unwrap().map(|s| s.id),
+            Some("skill-l".to_string())
+        );
+        let edited = "---\nname: linked\ndescription: via project\n---\n";
+        let saved = write_workspace_skill_path(&repo.store, &doc, &[], &original, edited).unwrap();
+
+        assert!(saved.is_saved());
+        assert_eq!(fs::read_to_string(dir.join("SKILL.md")).unwrap(), edited);
+        let after = repo.store.get_skill_by_id("skill-l").unwrap().unwrap();
+        assert_eq!(after.description.as_deref(), Some("via project"));
+        assert_eq!(
+            after.content_hash.as_deref(),
+            Some(hash_of(&dir).as_str())
+        );
+    }
+
+    #[test]
+    fn workspace_save_keeps_a_lowercase_document_name() {
+        let repo = test_repo();
+        let workspace_skill = repo._tmp.path().join("project/.claude/skills/lower");
+        fs::create_dir_all(&workspace_skill).unwrap();
+        fs::write(workspace_skill.join("skill.md"), "old").unwrap();
+
+        let (name, doc) =
+            crate::commands::projects::find_skill_document(&workspace_skill, &[]).unwrap();
+        assert_eq!(name, "skill.md");
+        let roots = [repo._tmp.path().join("project/.claude/skills")];
+        write_workspace_skill_path(&repo.store, &doc, &roots, "old", "new").unwrap();
+
+        let names: Vec<_> = fs::read_dir(&workspace_skill)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["skill.md".to_string()]);
+        assert_eq!(fs::read_to_string(workspace_skill.join("skill.md")).unwrap(), "new");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skill_document_reads_a_symlinked_document() {
+        let tmp = tempdir().unwrap();
+        let skill = tmp.path().join("skill");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(tmp.path().join("shared.md"), "shared").unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("shared.md"), skill.join("SKILL.md")).unwrap();
+
+        let (path, content) = read_skill_document_from_dir(&skill).unwrap();
+        assert_eq!(path, "SKILL.md");
+        assert_eq!(content, "shared");
+        // Library file enumeration skips symbolic links.
+        assert!(editable_skill_file_in(&skill, &path).is_err());
+    }
+
+    #[test]
+    fn workspace_write_outside_the_library_touches_only_the_file() {
+        let repo = test_repo();
+        let dir = write_skill_dir("library-only");
+        repo.store
+            .insert_skill(&sample_skill("skill-x", "library-only", &dir))
+            .unwrap();
+        let workspace_skill = repo._tmp.path().join("project/.claude/skills/own");
+        fs::create_dir_all(&workspace_skill).unwrap();
+        let doc = workspace_skill.join("SKILL.md");
+        fs::write(&doc, "mine").unwrap();
+
+        assert!(library_skill_containing(&repo.store, &doc).unwrap().is_none());
+        let roots = [repo._tmp.path().join("project")];
+        let saved =
+            write_workspace_skill_path(&repo.store, &doc, &roots, "mine", "edited").unwrap();
+
+        assert!(saved.is_saved());
+        assert_eq!(fs::read_to_string(&doc).unwrap(), "edited");
+        let untouched = repo.store.get_skill_by_id("skill-x").unwrap().unwrap();
+        assert_eq!(untouched.updated_at, 1);
+    }
+
+    #[test]
+    fn workspace_write_through_a_folder_linked_outside_the_roots_is_refused() {
+        let repo = test_repo();
+        let outside = repo._tmp.path().join("other");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("README.md"), "theirs").unwrap();
+        let skills_root = repo._tmp.path().join("project/.claude/skills");
+        link_dir(&outside, &skills_root.join("ext"));
+        let roots = [skills_root.clone()];
+
+        let (name, doc) =
+            crate::commands::projects::find_skill_document(&skills_root.join("ext"), &roots)
+                .unwrap();
+        assert_eq!(name, "README.md");
+        let err = write_workspace_skill_path(&repo.store, &doc, &roots, "theirs", "overwritten")
+            .unwrap_err();
+
+        assert!(err.message.contains("outside the workspace"), "{}", err.message);
+        assert_eq!(fs::read_to_string(outside.join("README.md")).unwrap(), "theirs");
+
+        let reason = workspace_document_read_only_reason(&repo.store, &doc, &roots).unwrap();
+        assert!(reason.unwrap().contains("outside the workspace"));
+        fs::create_dir_all(skills_root.join("own")).unwrap();
+        fs::write(skills_root.join("own/SKILL.md"), "mine").unwrap();
+        assert_eq!(
+            workspace_document_read_only_reason(&repo.store, &skills_root.join("own/SKILL.md"), &roots)
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn workspace_write_through_a_folder_linked_inside_the_roots_saves() {
+        let repo = test_repo();
+        let project = repo._tmp.path().join("project");
+        let shared = project.join("shared/inner");
+        fs::create_dir_all(&shared).unwrap();
+        fs::write(shared.join("SKILL.md"), "mine").unwrap();
+        link_dir(&shared, &project.join(".claude/skills/inner"));
+        let doc = project.join(".claude/skills/inner/SKILL.md");
+
+        let saved =
+            write_workspace_skill_path(&repo.store, &doc, &[project.clone()], "mine", "edited")
+                .unwrap();
+
+        assert!(saved.is_saved());
+        assert_eq!(fs::read_to_string(shared.join("SKILL.md")).unwrap(), "edited");
+    }
+
+    #[test]
+    fn a_document_over_the_diff_limit_opens_and_saves_repeatedly() {
+        let repo = test_repo();
+        let dir = write_skill_dir("big-doc");
+        let body = format!("---\nname: big-doc\n---\n{}", "x".repeat(MAX_DIFF_FILE_BYTES));
+        fs::write(dir.join("SKILL.md"), &body).unwrap();
+        let mut record = sample_skill("skill-big", "big-doc", &dir);
+        record.content_hash = Some(hash_of(&dir));
+        repo.store.insert_skill(&record).unwrap();
+
+        let shown = read_skill_file_in(&dir, "SKILL.md").unwrap();
+        assert_eq!(shown.content_kind, "text");
+        assert_eq!(read_skill_document_from_dir(&dir).unwrap().1, body);
+
+        let first = format!("{body}y");
+        let second = format!("{first}z");
+        for (expected, contents) in [(&body, &first), (&first, &second)] {
+            let outcome =
+                write_skill_file_by_id(&repo.store, "skill-big", "SKILL.md", expected, contents)
+                    .unwrap();
+            assert!(outcome.is_saved());
+        }
+        assert_eq!(read_skill_file_in(&dir, "SKILL.md").unwrap().text, Some(second));
     }
 }

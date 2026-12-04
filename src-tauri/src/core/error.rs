@@ -47,6 +47,8 @@ pub enum ErrorKind {
     /// A write was refused because the target is not ours to replace. Always
     /// carries `ErrorDetails::TargetConflict`.
     TargetConflict,
+    /// The file exceeds the text editor's size limit.
+    TooLarge,
 }
 
 impl fmt::Display for AppError {
@@ -67,6 +69,14 @@ impl AppError {
     pub fn invalid_input(msg: impl Into<String>) -> Self {
         Self {
             kind: ErrorKind::InvalidInput,
+            message: msg.into(),
+            details: None,
+        }
+    }
+
+    pub fn too_large(msg: impl Into<String>) -> Self {
+        Self {
+            kind: ErrorKind::TooLarge,
             message: msg.into(),
             details: None,
         }

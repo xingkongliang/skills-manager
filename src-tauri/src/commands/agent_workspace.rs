@@ -5,8 +5,10 @@ use tauri::State;
 
 use crate::commands::projects::{
     classify_sync_status, ensure_dir_within_root, ensure_safe_skill_relative_path,
-    source_ref_matches_skill_path, ProjectSkillDocumentDto,
+    ensure_same_document, find_skill_document, source_ref_matches_skill_path,
+    ProjectSkillDocumentDto,
 };
+use crate::core::file_edit::FileWriteOutcome;
 use crate::core::repo_lock::RepoLock;
 use crate::core::skill_store::{SkillRecord, SkillStore, SkillTargetRecord};
 use crate::core::{
@@ -169,51 +171,65 @@ pub async fn get_global_local_skill_document(
 ) -> Result<ProjectSkillDocumentDto, AppError> {
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let adapter = adapter_for_agent(&store, &agent)?;
-        ensure_safe_skill_relative_path(&skill_relative_path)?;
-
-        let skills_root = adapter.skills_dir();
-        let skill_dir = skills_root.join(&skill_relative_path);
-        ensure_agent_skill_path(&skill_dir, &skills_root)?;
-
-        let allowed_roots = vec![skills_root];
-        let candidates = ["SKILL.md", "skill.md", "CLAUDE.md", "README.md"];
-        for candidate in &candidates {
-            let file_path = skill_dir.join(candidate);
-            if !file_path.exists() {
-                continue;
-            }
-            if let Ok(meta) = std::fs::symlink_metadata(&file_path) {
-                if meta.file_type().is_symlink() {
-                    let resolved = match std::fs::canonicalize(&file_path) {
-                        Ok(path) => path,
-                        Err(_) => continue,
-                    };
-                    let in_allowed_root = allowed_roots.iter().any(|root| {
-                        std::fs::canonicalize(root)
-                            .map(|canon| resolved.starts_with(&canon))
-                            .unwrap_or(false)
-                    });
-                    if !in_allowed_root {
-                        continue;
-                    }
-                }
-            }
-            if file_path.is_file() {
-                let content = std::fs::read_to_string(&file_path)?;
-                return Ok(ProjectSkillDocumentDto {
-                    skill_name: skill_relative_path,
-                    filename: candidate.to_string(),
-                    content,
-                });
-            }
-        }
-
-        Err(AppError::not_found(
-            "No document file found in skill directory",
-        ))
+        let (filename, file_path, allowed_roots) =
+            resolve_global_local_skill_document(&store, &agent, &skill_relative_path)?;
+        let content = crate::core::file_edit::read_text_file(&file_path)?;
+        let read_only_reason = crate::commands::skills::workspace_document_read_only_reason(
+            &store,
+            &file_path,
+            &allowed_roots,
+        )?;
+        Ok(ProjectSkillDocumentDto {
+            skill_name: skill_relative_path,
+            filename,
+            content,
+            read_only_reason,
+        })
     })
     .await?
+}
+
+/// Saves an agent skill document if its name and expected text still match.
+#[tauri::command]
+pub async fn write_global_local_skill_document(
+    store: State<'_, Arc<SkillStore>>,
+    agent: String,
+    skill_relative_path: String,
+    filename: String,
+    expected: String,
+    contents: String,
+) -> Result<FileWriteOutcome, AppError> {
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (resolved, file_path, allowed_roots) =
+            resolve_global_local_skill_document(&store, &agent, &skill_relative_path)?;
+        ensure_same_document(&resolved, &filename)?;
+        crate::commands::skills::write_workspace_skill_path(
+            &store,
+            &file_path,
+            &allowed_roots,
+            &expected,
+            &contents,
+        )
+    })
+    .await?
+}
+
+fn resolve_global_local_skill_document(
+    store: &SkillStore,
+    agent: &str,
+    skill_relative_path: &str,
+) -> Result<(String, PathBuf, Vec<PathBuf>), AppError> {
+    let adapter = adapter_for_agent(store, agent)?;
+    ensure_safe_skill_relative_path(skill_relative_path)?;
+
+    let skills_root = adapter.skills_dir();
+    let skill_dir = skills_root.join(skill_relative_path);
+    ensure_agent_skill_path(&skill_dir, &skills_root)?;
+
+    let allowed_roots = vec![skills_root];
+    let (filename, path) = find_skill_document(&skill_dir, &allowed_roots)?;
+    Ok((filename, path, allowed_roots))
 }
 
 #[tauri::command]
