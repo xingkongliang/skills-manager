@@ -1166,7 +1166,17 @@
       "deleteLocalSelected": "Delete {{count}} permanently",
       "deleteLocalBatchConfirm": "Permanently delete {{count}} local skills from {{agent}}? They exist only in this agent’s folder and cannot be recovered.",
       "deletedLocalBatch": "{{count}} local skills deleted",
-      "deleteLocalBatchFailed": "{{count}} local skills failed to delete"
+      "deleteLocalBatchFailed": "{{count}} local skills failed to delete",
+      "oneClickImport": "One-Click Import",
+      "oneClickImportHint": "Import all local and updated skills from this agent into Skills Center",
+      "importableCount": "{{count}} to import",
+      "allSynced": "All synced",
+      "importSelected": "Import {{count}}",
+      "nothingToImport": "No skills need to be imported",
+      "importedBatchToast": "Imported {{count}} skills from {{agent}} to Skills Center",
+      "importBatchFailedToast": "{{count}} skills failed to import",
+      "batchImportConfirmTitle": "Overwrite matching Skills Center entries?",
+      "batchImportConfirmMessage": "Import {{total}} skills from {{agent}} to Skills Center? {{overwrite}} of them already exist in Skills Center and will overwrite the center copy."
     }
   },
   "errorBoundary": {

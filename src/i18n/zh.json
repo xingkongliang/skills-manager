@@ -1166,7 +1166,17 @@
       "deleteLocalSelected": "永久删除 {{count}} 个",
       "deleteLocalBatchConfirm": "永久删除 {{agent}} 里的 {{count}} 个本地 Skill？这些 Skill 只存在于该 Agent 目录，删除后无法恢复。",
       "deletedLocalBatch": "已删除 {{count}} 个本地 Skill",
-      "deleteLocalBatchFailed": "{{count}} 个本地 Skill 删除失败"
+      "deleteLocalBatchFailed": "{{count}} 个本地 Skill 删除失败",
+      "oneClickImport": "一键导入",
+      "oneClickImportHint": "将该 Agent 下未同步或本地有更新的 Skills 一键导入本机 Skills 中心",
+      "importableCount": "{{count}} 个可导入",
+      "allSynced": "已全部同步",
+      "importSelected": "导入选中 ({{count}})",
+      "nothingToImport": "没有需要导入的 Skill",
+      "importedBatchToast": "已将 {{agent}} 的 {{count}} 个 Skill 导入到本机 Skills 中心",
+      "importBatchFailedToast": "{{count}} 个 Skill 导入失败",
+      "batchImportConfirmTitle": "确认导入并覆盖中心副本？",
+      "batchImportConfirmMessage": "确定将 {{agent}} 的 {{total}} 个 Skill 导入本机 Skills 中心吗？其中 {{overwrite}} 个已存在于中心，导入将覆盖中心副本。"
     }
   },
   "errorBoundary": {
