@@ -329,26 +329,7 @@
     "sourceBranch": "브랜치",
     "sourceSubpath": "하위 경로",
     "sourceRevision": "리비전",
-    "docTabs": {
-      "local": "로컬",
-      "diff": "차이",
-      "source": "출처"
-    },
     "sourceDiffUnavailable": "지금은 출처 내용을 불러오지 못합니다",
-    "sourceDiff": {
-      "noChanges": "변경 없음. 출처와 중앙 라이브러리가 같습니다",
-      "status": {
-        "added": "추가됨",
-        "removed": "삭제됨",
-        "modified": "변경됨"
-      },
-      "execBit": "권한 {{before}} → {{after}}",
-      "summary": {
-        "binary": "바이너리 파일이 바뀌었습니다",
-        "too_large": "파일이 바뀌었지만 너무 커서 내용을 미리 보지 못합니다",
-        "permission_only": "파일 권한만 바뀌었습니다"
-      }
-    },
     "localSource": "로컬 라이브러리",
     "agentCount": "에이전트 {{count}}개",
     "ready": "준비됨",
@@ -950,9 +931,6 @@
       "all": "전체",
       "enabled": "사용 중",
       "disabled": "사용 안 함"
-    },
-    "docTabs": {
-      "center": "센터"
     },
     "selectSkillToExport": "이 프로젝트에 추가할 스킬을 고르세요",
     "searchCenterSkills": "중앙 라이브러리에서 스킬 검색...",

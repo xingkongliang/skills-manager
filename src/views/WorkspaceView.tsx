@@ -18,7 +18,6 @@ import {
   Unlink,
   Upload,
   CloudOff,
-  FileQuestion,
   FolderOpen,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -30,10 +29,13 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { PresetBar } from "../components/PresetBar";
 import { AgentIcon } from "../components/AgentIcon";
 import { DetailSheet } from "../components/DetailSheet";
-import { SegmentedTabs } from "../components/SegmentedTabs";
-import { DetailEmptyPaper, DetailPaper } from "../components/DetailPaper";
-import { SkillMarkdown } from "../components/SkillMarkdown";
-import { DocumentDiffViewer } from "../components/DocumentDiffViewer";
+import { DetailEmptyPaper } from "../components/DetailPaper";
+import { DocumentPanel } from "../components/markdown/DocumentPanel";
+import { MarkdownWorkbench } from "../components/markdown/MarkdownWorkbench";
+import { DocumentUnavailablePaper } from "../components/markdown/DocumentUnavailablePaper";
+import { documentLoadFailure, type DocumentLoadFailure } from "../components/markdown/documentLoadFailure";
+import { useDebouncedRefresh } from "../hooks/useDebouncedRefresh";
+import { useMarkdownPreferences } from "../hooks/useMarkdownPreferences";
 import * as api from "../lib/tauri";
 import type { ManagedSkill, ProjectSkill } from "../lib/tauri";
 import { getErrorMessage } from "../lib/error";
@@ -259,9 +261,27 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
   const [localDetailSkill, setLocalDetailSkill] = useState<ProjectSkill | null>(null);
   const [localDocContent, setLocalDocContent] = useState<string | null>(null);
   const [localCenterDocContent, setLocalCenterDocContent] = useState<string | null>(null);
+  // The opening ID ties each save to the sheet that started it.
+  const [localDocTarget, setLocalDocTarget] = useState<{
+    requestId: number;
+    tool: string;
+    relativePath: string;
+    filename: string;
+    readOnly: boolean;
+  } | null>(null);
+  const [localCenterDocTarget, setLocalCenterDocTarget] = useState<{
+    requestId: number;
+    skillId: string;
+    filename: string;
+  } | null>(null);
+  const localDocVersionRef = useRef(0);
+  const localCenterDocVersionRef = useRef(0);
   const [localDocLoading, setLocalDocLoading] = useState(false);
   const [localCenterDocLoading, setLocalCenterDocLoading] = useState(false);
-  const [localContentTab, setLocalContentTab] = useState<"local" | "diff" | "center">("local");
+  const [localDocFailure, setLocalDocFailure] = useState<DocumentLoadFailure | null>(null);
+  const [localCenterDocFailure, setLocalCenterDocFailure] = useState<DocumentLoadFailure | null>(null);
+  const [markdownPreferences, setMarkdownPreferences] = useMarkdownPreferences();
+  const [localSelectedCopy, setLocalSelectedCopy] = useState<"local" | "center">("local");
   const [uploadConfirmSkill, setUploadConfirmSkill] = useState<ProjectSkill | null>(null);
   const [pullConfirmSkill, setPullConfirmSkill] = useState<ProjectSkill | null>(null);
   const [deleteLocalConfirmSkill, setDeleteLocalConfirmSkill] = useState<ProjectSkill | null>(null);
@@ -657,25 +677,43 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
     [currentTool, loadLocalSkills, t]
   );
 
+  const refreshAfterDocumentSave = useDebouncedRefresh(() => {
+    void loadLocalSkills();
+    void refreshManagedSkills();
+  });
+
   const openLocalDetail = useCallback(
     async (skill: ProjectSkill) => {
       if (!currentTool) return;
       const requestId = localDetailRequestRef.current + 1;
       localDetailRequestRef.current = requestId;
       setLocalDetailSkill(skill);
-      setLocalContentTab("local");
+      setLocalSelectedCopy("local");
       setLocalDocContent(null);
       setLocalCenterDocContent(null);
+      setLocalDocTarget(null);
+      setLocalCenterDocTarget(null);
+      setLocalDocFailure(null);
+      setLocalCenterDocFailure(null);
       setLocalDocLoading(true);
       setLocalCenterDocLoading(!!skill.center_skill_id);
 
       api
         .getGlobalLocalSkillDocument(currentTool.key, skill.relative_path)
         .then((doc) => {
-          if (localDetailRequestRef.current === requestId) setLocalDocContent(doc.content);
+          if (localDetailRequestRef.current === requestId) {
+            setLocalDocContent(doc.content);
+            setLocalDocTarget({
+              requestId,
+              tool: currentTool.key,
+              relativePath: skill.relative_path,
+              filename: doc.filename,
+              readOnly: doc.read_only_reason !== null,
+            });
+          }
         })
-        .catch(() => {
-          if (localDetailRequestRef.current === requestId) setLocalDocContent(null);
+        .catch((error: unknown) => {
+          if (localDetailRequestRef.current === requestId) setLocalDocFailure(documentLoadFailure(error));
         })
         .finally(() => {
           if (localDetailRequestRef.current === requestId) setLocalDocLoading(false);
@@ -685,10 +723,13 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
         api
           .getSkillDocument(skill.center_skill_id)
           .then((doc) => {
-            if (localDetailRequestRef.current === requestId) setLocalCenterDocContent(doc.content);
+            if (localDetailRequestRef.current === requestId) {
+              setLocalCenterDocContent(doc.content);
+              setLocalCenterDocTarget({ requestId, skillId: skill.center_skill_id!, filename: doc.filename });
+            }
           })
-          .catch(() => {
-            if (localDetailRequestRef.current === requestId) setLocalCenterDocContent(null);
+          .catch((error: unknown) => {
+            if (localDetailRequestRef.current === requestId) setLocalCenterDocFailure(documentLoadFailure(error));
           })
           .finally(() => {
             if (localDetailRequestRef.current === requestId) setLocalCenterDocLoading(false);
@@ -697,6 +738,31 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
     },
     [currentTool]
   );
+
+  // Saving one copy can change the other through a link or copy sync.
+  const reloadLocalDoc = useCallback((target: NonNullable<typeof localDocTarget>) => {
+    const version = ++localDocVersionRef.current;
+    api
+      .getGlobalLocalSkillDocument(target.tool, target.relativePath)
+      .then((doc) => {
+        if (localDetailRequestRef.current === target.requestId && localDocVersionRef.current === version) {
+          setLocalDocContent(doc.content);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const reloadLocalCenterDoc = useCallback((target: NonNullable<typeof localCenterDocTarget>) => {
+    const version = ++localCenterDocVersionRef.current;
+    api
+      .getSkillDocument(target.skillId)
+      .then((doc) => {
+        if (localDetailRequestRef.current === target.requestId && localCenterDocVersionRef.current === version) {
+          setLocalCenterDocContent(doc.content);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const existsInGlobal = useCallback(
     (skill: ManagedSkill, agentK: string) =>
@@ -1187,43 +1253,123 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
             </span>
           ) : null
         }
+        navigation={
+          localDetailSkill ? (
+            <DocumentPanel
+              collapsed={markdownPreferences.panelCollapsed}
+              onToggleCollapse={() => setMarkdownPreferences({ panelCollapsed: !markdownPreferences.panelCollapsed })}
+              copies={[
+                {
+                  id: "local",
+                  label: t("markdown.panel.thisCopy"),
+                  icon: "local",
+                  readOnly: localDocTarget?.readOnly ?? false,
+                  active: !localDetailSkill.center_skill_id || localSelectedCopy === "local",
+                  onSelect: () => setLocalSelectedCopy("local"),
+                },
+                ...(localDetailSkill.center_skill_id
+                  ? [
+                      {
+                        id: "center",
+                        label: t("markdown.panel.libraryCopy"),
+                        icon: "library" as const,
+                        disabled: localCenterDocLoading,
+                        active: localSelectedCopy === "center",
+                        onSelect: () => setLocalSelectedCopy("center"),
+                      },
+                    ]
+                  : []),
+              ]}
+            />
+          ) : undefined
+        }
         onClose={() => setLocalDetailSkill(null)}
       >
-        {localDetailSkill?.center_skill_id && (
-          <SegmentedTabs
-            className="mb-4"
-            value={localContentTab}
-            onChange={setLocalContentTab}
-            tabs={[
-              { key: "local", label: t("mySkills.docTabs.local") },
-              { key: "diff", label: t("mySkills.docTabs.diff"), disabled: localCenterDocLoading },
-              { key: "center", label: t("project.docTabs.center"), disabled: localCenterDocLoading },
-            ]}
-          />
-        )}
-
-        {localDocLoading ? (
-          <DetailEmptyPaper loading text={t("common.loading")} />
-        ) : localContentTab === "diff" ? (
-          localDocContent && localCenterDocContent ? (
-            <DocumentDiffViewer original={localDocContent} updated={localCenterDocContent} />
-          ) : localCenterDocLoading ? (
-            <DetailEmptyPaper loading text={t("common.loading")} />
-          ) : (
-            <DetailEmptyPaper icon={CloudOff} text={t("mySkills.sourceDiffUnavailable")} />
-          )
-        ) : localContentTab === "center" ? (
+        {localDetailSkill?.center_skill_id && localSelectedCopy === "center" ? (
           localCenterDocLoading ? (
             <DetailEmptyPaper loading text={t("common.loading")} />
-          ) : localCenterDocContent ? (
-            <DetailPaper><SkillMarkdown content={localCenterDocContent} /></DetailPaper>
+          ) : localCenterDocContent !== null ? (
+            <MarkdownWorkbench
+              key={`center:${localDetailSkill.center_skill_id}`}
+              documentKey={`library-doc:${localDetailSkill.center_skill_id}`}
+              content={localCenterDocContent}
+              save={
+                localCenterDocTarget
+                  ? (expected, contents) =>
+                      api.writeSkillFile(localCenterDocTarget.skillId, localCenterDocTarget.filename, expected, contents)
+                  : undefined
+              }
+              onSaved={(contents) => {
+                refreshAfterDocumentSave();
+                if (!localCenterDocTarget || localDetailRequestRef.current !== localCenterDocTarget.requestId) return;
+                localCenterDocVersionRef.current += 1;
+                setLocalCenterDocContent(contents);
+                if (localDocTarget) reloadLocalDoc(localDocTarget);
+              }}
+              comparison={{
+                label: t("markdown.diff.vsThisCopy"),
+                hint: t("markdown.diff.vsThisCopyHint"),
+                otherLabel: t("markdown.panel.thisCopy"),
+                currentLabel: t("markdown.panel.libraryCopy"),
+                content: localDocContent,
+                loading: localDocLoading,
+                unavailable:
+                  localDocFailure === "too_large"
+                    ? <DocumentUnavailablePaper failure={localDocFailure} />
+                    : undefined,
+              }}
+            />
+          ) : localCenterDocFailure === "too_large" ? (
+            <DocumentUnavailablePaper failure={localCenterDocFailure} />
           ) : (
             <DetailEmptyPaper icon={CloudOff} text={t("mySkills.sourceDiffUnavailable")} />
           )
-        ) : localDocContent ? (
-          <DetailPaper><SkillMarkdown content={localDocContent} /></DetailPaper>
+        ) : localDocLoading ? (
+          <DetailEmptyPaper loading text={t("common.loading")} />
+        ) : localDocContent !== null && localDetailSkill && currentTool ? (
+          <MarkdownWorkbench
+            key={`agent:${currentTool.key}:${localDetailSkill.relative_path}`}
+            documentKey={`agent:${currentTool.key}:${localDetailSkill.relative_path}`}
+            content={localDocContent}
+            readOnlyReason={localDocTarget?.readOnly ? t("markdown.readOnlyLinkedOutside") : undefined}
+            save={
+              localDocTarget && !localDocTarget.readOnly
+                ? (expected, contents) =>
+                    api.writeGlobalLocalSkillDocument(
+                      localDocTarget.tool,
+                      localDocTarget.relativePath,
+                      localDocTarget.filename,
+                      expected,
+                      contents
+                    )
+                : undefined
+            }
+            onSaved={(contents) => {
+              refreshAfterDocumentSave();
+              if (!localDocTarget || localDetailRequestRef.current !== localDocTarget.requestId) return;
+              localDocVersionRef.current += 1;
+              setLocalDocContent(contents);
+              if (localCenterDocTarget) reloadLocalCenterDoc(localCenterDocTarget);
+            }}
+            comparison={
+              localDetailSkill.center_skill_id
+                ? {
+                    label: t("markdown.diff.vsLibrary"),
+                    hint: t("markdown.diff.vsLibraryHint"),
+                    otherLabel: t("markdown.panel.libraryCopy"),
+                    currentLabel: t("markdown.panel.thisCopy"),
+                    content: localCenterDocContent,
+                    loading: localCenterDocLoading,
+                    unavailable:
+                      localCenterDocFailure === "too_large"
+                        ? <DocumentUnavailablePaper failure={localCenterDocFailure} />
+                        : undefined,
+                  }
+                : undefined
+            }
+          />
         ) : (
-          <DetailEmptyPaper icon={FileQuestion} text={t("common.documentMissing")} />
+          <DocumentUnavailablePaper failure={localDocFailure} />
         )}
       </DetailSheet>
 

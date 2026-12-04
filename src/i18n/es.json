@@ -302,11 +302,6 @@
     "disable": "Deshabilitar",
     "disableForPreset": "Deshabilitar para el preset actual",
     "disabledInPreset": "Eliminado del preset actual",
-    "docTabs": {
-      "diff": "Diferencias",
-      "local": "Local",
-      "source": "Origen"
-    },
     "dragToReorder": "Arrastrar para reordenar",
     "enable": "Habilitar",
     "enableForPreset": "Habilitar para el preset actual",
@@ -368,20 +363,6 @@
     "selectMode": "Seleccionar",
     "selectedCount": "{{count}} seleccionados",
     "sourceBranch": "Rama / Etiqueta",
-    "sourceDiff": {
-      "execBit": "Permiso {{before}} → {{after}}",
-      "noChanges": "Sin cambios — el origen coincide con la biblioteca central",
-      "status": {
-        "added": "Agregado",
-        "modified": "Modificado",
-        "removed": "Eliminado"
-      },
-      "summary": {
-        "binary": "Archivo binario modificado",
-        "permission_only": "Solo cambiaron los permisos del archivo",
-        "too_large": "El archivo cambió pero es demasiado grande para vista previa"
-      }
-    },
     "sourceDiffUnavailable": "El contenido de origen no está disponible en este momento",
     "sourceFilter": {
       "all": "Todos los orígenes",
@@ -930,9 +911,6 @@
     "deselectAll": "Anular selección",
     "disableSkill": "Deshabilitar",
     "disabled": "Deshabilitado",
-    "docTabs": {
-      "center": "Centro"
-    },
     "enableSkill": "Habilitar",
     "enabled": "Habilitado",
     "enabledAgents": "Agentes habilitados",

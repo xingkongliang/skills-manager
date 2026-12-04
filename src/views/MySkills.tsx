@@ -1,3 +1,4 @@
+import { useDebouncedRefresh } from "../hooks/useDebouncedRefresh";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Search,
@@ -166,6 +167,7 @@ export function MySkills() {
     refreshProjects,
   } = useApp();
   const [viewMode, setViewMode, groupBySource, setGroupBySource] = useSkillViewMode();
+  const refreshAfterDocumentSave = useDebouncedRefresh(refreshManagedSkills);
   // Grouping is a view preference, so it persists; which groups are open is
   // session state, because a group the user expanded once is not a statement
   // about the next launch.
@@ -1952,6 +1954,7 @@ export function MySkills() {
         allTags={allTags}
         onAddTag={selectedSkill ? (tag) => handleAddTag(selectedSkill, tag) : undefined}
         onRemoveTag={selectedSkill ? (tag) => { void handleRemoveTag(selectedSkill, tag); } : undefined}
+        onDocumentSaved={refreshAfterDocumentSave}
       />
 
       <ConfirmDialog

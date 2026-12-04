@@ -19,6 +19,8 @@ interface DetailSheetProps {
   icon?: ReactNode;
   /** One short line under the title. */
   subtitle?: ReactNode;
+  /** Left column inside the document area (collapsible file/copy navigator). */
+  navigation?: ReactNode;
   /** Right column; omitted means a single column. */
   aside?: ReactNode;
   onClose: () => void;
@@ -34,6 +36,7 @@ export function DetailSheet({
   actions,
   icon,
   subtitle,
+  navigation,
   aside,
   onClose,
   children,
@@ -108,8 +111,9 @@ export function DetailSheet({
           </div>
         </header>
         <div className="flex min-h-0 flex-1">
-          <div className="min-w-0 flex-1 overflow-y-auto px-6 pt-4 pb-6 scrollbar-hide">
-            <div className="mx-auto w-full max-w-[760px]">{children}</div>
+          {navigation}
+          <div className="flex min-w-0 flex-1 flex-col overflow-y-auto px-5 pt-4 pb-6 scrollbar-hide">
+            <div className="flex min-h-full w-full flex-1 flex-col">{children}</div>
           </div>
           {aside ? (
             <aside className="w-[300px] shrink-0 overflow-y-auto border-l border-border-subtle bg-surface scrollbar-hide">

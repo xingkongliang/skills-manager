@@ -68,15 +68,7 @@ export interface SkillDocument {
   central_path: string;
 }
 
-export interface SourceSkillDocument {
-  skill_id: string;
-  filename: string;
-  content: string;
-  source_label: string;
-  revision: string;
-}
-
-/** A file in a skill's central copy (same scope as the content hash and the diff). */
+/** A file in a skill's central copy (same scope as the content hash). */
 export interface SkillFile {
   relative_path: string;
   size: number;
@@ -88,34 +80,6 @@ export interface SkillFileContent {
   content_kind: "text" | "binary" | "too_large";
   /** Present only when `content_kind === "text"`. */
   text: string | null;
-}
-
-export type SkillSourceDiffStatus = "added" | "removed" | "modified";
-export type SkillSourceDiffContentKind =
-  | "text"
-  | "binary"
-  | "too_large"
-  | "permission_only"
-  /** Text past the preview's total budget, listed without its content. */
-  | "omitted";
-
-export interface SkillSourceDiffEntry {
-  relative_path: string;
-  status: SkillSourceDiffStatus;
-  content_kind: SkillSourceDiffContentKind;
-  original_text: string | null;
-  updated_text: string | null;
-  executable_before: boolean;
-  executable_after: boolean;
-}
-
-export interface SkillSourceDiff {
-  skill_id: string;
-  source_label: string;
-  revision: string;
-  entries: SkillSourceDiffEntry[];
-  /** More files differ than `entries` lists; the scan stopped at its limit. */
-  truncated: boolean;
 }
 
 export interface Preset {
@@ -197,10 +161,16 @@ export interface ProjectSkill {
   center_skill_id: string | null;
 }
 
+/** A conflict returns the current file contents without writing to disk. */
+export type FileWriteResult =
+  | { status: "saved"; contents: string }
+  | { status: "conflict"; current: string };
+
 export interface ProjectSkillDocument {
   skill_name: string;
   filename: string;
   content: string;
+  read_only_reason: string | null;
 }
 
 // ── Tools ──
@@ -280,17 +250,18 @@ export const getSkillsForPreset = (presetId: string) =>
 export const getSkillDocument = (skillId: string) =>
   invoke<SkillDocument>("get_skill_document", { skillId });
 
-export const getSourceSkillDocument = (skillId: string) =>
-  invoke<SourceSkillDocument>("get_source_skill_document", { skillId });
-
-export const getSkillSourceDiff = (skillId: string) =>
-  invoke<SkillSourceDiff>("get_skill_source_diff", { skillId });
-
 export const listSkillFiles = (skillId: string) =>
   invoke<SkillFile[]>("list_skill_files", { skillId });
 
 export const readSkillFile = (skillId: string, relativePath: string) =>
   invoke<SkillFileContent>("read_skill_file", { skillId, relativePath });
+
+export const writeSkillFile = (
+  skillId: string,
+  relativePath: string,
+  expected: string,
+  contents: string,
+) => invoke<FileWriteResult>("write_skill_file", { skillId, relativePath, expected, contents });
 
 export const revealSkillFolder = (skillId: string) =>
   invoke<void>("reveal_skill_folder", { skillId });
@@ -870,6 +841,23 @@ export const getProjectSkills = (projectId: string) =>
 export const getProjectSkillDocument = (projectId: string, skillRelativePath: string, agent: string) =>
   invoke<ProjectSkillDocument>("get_project_skill_document", { projectId, skillRelativePath, agent });
 
+export const writeProjectSkillDocument = (
+  projectId: string,
+  skillRelativePath: string,
+  agent: string,
+  filename: string,
+  expected: string,
+  contents: string,
+) =>
+  invoke<FileWriteResult>("write_project_skill_document", {
+    projectId,
+    skillRelativePath,
+    agent,
+    filename,
+    expected,
+    contents,
+  });
+
 export const importProjectSkillToCenter = (projectId: string, skillRelativePath: string, agent: string) =>
   invoke<void>("import_project_skill_to_center", { projectId, skillRelativePath, agent });
 
@@ -898,6 +886,21 @@ export const getGlobalLocalSkills = (agent: string) =>
 
 export const getGlobalLocalSkillDocument = (agent: string, skillRelativePath: string) =>
   invoke<ProjectSkillDocument>("get_global_local_skill_document", { agent, skillRelativePath });
+
+export const writeGlobalLocalSkillDocument = (
+  agent: string,
+  skillRelativePath: string,
+  filename: string,
+  expected: string,
+  contents: string,
+) =>
+  invoke<FileWriteResult>("write_global_local_skill_document", {
+    agent,
+    skillRelativePath,
+    filename,
+    expected,
+    contents,
+  });
 
 export const importGlobalLocalSkillToCenter = (agent: string, skillRelativePath: string) =>
   invoke<void>("import_global_local_skill_to_center", { agent, skillRelativePath });

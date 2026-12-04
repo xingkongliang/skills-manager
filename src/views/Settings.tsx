@@ -67,6 +67,7 @@ import { applyTextSize } from "../lib/textScale";
 import { getErrorMessage } from "../lib/error";
 import { IS_MACOS, IS_WINDOWS } from "../lib/platform";
 import type { Theme } from "../hooks/useTheme";
+import { useMarkdownPreferences } from "../hooks/useMarkdownPreferences";
 
 /** Platforms whose updater artifact can replace the running install.
  *
@@ -156,6 +157,7 @@ export function Settings() {
   const { tools, refreshTools, refreshManagedSkills, openHelp, appUpdate, refreshAppUpdate } = useApp();
   const [togglingTools, setTogglingTools] = useState<Set<string>>(new Set());
   const { theme, setTheme } = useThemeContext();
+  const [markdownPreferences, setMarkdownPreferences] = useMarkdownPreferences();
   const [syncMode, setSyncMode] = useState("symlink");
   const [savingSyncMode, setSavingSyncMode] = useState(false);
   const [closeAction, setCloseAction] = useState("");
@@ -1727,6 +1729,70 @@ export function Settings() {
                     )}
                   >
                     {option.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section>
+          <h2 className="app-section-title mb-3">
+            {t("settings.editor.title")}
+          </h2>
+          <div className="app-panel overflow-hidden divide-y divide-border-faint">
+            <div className="flex items-center justify-between gap-4 px-4 py-2.5">
+              <div className="min-w-0">
+                <h3 className="text-[14px] font-semibold text-primary">
+                  {t("settings.editor.saveModeLabel")}
+                </h3>
+                <p className="text-[12px] text-muted">
+                  {t("settings.editor.saveModeDesc")}
+                </p>
+              </div>
+              <div className="app-segmented flex-wrap bg-background">
+                {(["auto", "manual"] as const).map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={markdownPreferences.saveMode === value}
+                    onClick={() => setMarkdownPreferences({ saveMode: value })}
+                    className={cn(
+                      segmentedButtonClass,
+                      markdownPreferences.saveMode === value
+                        ? "bg-surface-active text-secondary"
+                        : "text-muted hover:text-tertiary"
+                    )}
+                  >
+                    {t(value === "auto" ? "settings.editor.saveModeAuto" : "settings.editor.saveModeManual")}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-4 px-4 py-2.5">
+              <div className="min-w-0">
+                <h3 className="text-[14px] font-semibold text-primary">
+                  {t("settings.editor.viewModeLabel")}
+                </h3>
+                <p className="text-[12px] text-muted">
+                  {t("settings.editor.viewModeDesc")}
+                </p>
+              </div>
+              <div className="app-segmented flex-wrap bg-background">
+                {(["editor", "source"] as const).map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={markdownPreferences.viewMode === value}
+                    onClick={() => setMarkdownPreferences({ viewMode: value })}
+                    className={cn(
+                      segmentedButtonClass,
+                      markdownPreferences.viewMode === value
+                        ? "bg-surface-active text-secondary"
+                        : "text-muted hover:text-tertiary"
+                    )}
+                  >
+                    {t(`markdown.modes.${value}`)}
                   </button>
                 ))}
               </div>

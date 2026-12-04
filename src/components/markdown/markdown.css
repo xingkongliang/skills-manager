@@ -1,0 +1,190 @@
+:root {
+  --md-tok-keyword: #a626a4;
+  --md-tok-string: #2f7d32;
+  --md-tok-number: #b45309;
+  --md-tok-comment: #8b8b94;
+  --md-tok-type: #0e7490;
+  --md-tok-function: #2563eb;
+  --md-tok-property: #b91c1c;
+  --md-tok-heading: var(--color-text-primary);
+  --md-tok-link: var(--color-accent);
+  --md-alert-note: #2563eb;
+  --md-alert-tip: #059669;
+  --md-alert-important: #7c3aed;
+  --md-alert-warning: #b45309;
+  --md-alert-caution: #dc2626;
+}
+
+.dark {
+  --md-tok-keyword: #d19ae6;
+  --md-tok-string: #98c379;
+  --md-tok-number: #e5a663;
+  --md-tok-comment: #7f848e;
+  --md-tok-type: #56b6c2;
+  --md-tok-function: #61afef;
+  --md-tok-property: #e06c75;
+  --md-alert-note: #60a5fa;
+  --md-alert-tip: #34d399;
+  --md-alert-important: #a78bfa;
+  --md-alert-warning: #fbbf24;
+  --md-alert-caution: #f87171;
+}
+
+/* These class names come from Lezer's classHighlighter. */
+.tok-keyword,
+.tok-operatorKeyword,
+.tok-controlKeyword,
+.tok-modifier {
+  color: var(--md-tok-keyword);
+}
+.tok-string,
+.tok-string2,
+.tok-inserted,
+.tok-regexp {
+  color: var(--md-tok-string);
+}
+.tok-number,
+.tok-bool,
+.tok-atom,
+.tok-literal {
+  color: var(--md-tok-number);
+}
+.tok-comment,
+.tok-meta,
+.tok-processingInstruction {
+  color: var(--md-tok-comment);
+}
+.tok-typeName,
+.tok-className,
+.tok-namespace,
+.tok-tagName {
+  color: var(--md-tok-type);
+}
+.tok-function,
+.tok-macroName,
+.tok-labelName {
+  color: var(--md-tok-function);
+}
+.tok-propertyName,
+.tok-attributeName,
+.tok-deleted {
+  color: var(--md-tok-property);
+}
+.tok-heading {
+  color: var(--md-tok-heading);
+  font-weight: 600;
+}
+.tok-link,
+.tok-url {
+  color: var(--md-tok-link);
+}
+.tok-emphasis {
+  font-style: italic;
+}
+.tok-strong {
+  font-weight: 600;
+}
+.tok-strikethrough {
+  text-decoration: line-through;
+}
+.tok-invalid {
+  color: var(--color-danger);
+}
+
+.md-alert {
+  background: color-mix(in srgb, var(--md-alert-color) 7%, transparent);
+  border-left-color: var(--md-alert-color);
+}
+.md-alert-title {
+  color: var(--md-alert-color);
+}
+.md-alert-note {
+  --md-alert-color: var(--md-alert-note);
+}
+.md-alert-tip {
+  --md-alert-color: var(--md-alert-tip);
+}
+.md-alert-important {
+  --md-alert-color: var(--md-alert-important);
+}
+.md-alert-warning {
+  --md-alert-color: var(--md-alert-warning);
+}
+.md-alert-caution {
+  --md-alert-color: var(--md-alert-caution);
+}
+
+.md-task-checkbox {
+  accent-color: var(--color-accent);
+}
+
+.md-source .cm-editor {
+  flex: 1;
+  height: 100%;
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+.md-source .cm-editor.cm-focused {
+  outline: none;
+}
+.md-source .cm-scroller {
+  font-family: "SF Mono", "Fira Code", "JetBrains Mono", Menlo, Monaco, monospace;
+  line-height: 20px;
+}
+.md-source .cm-content {
+  padding: 12px 0;
+  caret-color: var(--color-text-primary);
+}
+.md-source .cm-line {
+  padding: 0 16px 0 8px;
+}
+.md-source .cm-gutters {
+  background: var(--color-surface);
+  border-right: 1px solid var(--color-border-faint);
+  color: var(--color-text-faint);
+}
+.md-source .cm-activeLine {
+  background: color-mix(in srgb, var(--color-surface-hover) 60%, transparent);
+}
+.md-source .cm-activeLineGutter {
+  background: transparent;
+  color: var(--color-text-muted);
+}
+.md-source .cm-cursor {
+  border-left-color: var(--color-text-primary);
+}
+.md-source .cm-selectionBackground,
+.md-source .cm-focused .cm-selectionBackground,
+.md-source .cm-content ::selection {
+  background: color-mix(in srgb, var(--color-accent) 22%, transparent) !important;
+}
+.md-source .cm-searchMatch {
+  background: color-mix(in srgb, var(--md-alert-warning) 30%, transparent);
+}
+.md-source .cm-searchMatch-selected {
+  background: color-mix(in srgb, var(--md-alert-warning) 55%, transparent);
+}
+.md-source .cm-panels {
+  background: var(--color-bg-secondary);
+  color: var(--color-text-secondary);
+  border-color: var(--color-border-subtle);
+}
+.md-source .cm-panels input,
+.md-source .cm-panels button {
+  font-size: 12px;
+}
+.md-source .cm-panel.cm-search input[type="text"],
+.md-source .cm-textfield {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 6px;
+  color: var(--color-text-secondary);
+}
+.md-source .cm-button {
+  background-image: none;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 6px;
+  color: var(--color-text-secondary);
+}

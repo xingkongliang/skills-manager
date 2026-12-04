@@ -333,26 +333,7 @@
     "sourceBranch": "分支 / 標籤",
     "sourceSubpath": "子路徑",
     "sourceRevision": "版本",
-    "docTabs": {
-      "local": "本機",
-      "diff": "差異",
-      "source": "來源"
-    },
     "sourceDiffUnavailable": "暫時無法讀取來源版本內容",
-    "sourceDiff": {
-      "noChanges": "無差異 —— 來源與中央倉庫內容一致",
-      "status": {
-        "added": "新增",
-        "removed": "刪除",
-        "modified": "修改"
-      },
-      "execBit": "權限 {{before}} → {{after}}",
-      "summary": {
-        "binary": "二進位檔案已變更",
-        "too_large": "檔案已變更，但過大無法預覽",
-        "permission_only": "僅檔案權限有變更"
-      }
-    },
     "localSource": "本機倉庫",
     "agentCount": "{{count}} 個 Agent",
     "ready": "已就緒",
@@ -962,9 +943,6 @@
       "all": "全部",
       "enabled": "已啟用",
       "disabled": "已停用"
-    },
-    "docTabs": {
-      "center": "中心"
     },
     "selectSkillToExport": "選擇要更新到專案的 Skill",
     "searchCenterSkills": "搜尋中央倉庫中的 Skills...",

@@ -27,6 +27,24 @@ export default {
           DEFAULT: 'var(--color-danger)',
           bg: 'var(--color-danger-bg)',
         },
+        'diff-add': {
+          DEFAULT: 'var(--color-diff-add)',
+          word: 'var(--color-diff-add-word)',
+          gutter: 'var(--color-diff-add-gutter)',
+          bar: 'var(--color-diff-add-bar)',
+          text: 'var(--color-diff-add-text)',
+        },
+        'diff-del': {
+          DEFAULT: 'var(--color-diff-del)',
+          word: 'var(--color-diff-del-word)',
+          gutter: 'var(--color-diff-del-gutter)',
+          bar: 'var(--color-diff-del-bar)',
+          text: 'var(--color-diff-del-text)',
+        },
+        'diff-change': {
+          DEFAULT: 'var(--color-diff-change)',
+          bar: 'var(--color-diff-change-bar)',
+        },
       },
       boxShadow: {
         card: 'var(--shadow-card)',

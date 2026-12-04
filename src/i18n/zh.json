@@ -329,30 +329,7 @@
     "sourceBranch": "分支 / 标签",
     "sourceSubpath": "子路径",
     "sourceRevision": "版本",
-    "docTabs": {
-      "local": "本地",
-      "diff": "差异",
-      "source": "来源",
-      "files": "文件"
-    },
     "sourceDiffUnavailable": "暂时无法读取来源版本内容",
-    "sourceDiff": {
-      "noChanges": "无差异 —— 来源与中心库内容一致",
-      "status": {
-        "added": "新增",
-        "removed": "删除",
-        "modified": "修改"
-      },
-      "execBit": "权限 {{before}} → {{after}}",
-      "collapsedHint": "{{count}} 个文件有变化，点开文件查看具体改动。",
-      "truncated": "只显示前 {{count}} 个有变化的文件，实际还有更多。更新时会应用全部改动。",
-      "summary": {
-        "binary": "二进制文件已变更",
-        "too_large": "文件已变更，但过大无法预览",
-        "permission_only": "仅文件权限发生变化",
-        "omitted": "文件已变更；改动太多，这里不加载它的内容"
-      }
-    },
     "localSource": "本地仓库",
     "agentCount": "{{count}} 个 Agent",
     "ready": "已就绪",
@@ -491,8 +468,7 @@
       "filesUnavailable": "读取 Skill 文件失败",
       "fileNotFound": "Skill 里没有这个文件",
       "fileBinary": "二进制文件，不显示内容",
-      "fileTooLarge": "文件过大，无法预览（超过 256 KB）",
-      "backToFiles": "返回列表",
+      "fileTooLarge": "文件过大，无法预览（超过 1 MiB）",
       "noFiles": "这个 Skill 没有文件",
       "executable": "可执行",
       "executableHint": "可执行文件",
@@ -830,7 +806,16 @@
     "trayIconDesc": "在系统托盘中显示图标，便于快速执行显示和退出操作。",
     "trayIcon_on": "显示",
     "trayIcon_off": "隐藏",
-    "trayIconOffHint": "托盘图标已隐藏，关闭窗口时将直接退出应用。"
+    "trayIconOffHint": "托盘图标已隐藏，关闭窗口时将直接退出应用。",
+    "editor": {
+      "title": "文档编辑器",
+      "saveModeLabel": "保存方式",
+      "saveModeDesc": "自动保存会在停止输入后很快写入；手动则等待点击保存或 Ctrl+S",
+      "saveModeAuto": "自动保存",
+      "saveModeManual": "手动",
+      "viewModeLabel": "文档打开方式",
+      "viewModeDesc": "技能文档默认打开的视图"
+    }
   },
   "closeAction": {
     "title": "关闭行为",
@@ -1004,9 +989,6 @@
       "all": "全部",
       "enabled": "已启用",
       "disabled": "已停用"
-    },
-    "docTabs": {
-      "center": "中心"
     },
     "selectSkillToExport": "选择要添加到项目的 Skill",
     "searchCenterSkills": "搜索中央仓库中的 Skills...",
@@ -1183,5 +1165,135 @@
     "gotIt": "知道了",
     "fullChangelog": "查看完整更新日志",
     "close": "关闭"
+  },
+  "markdown": {
+    "modes": {
+      "editor": "编辑",
+      "editorHint": "编辑格式化文本",
+      "source": "源码",
+      "sourceHint": "编辑原始文件",
+      "changes": "变更",
+      "changesHint": "将你的编辑与已保存或打开时的版本对比",
+      "diff": "对比",
+      "diffHint": "与另一个副本对比"
+    },
+    "readOnly": "只读",
+    "code": {
+      "plainText": "文本",
+      "wrap": "自动换行",
+      "copy": "复制",
+      "copied": "已复制"
+    },
+    "properties": {
+      "title": "属性",
+      "count_one": "{{count}} 个字段",
+      "count_other": "{{count}} 个字段",
+      "add": "添加属性",
+      "confirmAdd": "添加",
+      "keyLabel": "属性名",
+      "keyPlaceholder": "属性名",
+      "valueLabel": "{{key}} 的值",
+      "newValueLabel": "属性值",
+      "valuePlaceholder": "属性值",
+      "remove": "删除属性",
+      "removeField": "删除 {{key}}",
+      "editInSource": "复杂 YAML，请在源码中编辑"
+    },
+    "diff": {
+      "vsLibrary": "与技能库对比",
+      "vsLibraryHint": "将当前副本与技能库副本对比",
+      "vsThisCopy": "与当前副本对比",
+      "vsThisCopyHint": "将技能库副本与当前副本对比"
+    },
+    "panel": {
+      "title": "文档",
+      "expand": "展开文档面板",
+      "collapse": "收起文档面板",
+      "files": "文件",
+      "copies": "副本",
+      "thisCopy": "当前副本",
+      "libraryCopy": "技能库副本",
+      "backToMain": "返回 {{name}}"
+    },
+    "changes": {
+      "sinceOpened": "自打开以来",
+      "unsaved": "未保存",
+      "openedLabel": "打开时",
+      "savedLabel": "已保存",
+      "currentLabel": "当前",
+      "noneSinceOpened": "自打开此文档以来没有变更",
+      "noneUnsaved": "没有未保存的变更"
+    },
+    "save": {
+      "autosave": "自动保存",
+      "saving": "正在保存…",
+      "saved": "已保存",
+      "unsaved": "未保存",
+      "failed": "保存失败",
+      "conflict": "冲突",
+      "discard": "放弃未保存的变更",
+      "shortcut": "保存 (Ctrl+S)",
+      "restoredDraft": "已恢复你在此文档中留下的未保存变更。",
+      "closedConflict": "已关闭的文档在保存你的修改前已在磁盘上被更改。重新打开它以解决冲突。",
+      "closedFailed": "无法保存已关闭的文档（{{error}}）。你的修改会保留，直到你重新打开它。"
+    },
+    "conflict": {
+      "message": "你编辑期间，此文件在磁盘上已被修改。",
+      "reload": "加载磁盘版本",
+      "overwrite": "保留我的并覆盖"
+    },
+    "nameChanged": {
+      "renamed": "技能名称将从“{{from}}”改为“{{to}}”。导出和智能体目录使用该名称，保存后会随之更新。",
+      "removed": "frontmatter 中已没有 name 字段（原为“{{from}}”）。技能需要名称才能正确导出和部署。"
+    },
+    "tooLarge": "此文档超过 1 MiB，无法在这里打开。",
+    "readOnlyLinkedOutside": "此副本链接到项目和技能库之外的文件夹，因此以只读方式打开。"
+  },
+  "diffView": {
+    "source": "源码",
+    "rendered": "渲染",
+    "split": "并排",
+    "unified": "合并",
+    "wrap": "自动换行",
+    "original": "原始版本",
+    "updated": "更新版本",
+    "noDifferences": "没有差异",
+    "showUnchanged_other": "显示 {{count}} 行未更改内容",
+    "summary": "新增 {{additions}} 行，删除 {{deletions}} 行",
+    "showPrevious": "显示旧版本",
+    "hidePrevious": "隐藏旧版本",
+    "propertiesChanged": "属性已更改",
+    "added": "新增",
+    "removed": "已删除",
+    "changed": "已修改",
+    "lineEndingsOnly": "仅换行符或文件末尾换行不同"
+  },
+  "richEditor": {
+    "toolbar": "格式",
+    "bold": "粗体",
+    "italic": "斜体",
+    "strike": "删除线",
+    "code": "行内代码",
+    "heading1": "一级标题",
+    "heading2": "二级标题",
+    "heading3": "三级标题",
+    "bulletList": "无序列表",
+    "orderedList": "有序列表",
+    "taskList": "任务列表",
+    "blockquote": "引用",
+    "codeBlock": "代码块",
+    "link": "链接",
+    "linkUrl": "链接地址",
+    "linkPlaceholder": "https://…",
+    "linkApply": "应用",
+    "linkRemove": "移除链接",
+    "insertTable": "插入表格",
+    "addRow": "在下方插入行",
+    "addColumn": "在右侧插入列",
+    "deleteRow": "删除行",
+    "deleteColumn": "删除列",
+    "deleteTable": "删除表格",
+    "undo": "撤销",
+    "redo": "重做"
   }
 }

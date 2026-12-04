@@ -5,8 +5,6 @@ import {
   Binary,
   CloudOff,
   Copy,
-  FileQuestion,
-  FileText,
   FileWarning,
   FileX,
   FolderOpen,
@@ -15,7 +13,6 @@ import {
   HardDrive,
   RefreshCw,
   RotateCcw,
-  SquareTerminal,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -25,35 +22,36 @@ import { cn, compactHomePath } from "../utils";
 import { getErrorMessage } from "../lib/error";
 import {
   getSkillDocument,
-  getSourceSkillDocument,
-  getSkillSourceDiff,
   listSkillFiles,
   readSkillFile,
   revealSkillFolder,
+  writeSkillFile,
   type ManagedSkill,
   type Project,
   type SkillDocument,
   type SkillFile,
   type SkillFileContent,
-  type SourceSkillDocument,
-  type SkillSourceDiff,
   type SkillToolToggle,
   type ToolInfo,
 } from "../lib/tauri";
-import { SkillSourceDiffViewer } from "./SkillSourceDiffViewer";
 import { DetailSheet } from "./DetailSheet";
-import { SkillMarkdown } from "./SkillMarkdown";
+import { MarkdownWorkbench } from "./markdown/MarkdownWorkbench";
+import { DocumentPanel } from "./markdown/DocumentPanel";
+import { DocumentUnavailablePaper } from "./markdown/DocumentUnavailablePaper";
+import { documentLoadFailure, type DocumentLoadFailure } from "./markdown/documentLoadFailure";
 import { AgentToggleSection, type AgentToggleItem } from "./AgentToggleSection";
 import { SkillProjectsSection } from "./SkillProjectsSection";
 import { SyncDots } from "./SyncDots";
-import { SegmentedTabs, type SegmentedTab } from "./SegmentedTabs";
 import { CardActionMenu, type CardAction } from "./CardActionMenu";
 import { SkillTagEditor } from "./SkillTagEditor";
 import { resolveRelativePath } from "../lib/relativeLink";
 import { DetailEmptyPaper, DetailEmptyState, DetailPaper } from "./DetailPaper";
 import { ToggleSwitch } from "./ToggleSwitch";
+import { useMarkdownPreferences } from "../hooks/useMarkdownPreferences";
 
-type ContentTab = "local" | "diff" | "source" | "files";
+type DocumentSelection =
+  | { kind: "main" }
+  | { kind: "file"; path: string };
 
 interface Props {
   skill: ManagedSkill | null;
@@ -87,6 +85,7 @@ interface Props {
   /** Resolves true once the tag is added. */
   onAddTag?: (tag: string) => Promise<boolean>;
   onRemoveTag?: (tag: string) => void;
+  onDocumentSaved?: () => void;
 }
 
 export function SkillDetailPanel(props: Props) {
@@ -119,17 +118,13 @@ function SkillDetailPanelContent({
   allTags,
   onAddTag,
   onRemoveTag,
+  onDocumentSaved,
 }: Props & { skill: ManagedSkill }) {
   const { t, i18n } = useTranslation();
-  const [requestedTab, setContentTab] = useState<ContentTab>("local");
-  const [openFilePath, setOpenFilePath] = useState<string | null>(null);
+  const [markdownPreferences, setMarkdownPreferences] = useMarkdownPreferences();
+  const [selection, setSelection] = useState<DocumentSelection>({ kind: "main" });
   const [doc, setDoc] = useState<SkillDocument | null>(null);
-  // Each result remembers the version it was fetched for. An update, or a
-  // check that finds a new revision, changes the version: stale results stop
-  // showing and the open tab fetches again, without remounting the sheet
-  // (which would throw both columns back to the top). `null` = failed.
-  const [sourceResult, setSourceResult] = useState<{ version: string; doc: SourceSkillDocument | null } | null>(null);
-  const [diffResult, setDiffResult] = useState<{ version: string; diff: SkillSourceDiff | null } | null>(null);
+  const [docFailure, setDocFailure] = useState<DocumentLoadFailure | null>(null);
   const [filesResult, setFilesResult] = useState<{ version: string; files: SkillFile[] | null } | null>(null);
   const [fileResult, setFileResult] = useState<{
     path: string;
@@ -139,29 +134,12 @@ function SkillDetailPanelContent({
   const [tagEditing, setTagEditing] = useState(false);
   const [tagValue, setTagValue] = useState("");
   const localRequestIdRef = useRef(0);
-  const sourceRequestedRef = useRef<string | null>(null);
-  const diffRequestedRef = useRef<string | null>(null);
   const filesRequestedRef = useRef<string | null>(null);
   const fileRequestIdRef = useRef(0);
+  const fileRequestPathRef = useRef<string | null>(null);
   const skillId = skill.id;
-  const supportsSourceDiff =
-    skill.source_type === "git"
-    || skill.source_type === "skillssh"
-    || ((skill.source_type === "local" || skill.source_type === "import") && !!skill.source_ref);
-  const contentTab: ContentTab =
-    !supportsSourceDiff && (requestedTab === "diff" || requestedTab === "source")
-      ? "local"
-      : requestedTab;
+  const openFilePath = selection.kind === "file" ? selection.path : null;
   const localDocVersion = `${skill.id}:${skill.updated_at}`;
-  const sourceVersion = [
-    skill.id,
-    skill.updated_at,
-    skill.source_type,
-    skill.source_ref ?? "",
-    skill.source_ref_resolved ?? "",
-    skill.source_revision ?? "",
-    skill.remote_revision ?? "",
-  ].join(":");
 
   useEffect(() => {
     localRequestIdRef.current += 1;
@@ -171,11 +149,13 @@ function SkillDetailPanelContent({
       .then((nextDoc) => {
         if (requestId === localRequestIdRef.current) {
           setDoc(nextDoc);
+          setDocFailure(null);
         }
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (requestId === localRequestIdRef.current) {
           setDoc(null);
+          setDocFailure(documentLoadFailure(error));
         }
       })
       .finally(() => {
@@ -185,41 +165,9 @@ function SkillDetailPanelContent({
       });
   }, [skillId, localDocVersion]);
 
-  // The source document and the whole-directory diff load only when their tab
-  // is opened. For git/skills.sh skills each one resolves the remote and
-  // clones, so opening the sheet must not pay for either. A response is kept
-  // only while its version is still the latest one requested: a slow clone
-  // for an older revision must not land after the newer one and replace it.
+  const needsFiles = !markdownPreferences.panelCollapsed || selection.kind === "file";
   useEffect(() => {
-    if (contentTab !== "source" || !supportsSourceDiff) return;
-    if (sourceRequestedRef.current === sourceVersion) return;
-    sourceRequestedRef.current = sourceVersion;
-
-    getSourceSkillDocument(skillId)
-      .then((nextDoc) => {
-        if (sourceRequestedRef.current === sourceVersion) setSourceResult({ version: sourceVersion, doc: nextDoc });
-      })
-      .catch(() => {
-        if (sourceRequestedRef.current === sourceVersion) setSourceResult({ version: sourceVersion, doc: null });
-      });
-  }, [contentTab, supportsSourceDiff, skillId, sourceVersion]);
-
-  useEffect(() => {
-    if (contentTab !== "diff" || !supportsSourceDiff) return;
-    if (diffRequestedRef.current === sourceVersion) return;
-    diffRequestedRef.current = sourceVersion;
-
-    getSkillSourceDiff(skillId)
-      .then((diff) => {
-        if (diffRequestedRef.current === sourceVersion) setDiffResult({ version: sourceVersion, diff });
-      })
-      .catch(() => {
-        if (diffRequestedRef.current === sourceVersion) setDiffResult({ version: sourceVersion, diff: null });
-      });
-  }, [contentTab, supportsSourceDiff, skillId, sourceVersion]);
-
-  useEffect(() => {
-    if (contentTab !== "files") return;
+    if (!needsFiles) return;
     if (filesRequestedRef.current === localDocVersion) return;
     filesRequestedRef.current = localDocVersion;
 
@@ -230,9 +178,9 @@ function SkillDetailPanelContent({
       .catch(() => {
         if (filesRequestedRef.current === localDocVersion) setFilesResult({ version: localDocVersion, files: null });
       });
-  }, [contentTab, skillId, localDocVersion]);
+  }, [needsFiles, skillId, localDocVersion]);
 
-  // A stale list keeps showing until the fresh one arrives, so the column
+  // A stale list keeps showing until the fresh one arrives, so the panel
   // does not collapse to a loading line and lose its scroll position.
   const files = filesResult?.files ?? null;
   const filesFailed = filesResult !== null && filesResult.files === null;
@@ -241,7 +189,9 @@ function SkillDetailPanelContent({
   useEffect(() => {
     fileRequestIdRef.current += 1;
     const requestId = fileRequestIdRef.current;
-    if (contentTab !== "files" || !openFilePath || !openFileListed) return;
+    fileRequestPathRef.current = null;
+    if (!openFilePath || !openFileListed) return;
+    fileRequestPathRef.current = openFilePath;
 
     // `content: null` records a failed read.
     readSkillFile(skillId, openFilePath)
@@ -251,23 +201,25 @@ function SkillDetailPanelContent({
       .catch(() => {
         if (requestId === fileRequestIdRef.current) setFileResult({ path: openFilePath, content: null });
       });
-  }, [contentTab, openFilePath, openFileListed, skillId, localDocVersion]);
+  }, [openFilePath, openFileListed, skillId, localDocVersion]);
+
+  const activeDoc = doc?.skill_id === skill.id ? doc : null;
+  const mainFilename = activeDoc?.filename ?? "SKILL.md";
+
+  const selectFile = (path: string) => {
+    if (path.toLowerCase() === mainFilename.toLowerCase()) {
+      setSelection({ kind: "main" });
+    } else {
+      setSelection({ kind: "file", path });
+    }
+  };
 
   // Links resolve against the folder of the document they appear in. One
   // that climbs out of the skill keeps its written form, which no listed
-  // file can match, so the Files tab reports it as not found.
+  // file can match, so the file view reports it as not found.
   const openRelativeLink = (fromFile: string) => (path: string) => {
-    setOpenFilePath(resolveRelativePath(fromFile, path) ?? path);
-    setContentTab("files");
+    selectFile(resolveRelativePath(fromFile, path) ?? path);
   };
-
-  const activeDoc = doc?.skill_id === skill.id ? doc : null;
-  const currentSource = sourceResult?.version === sourceVersion ? sourceResult : null;
-  const currentDiff = diffResult?.version === sourceVersion ? diffResult : null;
-  const activeSourceDoc = currentSource?.doc ?? null;
-  const activeSourceDiff = currentDiff?.diff ?? null;
-  const sourceFailed = currentSource !== null && currentSource.doc === null;
-  const sourceDiffFailed = currentDiff !== null && currentDiff.diff === null;
   const toggleItems: AgentToggleItem[] = (toolToggles ?? []).map((toggle) => ({
     key: toggle.tool,
     displayName: toggle.display_name,
@@ -419,55 +371,78 @@ function SkillDetailPanelContent({
     </div>
   );
 
-  const tabs: SegmentedTab<ContentTab>[] = [
-    { key: "local", label: t("mySkills.docTabs.local") },
-    ...(supportsSourceDiff
-      ? [
-          { key: "diff" as const, label: t("mySkills.docTabs.diff") },
-          { key: "source" as const, label: t("mySkills.docTabs.source") },
-        ]
-      : []),
-    { key: "files", label: t("mySkills.docTabs.files") },
-  ];
-
   const loadingPaper = <DetailEmptyPaper loading text={t("common.loading")} />;
-  const unavailablePaper = <DetailEmptyPaper icon={CloudOff} text={t("mySkills.sourceDiffUnavailable")} />;
 
-  // Documents sit on a white paper; the diff and the file list are panels of
-  // their own and stay on the grey background.
+  const syncSavedFileResult = (path: string, contents: string) => {
+    const next = { path, content: { relative_path: path, content_kind: "text" as const, text: contents } };
+    if (fileRequestPathRef.current === path) {
+      fileRequestIdRef.current += 1;
+      setFileResult(next);
+    } else {
+      setFileResult((prev) => (prev?.path === path && prev.content ? next : prev));
+    }
+  };
+
   let body: ReactNode;
-  if (contentTab === "diff") {
-    body = activeSourceDiff
-      ? <SkillSourceDiffViewer entries={activeSourceDiff.entries} truncated={activeSourceDiff.truncated} />
-      : sourceDiffFailed ? unavailablePaper : loadingPaper;
-  } else if (contentTab === "source") {
-    body = activeSourceDoc
-      ? <DetailPaper><SkillMarkdown content={activeSourceDoc.content} /></DetailPaper>
-      : sourceFailed ? unavailablePaper : loadingPaper;
-  } else if (contentTab === "files") {
+  if (selection.kind === "file") {
     body = (
-      <SkillFilesView
+      <SkillFileDocument
+        skillId={skill.id}
+        mainFilename={mainFilename}
         files={files}
         filesFailed={filesFailed}
-        openFilePath={openFilePath}
+        openFilePath={selection.path}
         openFileListed={openFileListed}
-        fileContent={fileResult?.path === openFilePath ? fileResult.content : null}
-        fileFailed={fileResult?.path === openFilePath && fileResult.content === null}
-        onOpen={setOpenFilePath}
+        fileContent={fileResult?.path === selection.path ? fileResult.content : null}
+        fileFailed={fileResult?.path === selection.path && fileResult.content === null}
+        onBack={() => setSelection({ kind: "main" })}
         onRelativeLink={openRelativeLink}
+        onSaved={(path, contents) => {
+          syncSavedFileResult(path, contents);
+          if (doc && doc.skill_id === skill.id && doc.filename === path) {
+            localRequestIdRef.current += 1;
+            setDoc({ ...doc, content: contents });
+          }
+          onDocumentSaved?.();
+        }}
       />
     );
   } else if (loading) {
     body = loadingPaper;
   } else {
     body = activeDoc ? (
-      <DetailPaper>
-        <SkillMarkdown content={activeDoc.content} onRelativeLink={openRelativeLink(activeDoc.filename)} />
-      </DetailPaper>
+      <MarkdownWorkbench
+        key={`library:${skill.id}:${activeDoc.filename}`}
+        documentKey={`library:${skill.id}:${activeDoc.filename}`}
+        content={activeDoc.content}
+        filename={activeDoc.filename}
+        save={(expected, contents) => writeSkillFile(skill.id, activeDoc.filename, expected, contents)}
+        onSaved={(contents) => {
+          localRequestIdRef.current += 1;
+          setDoc((prev) => (prev && prev.skill_id === skill.id ? { ...prev, content: contents } : prev));
+          syncSavedFileResult(activeDoc.filename, contents);
+          onDocumentSaved?.();
+        }}
+        onRelativeLink={openRelativeLink(activeDoc.filename)}
+      />
     ) : (
-      <DetailEmptyPaper icon={FileQuestion} text={t("common.documentMissing")} />
+      <DocumentUnavailablePaper failure={docFailure} />
     );
   }
+
+  const navigation = (
+    <DocumentPanel
+      collapsed={markdownPreferences.panelCollapsed}
+      onToggleCollapse={() => setMarkdownPreferences({ panelCollapsed: !markdownPreferences.panelCollapsed })}
+      files={{
+        mainFilename,
+        files,
+        failed: filesFailed,
+        selectedPath: selection.kind === "main" ? mainFilename : selection.path,
+        onSelectFile: selectFile,
+      }}
+    />
+  );
 
   const sourceType = sourceTypeLabel(skill.source_type);
   const sourceShort = shortSourceRef(skill.source_ref);
@@ -481,10 +456,10 @@ function SkillDetailPanelContent({
       description={skill.description}
       meta={meta}
       actions={actions}
+      navigation={navigation}
       aside={aside}
       onClose={onClose}
     >
-      <SegmentedTabs className="mb-4" tabs={tabs} value={contentTab} onChange={setContentTab} />
       {body}
     </DetailSheet>
   );
@@ -719,104 +694,92 @@ function SourceDetails({
   );
 }
 
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+function BackToMainButton({ mainFilename, onClick }: { mainFilename: string; onClick: () => void }) {
+  const { t } = useTranslation();
+  const label = t("markdown.panel.backToMain", { name: mainFilename });
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted transition-colors outline-none hover:bg-surface-hover hover:text-secondary"
+      title={label}
+      aria-label={label}
+    >
+      <ArrowLeft className="h-4 w-4" />
+    </button>
+  );
 }
 
-function SkillFilesView({
+function SkillFileDocument({
+  skillId,
+  mainFilename,
   files,
   filesFailed,
   openFilePath,
   openFileListed,
   fileContent,
   fileFailed,
-  onOpen,
+  onBack,
   onRelativeLink,
+  onSaved,
 }: {
+  skillId: string;
+  mainFilename: string;
   files: SkillFile[] | null;
   filesFailed: boolean;
-  openFilePath: string | null;
+  openFilePath: string;
   openFileListed: boolean;
   fileContent: SkillFileContent | null;
   fileFailed: boolean;
-  onOpen: (path: string | null) => void;
+  onBack: () => void;
   /** Builds the link handler for a document at the given skill-relative path. */
   onRelativeLink: (fromFile: string) => (path: string) => void;
+  onSaved: (path: string, contents: string) => void;
 }) {
   const { t } = useTranslation();
 
   if (filesFailed) return <DetailEmptyPaper icon={CloudOff} text={t("mySkills.detail.filesUnavailable")} />;
   if (!files) return <DetailEmptyPaper loading text={t("common.loading")} />;
 
-  if (openFilePath !== null) {
-    let content: ReactNode;
-    if (!openFileListed) {
-      content = <DetailEmptyState icon={FileX} text={t("mySkills.detail.fileNotFound")} />;
-    } else if (fileFailed) {
-      content = <DetailEmptyState icon={CloudOff} text={t("mySkills.detail.filesUnavailable")} />;
-    } else if (!fileContent) {
-      content = <DetailEmptyState loading text={t("common.loading")} />;
-    } else if (fileContent.content_kind === "binary") {
-      content = <DetailEmptyState icon={Binary} text={t("mySkills.detail.fileBinary")} />;
-    } else if (fileContent.content_kind === "too_large") {
-      content = <DetailEmptyState icon={FileWarning} text={t("mySkills.detail.fileTooLarge")} />;
-    } else if (/\.(md|markdown)$/i.test(openFilePath)) {
-      content = <SkillMarkdown content={fileContent.text ?? ""} onRelativeLink={onRelativeLink(openFilePath)} />;
-    } else {
-      content = (
-        <pre className="overflow-x-auto font-mono text-[12px] leading-5 text-secondary">{fileContent.text}</pre>
-      );
-    }
+  let content: ReactNode;
+  if (!openFileListed) {
+    content = <DetailEmptyState icon={FileX} text={t("mySkills.detail.fileNotFound")} />;
+  } else if (fileFailed) {
+    content = <DetailEmptyState icon={CloudOff} text={t("mySkills.detail.filesUnavailable")} />;
+  } else if (!fileContent) {
+    content = <DetailEmptyState loading text={t("common.loading")} />;
+  } else if (fileContent.content_kind === "binary") {
+    content = <DetailEmptyState icon={Binary} text={t("mySkills.detail.fileBinary")} />;
+  } else if (fileContent.content_kind === "too_large") {
+    content = <DetailEmptyState icon={FileWarning} text={t("mySkills.detail.fileTooLarge")} />;
+  } else {
     return (
-      <DetailPaper className="p-0">
-        <div className="flex min-w-0 items-center gap-2 border-b border-border-faint px-3 py-2">
-          <button
-            type="button"
-            onClick={() => onOpen(null)}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted transition-colors outline-none hover:bg-surface-hover hover:text-secondary"
-            title={t("mySkills.detail.backToFiles")}
-            aria-label={t("mySkills.detail.backToFiles")}
-          >
-            <ArrowLeft className="h-4 w-4" />
-          </button>
+      <div className="flex flex-1 flex-col gap-2">
+        <div className="app-panel flex min-w-0 items-center gap-2 px-3 py-2 shadow-card">
+          <BackToMainButton mainFilename={mainFilename} onClick={onBack} />
           <FilePath path={openFilePath} />
         </div>
-        <div className="px-8 py-7">{content}</div>
-      </DetailPaper>
+        <MarkdownWorkbench
+          key={`file:${skillId}:${openFilePath}`}
+          documentKey={`library:${skillId}:${openFilePath}`}
+          content={fileContent.text ?? ""}
+          filename={openFilePath}
+          save={(expected, contents) => writeSkillFile(skillId, openFilePath, expected, contents)}
+          onSaved={(contents) => onSaved(openFilePath, contents)}
+          onRelativeLink={onRelativeLink(openFilePath)}
+        />
+      </div>
     );
   }
 
-  if (files.length === 0) return <DetailEmptyPaper icon={FileQuestion} text={t("mySkills.detail.noFiles")} />;
-
   return (
-    <div className="app-panel divide-y divide-border-faint shadow-card">
-      {files.map((file) => (
-        <button
-          key={file.relative_path}
-          type="button"
-          onClick={() => onOpen(file.relative_path)}
-          className="flex w-full min-w-0 items-center gap-2.5 px-3.5 py-2 text-left transition-colors first:rounded-t-xl last:rounded-b-xl hover:bg-surface-hover"
-        >
-          {file.executable ? (
-            <SquareTerminal className="h-3.5 w-3.5 shrink-0 text-muted" />
-          ) : (
-            <FileText className="h-3.5 w-3.5 shrink-0 text-muted" />
-          )}
-          <FilePath path={file.relative_path} />
-          {file.executable && (
-            <span
-              className="shrink-0 rounded-full bg-surface-hover px-1.5 py-0.5 text-[11px] font-medium text-muted"
-              title={t("mySkills.detail.executableHint")}
-            >
-              {t("mySkills.detail.executable")}
-            </span>
-          )}
-          <span className="shrink-0 text-[12px] text-muted tabular-nums">{formatSize(file.size)}</span>
-        </button>
-      ))}
-    </div>
+    <DetailPaper className="p-0">
+      <div className="flex min-w-0 items-center gap-2 border-b border-border-faint px-3 py-2">
+        <BackToMainButton mainFilename={mainFilename} onClick={onBack} />
+        <FilePath path={openFilePath} />
+      </div>
+      <div className="px-8 py-7">{content}</div>
+    </DetailPaper>
   );
 }
 

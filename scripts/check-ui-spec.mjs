@@ -46,9 +46,6 @@ const FONT_SIZE_EXCEPTIONS = {
 };
 
 const COLOUR_LITERAL_EXCEPTIONS = new Set([
-  // GitHub's diff palette: each light value is paired with a dark: value,
-  // and no token covers added/removed line backgrounds.
-  'src/components/DocumentDiffViewer.tsx',
   // The welcome dialog's glow and oversized drop shadow.
   'src/components/HelpDialog.tsx',
   // The switch knob's drop shadow: a black alpha that reads the same in both themes.

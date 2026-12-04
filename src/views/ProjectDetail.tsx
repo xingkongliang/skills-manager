@@ -23,7 +23,6 @@ import {
   Circle,
   Tag,
   CloudOff,
-  FileQuestion,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -35,13 +34,17 @@ import { MultiSelectToolbar } from "../components/MultiSelectToolbar";
 import { BatchTagDialog } from "../components/BatchTagDialog";
 import { DetailSheet } from "../components/DetailSheet";
 import { AgentToggleSection, type AgentToggleItem } from "../components/AgentToggleSection";
-import { SegmentedTabs } from "../components/SegmentedTabs";
-import { DetailEmptyPaper, DetailPaper } from "../components/DetailPaper";
+import { DetailEmptyPaper } from "../components/DetailPaper";
 import { ToggleSwitch } from "../components/ToggleSwitch";
 import { ProjectAgentDots } from "../components/ProjectAgentDots";
 import { PresetBar } from "../components/PresetBar";
-import { SkillMarkdown } from "../components/SkillMarkdown";
-import { DocumentDiffViewer } from "../components/DocumentDiffViewer";
+import { DocumentPanel } from "../components/markdown/DocumentPanel";
+import { MarkdownWorkbench } from "../components/markdown/MarkdownWorkbench";
+import { DocumentUnavailablePaper } from "../components/markdown/DocumentUnavailablePaper";
+import { documentLoadFailure, type DocumentLoadFailure } from "../components/markdown/documentLoadFailure";
+import type { DocumentSaveFn } from "../components/markdown/useDocumentDraft";
+import { useMarkdownPreferences } from "../hooks/useMarkdownPreferences";
+import { useDebouncedRefresh } from "../hooks/useDebouncedRefresh";
 import { getTagActiveColor, getTagColor, pruneStaleTagFilters, UNTAGGED_FILTER } from "../lib/skillTags";
 import { enabledInstalledAgentKeys, getDefaultExportAgents } from "../lib/exportAgents";
 import { cn, compactHomePath } from "../utils";
@@ -53,6 +56,18 @@ import { useRevealProjectFolder } from "../hooks/useRevealProjectFolder";
 import { AddSkillsSheet } from "../components/AddSkillsSheet";
 const projectLastUsedAgentsKey = (projectId: string) =>
   `project_last_used_export_agents:${projectId}`;
+
+interface ProjectDocTarget {
+  agent: string;
+  relativePath: string;
+  filename: string;
+  readOnly: boolean;
+}
+
+interface CenterDocTarget {
+  skillId: string;
+  filename: string;
+}
 
 interface ProjectSkillGroup {
   id: string;
@@ -137,7 +152,11 @@ export function ProjectDetail() {
   const [docContent, setDocContent] = useState<string | null>(null);
   const [docLoading, setDocLoading] = useState(false);
   const [centerDocContent, setCenterDocContent] = useState<string | null>(null);
+  const [docTarget, setDocTarget] = useState<ProjectDocTarget | null>(null);
+  const [centerDoc, setCenterDoc] = useState<CenterDocTarget | null>(null);
   const [centerDocLoading, setCenterDocLoading] = useState(false);
+  const [docFailure, setDocFailure] = useState<DocumentLoadFailure | null>(null);
+  const [centerDocFailure, setCenterDocFailure] = useState<DocumentLoadFailure | null>(null);
   const [updatingCenterSkill, setUpdatingCenterSkill] = useState<string | null>(null);
   const [updatingProjectSkill, setUpdatingProjectSkill] = useState<string | null>(null);
   const [batchUpdatingCenter, setBatchUpdatingCenter] = useState(false);
@@ -199,14 +218,113 @@ export function ProjectDetail() {
     loadSkills();
   }, [loadSkills]);
 
+  const refreshAfterDocumentSave = useDebouncedRefresh(() => {
+    void loadSkills();
+    void refreshManagedSkills();
+  });
+
+  // An earlier sheet request can finish after the user opens a different skill.
+  const detailRequestRef = useRef(0);
+  const docTargetRef = useRef<ProjectDocTarget | null>(null);
+  const centerDocRef = useRef<CenterDocTarget | null>(null);
+  const docVersionRef = useRef(0);
+  const centerVersionRef = useRef(0);
+
+  const clearDetailDocs = useCallback(() => {
+    const request = ++detailRequestRef.current;
+    docTargetRef.current = null;
+    centerDocRef.current = null;
+    setDocContent(null);
+    setDocTarget(null);
+    setDocFailure(null);
+    setCenterDocContent(null);
+    setCenterDoc(null);
+    setCenterDocFailure(null);
+    setCenterDocLoading(false);
+    return request;
+  }, []);
+
+  const loadDetailDocs = useCallback(
+    async (skill: ProjectSkillGroup) => {
+      const request = clearDetailDocs();
+      const current = () => detailRequestRef.current === request;
+      setDocLoading(true);
+      if (!id) {
+        setDocLoading(false);
+        return;
+      }
+
+      const centerSkillId = skill.centerSkillIds.length > 0 ? skill.centerSkillIds[0] : null;
+      if (centerSkillId) {
+        setCenterDocLoading(true);
+        api.getSkillDocument(centerSkillId)
+          .then((doc) => {
+            if (!current()) return;
+            const target = { skillId: centerSkillId, filename: doc.filename };
+            centerDocRef.current = target;
+            setCenterDocContent(doc.content);
+            setCenterDoc(target);
+          })
+          .catch((error: unknown) => {
+            if (current()) setCenterDocFailure(documentLoadFailure(error));
+          })
+          .finally(() => {
+            if (current()) setCenterDocLoading(false);
+          });
+      }
+
+      const variant = skill.primaryVariant;
+      try {
+        const doc = await api.getProjectSkillDocument(id, variant.relative_path, variant.agent);
+        if (!current()) return;
+        const target = {
+          agent: variant.agent,
+          relativePath: variant.relative_path,
+          filename: doc.filename,
+          readOnly: doc.read_only_reason !== null,
+        };
+        docTargetRef.current = target;
+        setDocContent(doc.content);
+        setDocTarget(target);
+      } catch (error: unknown) {
+        if (current()) setDocFailure(documentLoadFailure(error));
+      } finally {
+        if (current()) setDocLoading(false);
+      }
+    },
+    [id, clearDetailDocs]
+  );
+
+  // Saving one copy can change the other through a link or copy sync.
+  const reloadProjectDoc = useCallback(() => {
+    const target = docTargetRef.current;
+    if (!target || !id) return;
+    const version = ++docVersionRef.current;
+    api.getProjectSkillDocument(id, target.relativePath, target.agent)
+      .then((doc) => {
+        if (docTargetRef.current === target && docVersionRef.current === version) setDocContent(doc.content);
+      })
+      .catch(() => {});
+  }, [id]);
+
+  const reloadCenterDoc = useCallback(() => {
+    const target = centerDocRef.current;
+    if (!target) return;
+    const version = ++centerVersionRef.current;
+    api.getSkillDocument(target.skillId)
+      .then((doc) => {
+        if (centerDocRef.current === target && centerVersionRef.current === version) setCenterDocContent(doc.content);
+      })
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     setSearch("");
     setFilterMode("all");
     setTagFilters(new Set());
     setDetailSkill(null);
-    setDocContent(null);
-    setCenterDocContent(null);
-  }, [id]);
+    clearDetailDocs();
+  }, [id, clearDetailDocs]);
 
   useEffect(() => {
     let cancelled = false;
@@ -284,13 +402,19 @@ export function ProjectDetail() {
     const refreshed = groupedSkills.find((skill) => skill.id === detailSkill.id) ?? null;
     if (!refreshed) {
       setDetailSkill(null);
-      setDocContent(null);
+      clearDetailDocs();
       return;
     }
     if (refreshed !== detailSkill) {
       setDetailSkill(refreshed);
+      if (
+        refreshed.primaryVariant.agent !== detailSkill.primaryVariant.agent ||
+        refreshed.primaryVariant.relative_path !== detailSkill.primaryVariant.relative_path
+      ) {
+        void loadDetailDocs(refreshed);
+      }
     }
-  }, [detailSkill, groupedSkills]);
+  }, [detailSkill, groupedSkills, loadDetailDocs, clearDetailDocs]);
 
   const filtered = useMemo(() => {
     const query = normalizeSkillSearch(search);
@@ -493,36 +617,9 @@ export function ProjectDetail() {
     [selectedSkills, anyDisabled]
   );
 
-  const handleOpenDetail = async (skill: ProjectSkillGroup) => {
+  const handleOpenDetail = (skill: ProjectSkillGroup) => {
     setDetailSkill(skill);
-    setDocContent(null);
-    setDocLoading(true);
-    setCenterDocContent(null);
-    setCenterDocLoading(false);
-    if (!project || !id) return;
-
-    const centerSkillId = skill.centerSkillIds.length > 0 ? skill.centerSkillIds[0] : null;
-
-    if (centerSkillId) {
-      setCenterDocLoading(true);
-      api.getSkillDocument(centerSkillId)
-        .then((doc) => setCenterDocContent(doc.content))
-        .catch(() => setCenterDocContent(null))
-        .finally(() => setCenterDocLoading(false));
-    }
-
-    try {
-      const doc = await api.getProjectSkillDocument(
-        id,
-        skill.primaryVariant.relative_path,
-        skill.primaryVariant.agent
-      );
-      setDocContent(doc.content);
-    } catch {
-      setDocContent(null);
-    } finally {
-      setDocLoading(false);
-    }
+    void loadDetailDocs(skill);
   };
 
   // Push one variant to the center, then realign the rest from it.
@@ -1600,9 +1697,47 @@ export function ProjectDetail() {
           onToggleAgent={(agentKey, enabled) => handleToggleDetailAgent(detailSkill, agentKey, enabled)}
           docContent={docContent}
           docLoading={docLoading}
+          docFailure={docFailure}
+          docReadOnly={docTarget?.readOnly ?? false}
           centerDocContent={centerDocContent}
           centerDocLoading={centerDocLoading}
-          onClose={() => setDetailSkill(null)}
+          centerDocFailure={centerDocFailure}
+          saveDoc={
+            docTarget && !docTarget.readOnly
+              ? (expected, contents) =>
+                  api.writeProjectSkillDocument(
+                    project.id,
+                    docTarget.relativePath,
+                    docTarget.agent,
+                    docTarget.filename,
+                    expected,
+                    contents
+                  )
+              : undefined
+          }
+          onDocSaved={(contents) => {
+            refreshAfterDocumentSave();
+            if (docTargetRef.current !== docTarget) return;
+            docVersionRef.current += 1;
+            setDocContent(contents);
+            reloadCenterDoc();
+          }}
+          saveCenterDoc={
+            centerDoc
+              ? (expected, contents) => api.writeSkillFile(centerDoc.skillId, centerDoc.filename, expected, contents)
+              : undefined
+          }
+          onCenterDocSaved={(contents) => {
+            refreshAfterDocumentSave();
+            if (centerDocRef.current !== centerDoc) return;
+            centerVersionRef.current += 1;
+            setCenterDocContent(contents);
+            reloadProjectDoc();
+          }}
+          onClose={() => {
+            setDetailSkill(null);
+            clearDetailDocs();
+          }}
         />
       )}
 
@@ -1686,8 +1821,15 @@ function ProjectSkillDetailPanel({
   onToggleAgent,
   docContent,
   docLoading,
+  docFailure,
+  docReadOnly,
   centerDocContent,
   centerDocLoading,
+  centerDocFailure,
+  saveDoc,
+  onDocSaved,
+  saveCenterDoc,
+  onCenterDocSaved,
   onClose,
 }: {
   skill: ProjectSkillGroup;
@@ -1696,13 +1838,22 @@ function ProjectSkillDetailPanel({
   onToggleAgent: (agentKey: string, enabled: boolean) => void;
   docContent: string | null;
   docLoading: boolean;
+  docFailure: DocumentLoadFailure | null;
+  docReadOnly: boolean;
   centerDocContent: string | null;
   centerDocLoading: boolean;
+  centerDocFailure: DocumentLoadFailure | null;
+  saveDoc?: DocumentSaveFn;
+  onDocSaved: (contents: string) => void;
+  saveCenterDoc?: DocumentSaveFn;
+  onCenterDocSaved: (contents: string) => void;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const [contentTab, setContentTab] = useState<"local" | "diff" | "center">("local");
+  const [markdownPreferences, setMarkdownPreferences] = useMarkdownPreferences();
+  const [selectedCopy, setSelectedCopy] = useState<"local" | "center">("local");
   const supportsCenterDiff = skill.centerSkillIds.length > 0;
+  const activeCopy = supportsCenterDiff ? selectedCopy : "local";
   const toggleItems: AgentToggleItem[] = targets.map((target) => {
     const variant = skill.variants.find((item) => item.agent === target.key);
     return {
@@ -1754,6 +1905,35 @@ function ProjectSkillDetailPanel({
     </section>
   );
 
+  const navigation = (
+    <DocumentPanel
+      collapsed={markdownPreferences.panelCollapsed}
+      onToggleCollapse={() => setMarkdownPreferences({ panelCollapsed: !markdownPreferences.panelCollapsed })}
+      copies={[
+        {
+          id: "local",
+          label: t("markdown.panel.thisCopy"),
+          icon: "local",
+          readOnly: docReadOnly,
+          active: activeCopy === "local",
+          onSelect: () => setSelectedCopy("local"),
+        },
+        ...(supportsCenterDiff
+          ? [
+              {
+                id: "center",
+                label: t("markdown.panel.libraryCopy"),
+                icon: "library" as const,
+                disabled: centerDocLoading,
+                active: activeCopy === "center",
+                onSelect: () => setSelectedCopy("center"),
+              },
+            ]
+          : []),
+      ]}
+    />
+  );
+
   return (
     <DetailSheet
       open={true}
@@ -1762,44 +1942,67 @@ function ProjectSkillDetailPanel({
       subtitle={subtitle}
       description={skill.description}
       meta={meta}
+      navigation={navigation}
       aside={aside}
       onClose={onClose}
     >
-      {supportsCenterDiff && (
-        <SegmentedTabs
-          className="mb-4"
-          value={contentTab}
-          onChange={setContentTab}
-          tabs={[
-            { key: "local", label: t("mySkills.docTabs.local") },
-            { key: "diff", label: t("mySkills.docTabs.diff"), disabled: centerDocLoading },
-            { key: "center", label: t("project.docTabs.center"), disabled: centerDocLoading },
-          ]}
-        />
-      )}
-
-      {docLoading ? (
-        <DetailEmptyPaper loading text={t("common.loading")} />
-      ) : contentTab === "diff" ? (
-        docContent && centerDocContent ? (
-          <DocumentDiffViewer original={docContent} updated={centerDocContent} />
-        ) : centerDocLoading ? (
-          <DetailEmptyPaper loading text={t("common.loading")} />
-        ) : (
-          <DetailEmptyPaper icon={CloudOff} text={t("mySkills.sourceDiffUnavailable")} />
-        )
-      ) : contentTab === "center" ? (
+      {activeCopy === "center" ? (
         centerDocLoading ? (
           <DetailEmptyPaper loading text={t("common.loading")} />
-        ) : centerDocContent ? (
-          <DetailPaper><SkillMarkdown content={centerDocContent} /></DetailPaper>
+        ) : centerDocContent !== null ? (
+          <MarkdownWorkbench
+            key={`center:${skill.id}`}
+            documentKey={`library-doc:${skill.centerSkillIds[0] ?? skill.id}`}
+            content={centerDocContent}
+            save={saveCenterDoc}
+            onSaved={onCenterDocSaved}
+            comparison={{
+              label: t("markdown.diff.vsThisCopy"),
+              hint: t("markdown.diff.vsThisCopyHint"),
+              otherLabel: t("markdown.panel.thisCopy"),
+              currentLabel: t("markdown.panel.libraryCopy"),
+              content: docContent,
+              loading: docLoading,
+              unavailable:
+                docFailure === "too_large"
+                  ? <DocumentUnavailablePaper failure={docFailure} />
+                  : undefined,
+            }}
+          />
+        ) : centerDocFailure === "too_large" ? (
+          <DocumentUnavailablePaper failure={centerDocFailure} />
         ) : (
           <DetailEmptyPaper icon={CloudOff} text={t("mySkills.sourceDiffUnavailable")} />
         )
-      ) : docContent ? (
-        <DetailPaper><SkillMarkdown content={docContent} /></DetailPaper>
+      ) : docLoading ? (
+        <DetailEmptyPaper loading text={t("common.loading")} />
+      ) : docContent !== null ? (
+        <MarkdownWorkbench
+          key={`project:${skill.id}`}
+          documentKey={`project:${skill.primaryVariant.path}`}
+          content={docContent}
+          save={saveDoc}
+          onSaved={onDocSaved}
+          readOnlyReason={docReadOnly ? t("markdown.readOnlyLinkedOutside") : undefined}
+          comparison={
+            supportsCenterDiff
+              ? {
+                  label: t("markdown.diff.vsLibrary"),
+                  hint: t("markdown.diff.vsLibraryHint"),
+                  otherLabel: t("markdown.panel.libraryCopy"),
+                  currentLabel: t("markdown.panel.thisCopy"),
+                  content: centerDocContent,
+                  loading: centerDocLoading,
+                  unavailable:
+                    centerDocFailure === "too_large"
+                      ? <DocumentUnavailablePaper failure={centerDocFailure} />
+                      : undefined,
+                }
+              : undefined
+          }
+        />
       ) : (
-        <DetailEmptyPaper icon={FileQuestion} text={t("common.documentMissing")} />
+        <DocumentUnavailablePaper failure={docFailure} />
       )}
     </DetailSheet>
   );

@@ -329,30 +329,7 @@
     "sourceBranch": "Branch / Tag",
     "sourceSubpath": "Subpath",
     "sourceRevision": "Revision",
-    "docTabs": {
-      "local": "Local",
-      "diff": "Diff",
-      "source": "Source",
-      "files": "Files"
-    },
     "sourceDiffUnavailable": "Source content is unavailable right now",
-    "sourceDiff": {
-      "noChanges": "No changes — the source matches the central library",
-      "status": {
-        "added": "Added",
-        "removed": "Removed",
-        "modified": "Modified"
-      },
-      "execBit": "Permission {{before}} → {{after}}",
-      "collapsedHint": "{{count}} files changed. Click a file to see its changes.",
-      "truncated": "Showing the first {{count}} changed files; more files changed. Updating applies every change.",
-      "summary": {
-        "binary": "Binary file changed",
-        "too_large": "File changed but is too large to preview",
-        "permission_only": "Only file permissions changed",
-        "omitted": "File changed; too many changes to load its content here"
-      }
-    },
     "localSource": "Local library",
     "agentCount": "{{count}} agents",
     "ready": "Ready",
@@ -491,8 +468,7 @@
       "filesUnavailable": "The skill's files could not be read",
       "fileNotFound": "This file is not in the skill",
       "fileBinary": "Binary file, not shown",
-      "fileTooLarge": "Too large to preview (over 256 KB)",
-      "backToFiles": "Back to files",
+      "fileTooLarge": "Too large to preview (over 1 MiB)",
       "noFiles": "This skill has no files",
       "executable": "exec",
       "executableHint": "Executable file",
@@ -830,7 +806,16 @@
     "trayIconDesc": "Show an icon in the system tray for quick Show and Quit actions.",
     "trayIcon_on": "Show",
     "trayIcon_off": "Hide",
-    "trayIconOffHint": "Tray icon is hidden, so closing the window will quit the app."
+    "trayIconOffHint": "Tray icon is hidden, so closing the window will quit the app.",
+    "editor": {
+      "title": "Document editor",
+      "saveModeLabel": "Saving",
+      "saveModeDesc": "Autosave writes edits shortly after you stop typing; manual waits for Save or Ctrl+S",
+      "saveModeAuto": "Autosave",
+      "saveModeManual": "Manual",
+      "viewModeLabel": "Open documents in",
+      "viewModeDesc": "The view a skill document starts in"
+    }
   },
   "closeAction": {
     "title": "Close behavior",
@@ -1004,9 +989,6 @@
       "all": "All",
       "enabled": "Enabled",
       "disabled": "Disabled"
-    },
-    "docTabs": {
-      "center": "Center"
     },
     "selectSkillToExport": "Select a skill to add to this project",
     "searchCenterSkills": "Search skills in the central library...",
@@ -1183,5 +1165,136 @@
     "gotIt": "Got it",
     "fullChangelog": "Full changelog",
     "close": "Close"
+  },
+  "markdown": {
+    "modes": {
+      "editor": "Editor",
+      "editorHint": "Edit formatted text",
+      "source": "Source",
+      "sourceHint": "Edit the raw file",
+      "changes": "Changes",
+      "changesHint": "Compare your edits with the saved or opened version",
+      "diff": "Diff",
+      "diffHint": "Compare with another copy"
+    },
+    "readOnly": "Read-only",
+    "code": {
+      "plainText": "text",
+      "wrap": "Wrap lines",
+      "copy": "Copy",
+      "copied": "Copied"
+    },
+    "properties": {
+      "title": "Properties",
+      "count_one": "{{count}} field",
+      "count_other": "{{count}} fields",
+      "add": "Add property",
+      "confirmAdd": "Add",
+      "keyLabel": "Property name",
+      "keyPlaceholder": "name",
+      "valueLabel": "Value for {{key}}",
+      "newValueLabel": "Property value",
+      "valuePlaceholder": "Value",
+      "remove": "Remove property",
+      "removeField": "Remove {{key}}",
+      "editInSource": "Complex YAML — edit in Source"
+    },
+    "diff": {
+      "vsLibrary": "vs Library",
+      "vsLibraryHint": "Compare this copy with the library copy",
+      "vsThisCopy": "vs This copy",
+      "vsThisCopyHint": "Compare the library copy with this copy"
+    },
+    "panel": {
+      "title": "Documents",
+      "expand": "Show documents panel",
+      "collapse": "Hide documents panel",
+      "files": "Files",
+      "copies": "Copies",
+      "thisCopy": "This copy",
+      "libraryCopy": "Library copy",
+      "backToMain": "Back to {{name}}"
+    },
+    "changes": {
+      "sinceOpened": "Since opened",
+      "unsaved": "Unsaved",
+      "openedLabel": "When opened",
+      "savedLabel": "Saved",
+      "currentLabel": "Current",
+      "noneSinceOpened": "No changes since this document was opened",
+      "noneUnsaved": "No unsaved changes"
+    },
+    "save": {
+      "autosave": "Autosave",
+      "saving": "Saving…",
+      "saved": "Saved",
+      "unsaved": "Unsaved",
+      "failed": "Save failed",
+      "conflict": "Conflict",
+      "discard": "Discard unsaved changes",
+      "shortcut": "Save (Ctrl+S)",
+      "restoredDraft": "Restored the unsaved changes you left in this document.",
+      "closedConflict": "A closed document changed on disk before your edits could be saved. Reopen it to resolve the conflict.",
+      "closedFailed": "Couldn't save a document you closed ({{error}}). Your edits are kept until you reopen it."
+    },
+    "conflict": {
+      "message": "This file changed on disk while you were editing.",
+      "reload": "Load disk version",
+      "overwrite": "Keep mine and overwrite"
+    },
+    "nameChanged": {
+      "renamed": "The skill name changes from \"{{from}}\" to \"{{to}}\". Exports and agent folders use the name, so they follow the new one after saving.",
+      "removed": "The frontmatter no longer has a name (was \"{{from}}\"). Skills need a name to export and deploy correctly."
+    },
+    "tooLarge": "This document is larger than 1 MiB, so it can't be opened here.",
+    "readOnlyLinkedOutside": "This copy is a link to a folder outside the project and the library, so it opens read-only."
+  },
+  "diffView": {
+    "source": "Source",
+    "rendered": "Rendered",
+    "split": "Split",
+    "unified": "Unified",
+    "wrap": "Wrap",
+    "original": "Original",
+    "updated": "Updated",
+    "noDifferences": "No differences",
+    "showUnchanged_one": "Show {{count}} unchanged line",
+    "showUnchanged_other": "Show {{count}} unchanged lines",
+    "summary": "{{additions}} lines added, {{deletions}} lines removed",
+    "showPrevious": "Show previous",
+    "hidePrevious": "Hide previous",
+    "propertiesChanged": "Properties changed",
+    "added": "Added",
+    "removed": "Removed",
+    "changed": "Changed",
+    "lineEndingsOnly": "Only line endings or the final newline differ"
+  },
+  "richEditor": {
+    "toolbar": "Formatting",
+    "bold": "Bold",
+    "italic": "Italic",
+    "strike": "Strikethrough",
+    "code": "Inline code",
+    "heading1": "Heading 1",
+    "heading2": "Heading 2",
+    "heading3": "Heading 3",
+    "bulletList": "Bulleted list",
+    "orderedList": "Numbered list",
+    "taskList": "Task list",
+    "blockquote": "Quote",
+    "codeBlock": "Code block",
+    "link": "Link",
+    "linkUrl": "Link URL",
+    "linkPlaceholder": "https://…",
+    "linkApply": "Apply",
+    "linkRemove": "Remove link",
+    "insertTable": "Insert table",
+    "addRow": "Add row below",
+    "addColumn": "Add column to the right",
+    "deleteRow": "Delete row",
+    "deleteColumn": "Delete column",
+    "deleteTable": "Delete table",
+    "undo": "Undo",
+    "redo": "Redo"
   }
 }

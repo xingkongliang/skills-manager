@@ -9,6 +9,7 @@ export const ERROR_KINDS = [
   "cancelled",
   "internal",
   "target_conflict",
+  "too_large",
 ] as const;
 
 export type ErrorKind = (typeof ERROR_KINDS)[number];
