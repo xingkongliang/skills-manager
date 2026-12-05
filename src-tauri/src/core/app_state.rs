@@ -194,15 +194,13 @@ fn initialize_store_inner(
 
     let step = Instant::now();
     if apply_startup_default {
-        scenario_service::ensure_default_startup_scenario(&store)
-            .map_err(|e| anyhow::anyhow!(e.to_string()))
-            .context("Failed to initialize startup scenario")?;
-        timings.apply_scenario_kind = "default_startup";
         // Deployments whose recorded path no longer lies under their adapter's
         // current `skills_dir` — e.g. after an app update changes a built-in
         // default (#718) — are migrated here, including skills outside the
         // active preset. A no-op when every record matches. Never fatal, and
-        // whatever failed stays drifted for the next launch to retry.
+        // whatever failed stays drifted for the next launch to retry. Runs
+        // before the preset sync, whose stale-path release only checks the
+        // preset's own tools and would discard a path a disabled tool uses.
         match scenario_service::reconcile_drifted_target_paths(&store) {
             Ok(0) => {}
             Ok(migrated) => log::info!(
@@ -212,6 +210,10 @@ fn initialize_store_inner(
                 "target paths: some deployments could not be migrated ({err})"
             )),
         }
+        scenario_service::ensure_default_startup_scenario(&store)
+            .map_err(|e| anyhow::anyhow!(e.to_string()))
+            .context("Failed to initialize startup scenario")?;
+        timings.apply_scenario_kind = "default_startup";
         // Deployments recorded in a mode an agent no longer gets, such as
         // Antigravity's Windows links from before #653, are converted here;
         // a no-op when every record matches. Never fatal, and whatever failed
@@ -680,6 +682,99 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(base.join("kept-copies/test_agent/demo/notes.md")).unwrap(),
             "edited"
+        );
+    }
+
+    /// The active preset's startup sync must not release a stale path that a
+    /// disabled tool still deploys to: drift migration runs first and checks
+    /// every recorded target, not just the preset's desired ones.
+    #[test]
+    fn initialize_store_keeps_a_stale_path_a_disabled_tool_still_uses() {
+        struct BaseDirGuard;
+        impl Drop for BaseDirGuard {
+            fn drop(&mut self) {
+                central_repo::set_test_base_dir_override(None);
+            }
+        }
+        let _lock = central_repo::test_base_dir_lock();
+        let tmp = tempfile::tempdir().unwrap();
+        central_repo::set_test_base_dir_override(Some(tmp.path().join("repo")));
+        let _guard = BaseDirGuard;
+
+        central_repo::ensure_central_repo(false).unwrap();
+        let skill_dir = central_repo::skills_dir().join("demo");
+        let old_dir = tmp.path().join("old-skills");
+        let new_dir = tmp.path().join("new-skills");
+        for dir in [&skill_dir, &old_dir, &new_dir] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(skill_dir.join("SKILL.md"), "---\nname: demo\n---\n").unwrap();
+        let tool = |key: &str, dir: &Path| tool_adapters::CustomToolDef {
+            key: key.into(),
+            display_name: key.into(),
+            skills_dir: dir.to_string_lossy().into(),
+            project_relative_skills_dir: None,
+            category: tool_adapters::ToolCategory::Coding,
+            icon: None,
+        };
+
+        {
+            let store = SkillStore::new(&central_repo::db_path()).unwrap();
+            store.insert_skill(&skill_at("demo", &skill_dir)).unwrap();
+            store.set_setting("sync_mode", "copy").unwrap();
+            // The active preset deploys to every enabled installed agent, so
+            // keep the real ones on this machine out of it.
+            let builtins: Vec<String> = tool_adapters::default_tool_adapters()
+                .into_iter()
+                .map(|adapter| adapter.key)
+                .collect();
+            tool_service::set_disabled_tools(&store, &builtins).unwrap();
+            store
+                .insert_scenario(&crate::core::skill_store::ScenarioRecord {
+                    id: "p".into(),
+                    name: "P".into(),
+                    description: None,
+                    icon: None,
+                    sort_order: 0,
+                    created_at: 0,
+                    updated_at: 0,
+                })
+                .unwrap();
+            store.add_skill_to_scenario("p", "demo").unwrap();
+            store.set_active_scenario("p").unwrap();
+            tool_service::set_custom_tools(
+                &store,
+                &[tool("moved_agent", &old_dir), tool("idle_agent", &old_dir)],
+            )
+            .unwrap();
+            scenario_service::apply_skills_to_tools(
+                &store,
+                &["demo".into()],
+                &["moved_agent".into(), "idle_agent".into()],
+                scenario_service::BatchApplyMode::Add,
+            )
+            .unwrap();
+            tool_service::set_disabled_tools(
+                &store,
+                &[builtins, vec!["idle_agent".into()]].concat(),
+            )
+            .unwrap();
+            tool_service::set_custom_tools(
+                &store,
+                &[tool("moved_agent", &new_dir), tool("idle_agent", &old_dir)],
+            )
+            .unwrap();
+        }
+
+        let (store, _timings) = initialize_store().unwrap();
+
+        let targets = store.get_targets_for_skill("demo").unwrap();
+        let moved = targets.iter().find(|t| t.tool == "moved_agent").unwrap();
+        assert_eq!(PathBuf::from(&moved.target_path), new_dir.join("demo"));
+        assert!(new_dir.join("demo/SKILL.md").is_file());
+        assert!(
+            old_dir.join("demo/SKILL.md").is_file(),
+            "idle_agent's deployment at the old path must survive"
         );
     }
 }
