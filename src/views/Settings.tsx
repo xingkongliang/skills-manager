@@ -1578,6 +1578,7 @@ export function Settings() {
                     { value: "zh-TW", label: "繁體中文" },
                     { value: "en", label: "English" },
                     { value: "es", label: "Español" },
+                    { value: "fr", label: "Français" },
                     { value: "ko", label: "한국어" },
                   ].map((opt) => (
                     <option key={opt.value} value={opt.value}>

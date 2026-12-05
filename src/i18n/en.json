@@ -55,6 +55,7 @@
     }
   },
   "commandPalette": {
+    "title": "Command palette",
     "placeholder": "Jump to skill, preset, project, action…",
     "empty": "No matches. Try a different query.",
     "skills": "Skills",
@@ -849,6 +850,7 @@
     "dataOutOfDate": "Some data could not be refreshed",
     "documentMissing": "No document file was found",
     "diffTooLarge": "Too many lines to compare here",
+    "noContentChanges": "No content changes",
     "presets": "presets",
     "agents": "agent status",
     "skills": "skill list",
