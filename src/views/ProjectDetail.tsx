@@ -1161,7 +1161,7 @@ export function ProjectDetail() {
                 {t("project.addSkill")}
               </button>
               {showAddCallout && groupedSkills.length > 0 && (
-                <div className="absolute right-0 top-full z-20 mt-2 w-72 rounded-md border border-border bg-surface p-3 text-[12px] leading-snug shadow-lg">
+                <div className="absolute right-0 top-full z-20 mt-2 w-72 rounded-md border border-border bg-surface p-3 text-[12px] leading-snug shadow-overlay">
                   <button
                     onClick={dismissAddCallout}
                     className="absolute right-1.5 top-1.5 rounded-md p-0.5 text-faint hover:text-secondary"
@@ -1182,9 +1182,9 @@ export function ProjectDetail() {
             <button
               onClick={() => setTagFilters(new Set())}
               className={cn(
-                "rounded-full px-2.5 py-0.5 text-[12px] font-medium transition-colors",
+                "rounded-md px-2.5 py-0.5 text-[12px] font-medium transition-colors",
                 tagFilters.size === 0
-                  ? "bg-accent text-white dark:bg-accent dark:text-white"
+                  ? "bg-accent text-on-accent"
                   : "bg-surface-hover text-muted hover:text-secondary"
               )}
             >
@@ -1203,7 +1203,7 @@ export function ProjectDetail() {
                     });
                   }}
                   className={cn(
-                    "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] font-medium transition-colors",
+                    "inline-flex items-center gap-1 rounded-md px-2.5 py-0.5 text-[12px] font-medium transition-colors",
                     isActive
                       ? "bg-surface-active text-primary"
                       : "border border-dashed border-border text-muted hover:text-secondary"
@@ -1229,7 +1229,7 @@ export function ProjectDetail() {
                     });
                   }}
                   className={cn(
-                    "rounded-full px-2.5 py-0.5 text-[12px] font-medium transition-colors",
+                    "rounded-md px-2.5 py-0.5 text-[12px] font-medium transition-colors",
                     active ? getTagActiveColor(tag, allTags) : getTagColor(tag, allTags)
                   )}
                 >
@@ -1331,7 +1331,7 @@ export function ProjectDetail() {
       ) : filtered.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center pb-20 text-center">
           <Layers className="mb-4 h-12 w-12 text-faint" />
-          <h3 className="mb-1.5 text-[14px] font-semibold text-tertiary">
+          <h3 className="mb-1.5 text-[14px] font-medium text-tertiary">
             {groupedSkills.length === 0 ? t("project.noSkills") : t("mySkills.noMatch")}
           </h3>
           <p className="max-w-md text-[13px] text-muted">
@@ -1343,7 +1343,7 @@ export function ProjectDetail() {
                 setShowExportDialog(true);
                 dismissAddCallout();
               }}
-              className="mt-4 inline-flex items-center gap-1.5 rounded-md bg-accent px-4 py-2 text-[13px] font-medium text-white transition-colors hover:bg-accent-hover"
+              className="mt-4 inline-flex items-center gap-1.5 rounded-md bg-accent px-4 py-2 text-[13px] font-medium text-on-accent transition-colors hover:bg-accent-hover"
             >
               <Plus className="h-3.5 w-3.5" />
               {t("project.addSkillsCta")}
@@ -1381,8 +1381,8 @@ export function ProjectDetail() {
                 <div
                   key={skillKey}
                   className={cn(
-                    "app-panel group relative flex h-full cursor-pointer flex-col overflow-hidden shadow-card transition-all hover:-translate-y-px hover:border-border hover:shadow-card-hover",
-                    isMultiSelect && isSelected && "ring-1 ring-accent border-accent/40"
+                    "app-panel group relative flex h-full cursor-pointer flex-col overflow-hidden transition-colors hover:border-border-strong",
+                    isMultiSelect && isSelected && "ring-1 ring-accent border-accent-border"
                   )}
                   onClick={() =>
                     isMultiSelect ? toggleSelect(skillKey) : handleOpenDetail(skill)
@@ -1400,7 +1400,7 @@ export function ProjectDetail() {
                           className={cn(
                             "h-2 w-2 rounded-full",
                             skill.enabledCount === skill.totalCount
-                              ? "bg-accent-light shadow-[0_0_0_3px_var(--color-accent-bg)]"
+                              ? "bg-emerald-500 ring-[3px] ring-emerald-500/15"
                               : skill.enabledCount > 0
                                 ? "bg-amber-500 ring-[3px] ring-amber-500/15"
                                 : "bg-surface-active"
@@ -1410,7 +1410,7 @@ export function ProjectDetail() {
                       )}
                     </div>
                     <h3
-                      className="flex-1 truncate text-[14px] font-semibold text-primary"
+                      className="flex-1 truncate text-[14px] font-medium text-primary"
                       title={skill.name}
                     >
                       {skill.name}
@@ -1433,7 +1433,7 @@ export function ProjectDetail() {
                           <span
                             key={tag}
                             className={cn(
-                              "inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium",
+                              "inline-flex items-center rounded-md px-2 py-0.5 text-[12px] font-medium",
                               getTagColor(tag, allTags)
                             )}
                           >
@@ -1446,11 +1446,11 @@ export function ProjectDetail() {
 
                   <div className="mt-auto flex items-center justify-between gap-2 border-t border-border-faint px-3.5 py-2.5">
                     <div className="flex min-w-0 items-center gap-1.5">
-                      <span className={cn("rounded-full px-2 py-0.5 text-[12px] font-medium", statusMeta.className)}>
+                      <span className={cn("rounded-md px-2 py-0.5 text-[12px] font-medium", statusMeta.className)}>
                         {statusMeta.label}
                       </span>
                       {skill.enabledCount === 0 && (
-                        <span className="rounded-full bg-red-500/10 px-2 py-0.5 text-[12px] font-medium text-red-600 dark:text-red-300">
+                        <span className="rounded-md bg-red-500/10 px-2 py-0.5 text-[12px] font-medium text-red-600 dark:text-red-300">
                           {t("project.disabled")}
                         </span>
                       )}
@@ -1535,7 +1535,7 @@ export function ProjectDetail() {
                 key={skillKey}
                 className={cn(
                   "app-panel group flex cursor-pointer items-center gap-3.5 rounded-xl border-transparent px-3.5 py-3 transition-all hover:border-border hover:bg-surface-hover",
-                  isMultiSelect && isSelected && "ring-1 ring-accent border-accent/40"
+                  isMultiSelect && isSelected && "ring-1 ring-accent border-accent-border"
                 )}
                 onClick={() =>
                   isMultiSelect ? toggleSelect(skillKey) : handleOpenDetail(skill)
@@ -1551,7 +1551,7 @@ export function ProjectDetail() {
                       className={cn(
                         "h-2 w-2 shrink-0 rounded-full",
                         skill.enabledCount === skill.totalCount
-                          ? "bg-accent-light shadow-[0_0_0_3px_var(--color-accent-bg)]"
+                          ? "bg-emerald-500 ring-[3px] ring-emerald-500/15"
                           : skill.enabledCount > 0
                             ? "bg-amber-500 ring-[3px] ring-amber-500/15"
                             : "bg-surface-active"
@@ -1561,7 +1561,7 @@ export function ProjectDetail() {
                   )}
                 </div>
                 <h3
-                  className="w-[180px] shrink-0 truncate text-[14px] font-semibold text-secondary"
+                  className="w-[180px] shrink-0 truncate text-[14px] font-medium text-secondary"
                   title={skill.name}
                 >
                   {skill.name}
@@ -1577,7 +1577,7 @@ export function ProjectDetail() {
                       <span
                         key={tag}
                         className={cn(
-                          "inline-flex items-center rounded-full px-1.5 py-0.5 text-[11px] font-medium",
+                          "inline-flex items-center rounded-md px-1.5 py-0.5 text-[12px] font-medium",
                           getTagColor(tag, allTags)
                         )}
                       >
@@ -1588,11 +1588,11 @@ export function ProjectDetail() {
                 )}
 
                 <div className="flex shrink-0 items-center gap-2.5">
-                  <span className={cn("rounded-full px-2 py-0.5 text-[12px] font-medium", statusMeta.className)}>
+                  <span className={cn("rounded-md px-2 py-0.5 text-[12px] font-medium", statusMeta.className)}>
                     {statusMeta.label}
                   </span>
                   {skill.enabledCount === 0 && (
-                    <span className="rounded-full bg-red-500/10 px-2 py-0.5 text-[12px] font-medium text-red-600 dark:text-red-300">
+                    <span className="rounded-md bg-red-500/10 px-2 py-0.5 text-[12px] font-medium text-red-600 dark:text-red-300">
                       {t("project.disabled")}
                     </span>
                   )}
@@ -1879,7 +1879,7 @@ function ProjectSkillDetailPanel({
       {skill.tags.map((tag) => (
         <span
           key={tag}
-          className="inline-flex items-center rounded-full bg-surface-hover px-2 py-0.5 text-[11px] font-medium text-secondary"
+          className="inline-flex items-center rounded-md bg-surface-hover px-2 py-0.5 text-[12px] font-medium text-secondary"
         >
           {tag}
         </span>

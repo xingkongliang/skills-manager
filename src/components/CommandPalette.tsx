@@ -240,7 +240,7 @@ export function CommandPalette() {
       if (groupItems.length === 0) return null;
       return (
         <div key={g.kind}>
-          <div className="px-4 pt-3 pb-1 font-mono text-[11px] uppercase tracking-[0.12em] text-faint">
+          <div className="px-4 pt-3 pb-1 text-[12px] font-medium text-muted">
             {g.label} · {groupItems.length}
           </div>
           {groupItems.map((item) => {
@@ -259,7 +259,7 @@ export function CommandPalette() {
                 }}
                 className={cn(
                   "flex cursor-pointer items-center gap-3 px-4 py-2 text-[13px]",
-                  active ? "bg-surface-hover" : "hover:bg-surface-hover/60",
+                  active ? "bg-surface-hover" : "hover:bg-surface-hover",
                 )}
               >
                 <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border-subtle bg-surface text-muted">
@@ -282,7 +282,7 @@ export function CommandPalette() {
                   )}
                 </div>
                 {item.shortcut && (
-                  <span className="rounded-md border border-border-subtle bg-surface-hover px-1.5 py-0.5 font-mono text-[11px] text-faint">
+                  <span className="rounded-md border border-border-subtle bg-surface-hover px-1.5 py-0.5 font-mono text-[12px] text-faint">
                     {item.shortcut}
                   </span>
                 )}
@@ -299,13 +299,13 @@ export function CommandPalette() {
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-start justify-center bg-black/30 pt-[14vh] backdrop-blur-[2px]"
+      className="fixed inset-0 z-[60] flex items-start justify-center bg-black/30 pt-[14vh]"
       onClick={close}
     >
       <div
         role="dialog"
         aria-label="Command palette"
-        className="w-[min(640px,92vw)] overflow-hidden rounded-xl border border-border-subtle bg-surface shadow-2xl"
+        className="w-[min(640px,92vw)] overflow-hidden rounded-xl border border-border-subtle bg-surface shadow-overlay"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
       >
@@ -318,7 +318,7 @@ export function CommandPalette() {
             placeholder={t("commandPalette.placeholder")}
             className="flex-1 bg-transparent text-[14px] text-primary outline-none placeholder:text-faint"
           />
-          <span className="rounded-md border border-border-subtle bg-surface-hover px-1.5 py-0.5 font-mono text-[11px] text-faint">
+          <span className="rounded-md border border-border-subtle bg-surface-hover px-1.5 py-0.5 font-mono text-[12px] text-faint">
             ESC
           </span>
         </div>
@@ -337,21 +337,21 @@ export function CommandPalette() {
           )}
         </div>
 
-        <div className="flex items-center gap-3 border-t border-border-subtle bg-bg-secondary px-4 py-2 text-[11px] text-muted">
+        <div className="flex items-center gap-3 border-t border-border-subtle bg-bg-secondary px-4 py-2 text-[12px] text-muted">
           <span className="flex items-center gap-1">
-            <kbd className="rounded-md border border-border-subtle bg-surface px-1 font-mono text-[11px]">
+            <kbd className="rounded-md border border-border-subtle bg-surface px-1 font-mono text-[12px]">
               ↑↓
             </kbd>
             {t("commandPalette.hints.navigate")}
           </span>
           <span className="flex items-center gap-1">
-            <kbd className="rounded-md border border-border-subtle bg-surface px-1 font-mono text-[11px]">
+            <kbd className="rounded-md border border-border-subtle bg-surface px-1 font-mono text-[12px]">
               ↵
             </kbd>
             {t("commandPalette.hints.open")}
           </span>
           <span className="ml-auto flex items-center gap-1">
-            <kbd className="rounded-md border border-border-subtle bg-surface px-1 font-mono text-[11px]">
+            <kbd className="rounded-md border border-border-subtle bg-surface px-1 font-mono text-[12px]">
               ⌘K
             </kbd>
             {t("commandPalette.hints.toggle")}

@@ -189,7 +189,7 @@ export function DocumentPanel({ id, collapsed, onToggleCollapse, files, copies =
           <span className="min-w-0 flex-1 truncate font-mono">{node.name}</span>
           {node.file.executable && (
             <span
-              className="shrink-0 rounded-full bg-surface-hover px-1.5 py-0.5 text-[11px] font-medium text-muted"
+              className="shrink-0 rounded-md bg-surface-hover px-1.5 py-0.5 text-[12px] font-medium text-muted"
               title={t("mySkills.detail.executableHint")}
             >
               {t("mySkills.detail.executable")}
@@ -207,7 +207,7 @@ export function DocumentPanel({ id, collapsed, onToggleCollapse, files, copies =
       className="flex w-full min-w-0 flex-col border-r border-border-subtle bg-surface"
     >
       <div className="flex items-center justify-between gap-2 border-b border-border-faint px-3 py-2">
-        <span className="truncate text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
+        <span className="truncate text-[13px] font-medium text-primary">
           {t("markdown.panel.title")}
         </span>
         <button
@@ -225,7 +225,7 @@ export function DocumentPanel({ id, collapsed, onToggleCollapse, files, copies =
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2 py-2.5 scrollbar-hide">
         {files && (
           <section>
-            <div className="mb-1 px-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
+            <div className="mb-1 px-2 text-[12px] font-medium text-muted">
               {t("markdown.panel.files")}
             </div>
             {files.failed ? (
@@ -244,7 +244,7 @@ export function DocumentPanel({ id, collapsed, onToggleCollapse, files, copies =
                   <FileText className="h-3.5 w-3.5 shrink-0 text-muted" />
                   <span className="min-w-0 flex-1 truncate font-mono">{files.mainFilename}</span>
                 </button>
-                <div className="flex items-center gap-1.5 px-2 py-1 text-[11px] text-muted">
+                <div className="flex items-center gap-1.5 px-2 py-1 text-[12px] text-muted">
                   <CloudOff className="h-3 w-3 shrink-0" />
                   <span className="truncate">{t("mySkills.detail.filesUnavailable")}</span>
                 </div>
@@ -265,7 +265,7 @@ export function DocumentPanel({ id, collapsed, onToggleCollapse, files, copies =
                   <FileText className="h-3.5 w-3.5 shrink-0 text-muted" />
                   <span className="min-w-0 flex-1 truncate font-mono">{files.mainFilename}</span>
                 </button>
-                <div className="px-2 py-1 text-[11px] text-muted">{t("common.loading")}</div>
+                <div className="px-2 py-1 text-[12px] text-muted">{t("common.loading")}</div>
               </div>
             ) : tree.length === 0 ? (
               <div className="flex items-center gap-1.5 px-2 py-1 text-[12px] text-muted">
@@ -280,7 +280,7 @@ export function DocumentPanel({ id, collapsed, onToggleCollapse, files, copies =
 
         {copies.length > 0 && (
           <section>
-            <div className="mb-1 px-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
+            <div className="mb-1 px-2 text-[12px] font-medium text-muted">
               {t("markdown.panel.copies")}
             </div>
             <div className="space-y-0.5">

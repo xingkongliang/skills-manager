@@ -44,7 +44,7 @@ interface MultiSelectToolbarProps {
 
 const TONE_CLASS: Record<NonNullable<BulkAction["tone"]>, string> = {
   primary:
-    "border border-accent-border bg-accent-dark text-white hover:bg-accent",
+    "border border-accent bg-accent text-on-accent hover:border-accent-hover hover:bg-accent-hover",
   secondary:
     "border border-border-subtle bg-surface text-secondary hover:bg-surface-hover",
   danger:

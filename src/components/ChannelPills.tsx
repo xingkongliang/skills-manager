@@ -31,9 +31,9 @@ export function ChannelPills({ channels, selected, onToggle, className }: Props)
             aria-pressed={active}
             onClick={() => onToggle(channel)}
             className={cn(
-              "rounded-full px-2.5 py-0.5 text-[12px] font-medium transition-colors",
+              "rounded-md px-2.5 py-0.5 text-[12px] font-medium transition-colors",
               active
-                ? "bg-accent text-white dark:bg-accent dark:text-white"
+                ? "bg-accent text-on-accent"
                 : "bg-surface-hover text-muted hover:text-secondary"
             )}
           >

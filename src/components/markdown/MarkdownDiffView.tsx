@@ -387,7 +387,7 @@ function ChangedBlock({ item, definitions }: { item: BlockDiffItem; definitions:
           type="button"
           aria-expanded={showPrevious}
           onClick={() => setShowPrevious((open) => !open)}
-          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted transition-colors hover:bg-surface-hover hover:text-secondary"
+          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] font-medium text-muted transition-colors hover:bg-surface-hover hover:text-secondary"
         >
           <ChevronRight className={cn("h-3 w-3 transition-transform", showPrevious && "rotate-90")} />
           {showPrevious ? t("diffView.hidePrevious") : t("diffView.showPrevious")}

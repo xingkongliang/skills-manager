@@ -77,7 +77,7 @@ export function TagFilterPills({
         }
         title={onTagContextMenu ? t("mySkills.tags.manageHint") : undefined}
         className={cn(
-          "rounded-full px-2.5 py-0.5 text-[12px] font-medium transition-colors",
+          "rounded-md px-2.5 py-0.5 text-[12px] font-medium transition-colors",
           active ? getTagActiveColor(tag, tags) : getTagColor(tag, tags)
         )}
       >
@@ -103,9 +103,9 @@ export function TagFilterPills({
             aria-pressed={selected.size === 0}
             onClick={onClear}
             className={cn(
-              "rounded-full px-2.5 py-0.5 text-[12px] font-medium transition-colors",
+              "rounded-md px-2.5 py-0.5 text-[12px] font-medium transition-colors",
               selected.size === 0
-                ? "bg-accent text-white dark:bg-accent dark:text-white"
+                ? "bg-accent text-on-accent"
                 : "bg-surface-hover text-muted hover:text-secondary"
             )}
           >
@@ -118,7 +118,7 @@ export function TagFilterPills({
               onClick={() => onToggle(UNTAGGED_FILTER)}
               title={t("mySkills.tags.untagged")}
               className={cn(
-                "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] font-medium transition-colors",
+                "inline-flex items-center gap-1 rounded-md px-2.5 py-0.5 text-[12px] font-medium transition-colors",
                 selected.has(UNTAGGED_FILTER)
                   ? "bg-surface-active text-primary"
                   : "border border-dashed border-border text-muted hover:text-secondary"

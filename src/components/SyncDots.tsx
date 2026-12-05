@@ -120,8 +120,8 @@ export function SyncDots({
         const baseClass = cn(
           "inline-flex shrink-0 select-none items-center justify-center overflow-hidden rounded-[4px] transition-colors",
           dim,
-          useIcon ? iconStateClass[dot.state] : cn("border font-mono font-semibold tracking-tight", textStateClass[dot.state]),
-          interactive && "cursor-pointer hover:ring-1 hover:ring-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+          useIcon ? iconStateClass[dot.state] : cn("border font-mono font-medium tracking-tight", textStateClass[dot.state]),
+          interactive && "cursor-pointer hover:ring-1 hover:ring-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
           isPending && "opacity-70",
         );
         const content = isPending ? (
@@ -173,7 +173,7 @@ export function SyncDots({
             setExpanded((value) => !value);
           }}
           className={cn(
-            "inline-flex shrink-0 select-none items-center justify-center rounded-[4px] border border-border-subtle bg-surface-hover font-mono font-semibold text-faint hover:ring-1 hover:ring-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+            "inline-flex shrink-0 select-none items-center justify-center rounded-[4px] border border-border-subtle bg-surface-hover font-mono font-medium text-faint hover:ring-1 hover:ring-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
             dim,
           )}
         >
@@ -183,7 +183,7 @@ export function SyncDots({
         <span
           title={`+${hiddenCount} more agents`}
           className={cn(
-            "inline-flex shrink-0 select-none items-center justify-center rounded-[4px] border border-border-subtle bg-surface-hover font-mono font-semibold text-faint",
+            "inline-flex shrink-0 select-none items-center justify-center rounded-[4px] border border-border-subtle bg-surface-hover font-mono font-medium text-faint",
             dim,
           )}
         >

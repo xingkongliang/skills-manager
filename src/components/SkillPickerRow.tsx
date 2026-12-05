@@ -51,7 +51,7 @@ export function SkillPickerRow({
       className={cn(
         "flex select-none items-center gap-3 px-5 py-2.5 transition-colors",
         selectable && "cursor-pointer hover:bg-surface-hover",
-        selectable && selected && "bg-accent-bg/40",
+        selectable && selected && "bg-accent-bg",
         !selectable && "opacity-60",
       )}
     >
@@ -59,7 +59,7 @@ export function SkillPickerRow({
         className={cn(
           "flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border transition-colors",
           selectable && selected
-            ? "border-accent bg-accent text-white"
+            ? "border-accent bg-accent text-on-accent"
             : selectable
               ? "border-border"
               : "border-border-subtle",
@@ -75,7 +75,7 @@ export function SkillPickerRow({
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-2">
           <span className="truncate text-[13px] font-medium text-primary">{skill.name}</span>
-          <span className="shrink-0 rounded-full bg-surface-hover px-1.5 py-0.5 text-[11px] font-medium text-muted">
+          <span className="shrink-0 rounded-md bg-surface-hover px-1.5 py-0.5 text-[12px] font-medium text-muted">
             {sourceLabel}
           </span>
         </div>
@@ -88,7 +88,7 @@ export function SkillPickerRow({
               <span
                 key={tag}
                 className={cn(
-                  "inline-flex items-center rounded-full px-1.5 py-0.5 text-[11px] font-medium",
+                  "inline-flex items-center rounded-md px-1.5 py-0.5 text-[12px] font-medium",
                   getTagColor(tag, allTags),
                 )}
               >
@@ -104,7 +104,7 @@ export function SkillPickerRow({
       ) : status !== "available" ? (
         <span
           className={cn(
-            "shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium",
+            "shrink-0 rounded-md px-2 py-0.5 text-[12px] font-medium",
             status === "installed" && "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
             status === "conflict" && "bg-rose-500/10 text-rose-600 dark:text-rose-400",
             status === "unavailable" && "bg-surface-hover text-muted",

@@ -246,7 +246,7 @@ function SkillDetailPanelContent({
     <>
       {statusBadge && (
         <span className={cn(
-          "rounded-full px-2 py-0.5 text-[11px] font-medium",
+          "rounded-md px-2 py-0.5 text-[12px] font-medium",
           skill.update_status === "source_gone" ? "bg-surface-active text-muted" : "bg-danger-bg text-danger",
         )}>
           {statusBadge}
@@ -257,7 +257,7 @@ function SkillDetailPanelContent({
           type="button"
           onClick={onRefresh}
           disabled={updating}
-          className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-amber-500/12 px-2.5 text-[12px] font-medium text-amber-600 outline-none transition-colors hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-400"
+          className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-amber-500/15 px-2.5 text-[12px] font-medium text-amber-600 outline-none transition-colors hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-400"
           title={refreshLabel}
         >
           <RotateCcw className={cn("h-3 w-3", updating && "animate-spin")} />
@@ -301,7 +301,7 @@ function SkillDetailPanelContent({
       {skill.tags.map((tag) => (
         <span
           key={tag}
-          className="inline-flex items-center rounded-full bg-surface-hover px-2 py-0.5 text-[11px] font-medium text-secondary"
+          className="inline-flex items-center rounded-md bg-surface-hover px-2 py-0.5 text-[12px] font-medium text-secondary"
         >
           {tag}
         </span>
@@ -532,7 +532,7 @@ function SourceDetails({
         <button
           type="button"
           onClick={() => openSource(ref)}
-          className="inline-flex max-w-full items-center gap-0.5 text-accent-light hover:underline"
+          className="inline-flex max-w-full items-center gap-0.5 text-primary underline decoration-border-strong underline-offset-4 hover:decoration-current"
         >
           <span className="truncate">{shortSourceRef(ref)}</span>
           <ArrowUpRight className="h-3 w-3 shrink-0" />

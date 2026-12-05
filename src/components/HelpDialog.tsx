@@ -11,41 +11,41 @@ export function HelpDialog() {
   if (!helpOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 px-6 backdrop-blur-sm">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 px-6 dark:bg-black/70">
       <div className="absolute inset-0" onClick={closeHelp} />
-      <div className="relative w-full max-w-[640px] overflow-hidden rounded-[28px] border border-border bg-bg-secondary shadow-[0_40px_90px_rgba(0,0,0,0.45)]">
-        <div className="border-b border-border-subtle bg-[radial-gradient(circle_at_top_left,rgba(245,158,11,0.18),transparent_45%),radial-gradient(circle_at_top_right,rgba(16,185,129,0.16),transparent_40%)] px-6 py-5">
+      <div className="relative w-full max-w-[640px] overflow-hidden rounded-xl border border-border bg-surface shadow-overlay">
+        <div className="border-b border-border-subtle px-6 py-5">
           <div className="flex items-start justify-between gap-4">
             <div>
-              <p className="text-[13px] font-semibold uppercase tracking-[0.18em] text-faint">
+              <p className="text-[13px] font-medium text-muted">
                 {t("help.eyebrow")}
               </p>
-              <h2 className="mt-2 text-[20px] font-semibold text-primary">{t("help.title")}</h2>
+              <h2 className="mt-1 text-[20px] font-medium leading-[26px] tracking-[-0.02em] text-primary">{t("help.title")}</h2>
               <p className="mt-1 text-[13px] text-muted">{t("help.description")}</p>
             </div>
             <button
               type="button"
               onClick={closeHelp}
-              className="rounded-xl border border-border bg-background p-2 text-muted transition hover:border-border-subtle hover:text-secondary"
+              className="rounded-lg p-2 text-muted transition-colors hover:bg-surface-hover hover:text-primary"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
 
-        <div className="max-h-[min(72vh,720px)] space-y-3 overflow-y-auto px-5 py-5">
+        <div className="max-h-[min(72vh,720px)] divide-y divide-border-subtle overflow-y-auto px-6">
           {(["workflows", "presets", "install", "sync", "global", "projects", "backup", "settings"] as const).map((key, index) => {
             const Icon = GUIDE_ICONS[index];
             return (
               <div
                 key={key}
-                className="flex items-start gap-3 rounded-2xl border border-border-subtle bg-surface px-4 py-3"
+                className="flex items-start gap-3 py-4"
               >
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-background text-accent">
+                <div className="flex h-5 shrink-0 items-center text-muted">
                   <Icon className="h-4 w-4" />
                 </div>
                 <div>
-                  <h3 className="text-[13px] font-semibold text-secondary">{t(`help.items.${key}.title`)}</h3>
+                  <h3 className="text-[14px] font-medium text-primary">{t(`help.items.${key}.title`)}</h3>
                   <p className="mt-1 text-[13px] leading-5 text-muted">{t(`help.items.${key}.description`)}</p>
                 </div>
               </div>

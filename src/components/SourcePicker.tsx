@@ -51,9 +51,9 @@ export function SourcePicker({ candidates, selected, onChange, className }: Prop
         aria-haspopup="true"
         disabled={nothingToOffer}
         className={cn(
-          "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] font-medium transition-colors disabled:opacity-40",
+          "inline-flex items-center gap-1 rounded-md px-2.5 py-0.5 text-[12px] font-medium transition-colors disabled:opacity-40",
           selected.size > 0
-            ? "bg-accent text-white dark:bg-accent dark:text-white"
+            ? "bg-accent text-on-accent"
             : "bg-surface-hover text-muted hover:text-secondary"
         )}
       >
@@ -66,7 +66,7 @@ export function SourcePicker({ candidates, selected, onChange, className }: Prop
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
           {/* overscroll-contain stops a wheel that reaches the end of the list
               from scrolling the page underneath it. */}
-          <div className="absolute left-0 top-full z-50 mt-1 max-h-72 w-64 overflow-y-auto overscroll-contain rounded-lg border border-border bg-surface py-1 shadow-2xl">
+          <div className="absolute left-0 top-full z-50 mt-1 max-h-72 w-64 overflow-y-auto overscroll-contain rounded-lg border border-border bg-surface py-1 shadow-overlay">
             {selected.size > 0 && (
               <button
                 type="button"
@@ -95,7 +95,7 @@ export function SourcePicker({ candidates, selected, onChange, className }: Prop
                     <Square className="h-3.5 w-3.5 shrink-0 text-faint" />
                   )}
                   <span className="min-w-0 flex-1 truncate">{label}</span>
-                  <span className="shrink-0 text-[11px] text-faint">{candidate.count}</span>
+                  <span className="shrink-0 text-[12px] text-faint">{candidate.count}</span>
                 </button>
               );
             })}

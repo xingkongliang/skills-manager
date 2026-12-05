@@ -111,8 +111,8 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, State> {
         role="alert"
         className="fixed inset-0 z-50 flex items-center justify-center overflow-auto bg-background p-6"
       >
-        <div className="app-panel w-full max-w-[640px] p-5 shadow-card">
-          <h1 className="text-[14px] font-semibold text-primary">
+        <div className="app-panel w-full max-w-[640px] p-5">
+          <h1 className="text-[14px] font-medium text-primary">
             {tr("errorBoundary.title", "Something went wrong")}
           </h1>
           <p className="mt-1 text-[13px] text-muted">

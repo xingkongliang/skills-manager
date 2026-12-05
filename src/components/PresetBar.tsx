@@ -149,11 +149,11 @@ export function PresetBar({
                 disabled={busy}
                 title={preset.description ? `${preset.name} — ${preset.description}` : preset.name}
                 className={cn(
-                  "inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[12px] font-medium transition-colors disabled:opacity-50",
+                  "inline-flex shrink-0 items-center gap-1 rounded-md border px-2.5 py-0.5 text-[12px] font-medium transition-colors disabled:opacity-50",
                   s.status === "active"
                     ? `${presetIcon.activeClass} ${presetIcon.colorClass}`
                     : s.status === "partial"
-                    ? "border-amber-400/50 bg-amber-500/8 text-amber-600 dark:text-amber-400 hover:bg-amber-500/12"
+                    ? "border-amber-400/50 bg-amber-500/10 text-amber-600 dark:text-amber-400 hover:bg-amber-500/15"
                     : "border-border-subtle text-faint hover:border-border hover:text-muted"
                 )}
               >
@@ -163,7 +163,7 @@ export function PresetBar({
                 <span className="max-w-[140px] truncate">{preset.name}</span>
                 {s.status === "active" && <Check className="h-3 w-3 shrink-0" />}
                 {s.status === "partial" && (
-                  <span className="rounded-full bg-amber-500/20 px-1.5 py-px text-[11px] font-semibold">
+                  <span className="rounded-md bg-amber-500/20 px-1.5 py-px text-[12px] font-medium">
                     {s.installed}/{s.total}
                   </span>
                 )}
@@ -175,7 +175,7 @@ export function PresetBar({
                   onClick={() => { if (!busy) void handleDeactivate(preset); }}
                   title={t("presetActions.removePreset", { name: preset.name })}
                   aria-label={t("presetActions.removePreset", { name: preset.name })}
-                  className="rounded-md p-1 text-amber-600 transition-colors hover:bg-amber-500/12 disabled:opacity-50 dark:text-amber-400"
+                  className="rounded-md p-1 text-amber-600 transition-colors hover:bg-amber-500/15 disabled:opacity-50 dark:text-amber-400"
                 >
                   <X className="h-3 w-3" />
                 </button>

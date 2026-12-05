@@ -32,10 +32,10 @@ export function CloseActionDialog({ open, onCancel, onClose, onHide }: Props) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={handleCancel} />
-      <div className="relative bg-surface border border-border rounded-xl w-full max-w-sm p-5 shadow-2xl">
+      <div className="absolute inset-0 bg-black/40 dark:bg-black/70" onClick={handleCancel} />
+      <div className="relative bg-surface border border-border rounded-xl w-full max-w-sm p-5 shadow-overlay">
         <div className="flex items-center justify-between mb-4">
-          <h2 className="text-[13px] font-semibold text-primary">
+          <h2 className="text-[13px] font-medium text-primary">
             {t("closeAction.title")}
           </h2>
           <button
@@ -67,7 +67,7 @@ export function CloseActionDialog({ open, onCancel, onClose, onHide }: Props) {
           </button>
           <button
             onClick={handleHide}
-            className="px-3 py-1.5 rounded-lg bg-accent-dark hover:bg-accent text-white text-[13px] font-medium transition-colors border border-accent-border outline-none"
+            className="px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-on-accent text-[13px] font-medium transition-colors border border-accent outline-none"
           >
             {t("closeAction.hide")}
           </button>

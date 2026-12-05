@@ -267,7 +267,7 @@ export function Sidebar({ id, width }: { id: string; width: number }) {
             {group.isOpen
               ? <ChevronDown className="h-3 w-3 shrink-0 text-faint" />
               : <ChevronRight className="h-3 w-3 shrink-0 text-faint" />}
-            <span className="truncate text-[12px] font-semibold tracking-[0.01em] text-muted whitespace-nowrap">
+            <span className="truncate text-[12px] font-medium text-muted whitespace-nowrap">
               {group.headingLabel}
             </span>
           </button>
@@ -290,7 +290,7 @@ export function Sidebar({ id, width }: { id: string; width: number }) {
                   <span className={cn(
                     "flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[4px] border",
                     isActive
-                      ? "border-accent/30 bg-accent/10 text-accent"
+                      ? "border-accent-border bg-accent-bg text-accent"
                       : "border-border bg-surface text-muted"
                   )}>
                     <Globe className="h-3 w-3" />
@@ -337,15 +337,15 @@ export function Sidebar({ id, width }: { id: string; width: number }) {
                                     displayName={tool.display_name}
                                     className={cn(
                                       "h-[20px] w-[20px] rounded-[4px] border transition-colors",
-                                      isActive ? "border-accent/30 bg-accent/10" : "group-hover:border-border"
+                                      isActive ? "border-accent-border bg-accent-bg" : "group-hover:border-border"
                                     )}
                                   />
                                   <span className="flex-1 truncate">{tool.display_name}</span>
                                   <span className="ml-auto flex h-[18px] w-[32px] shrink-0 items-center justify-end group-hover:hidden">
                                     {skillCount > 0 && (
                                       <span className={cn(
-                                        "min-w-[18px] rounded-full px-1.5 text-center text-[12px] font-medium leading-[18px] tabular-nums",
-                                        isActive ? "bg-accent-bg text-accent-light" : "bg-surface-hover text-muted"
+                                        "min-w-[18px] rounded-md px-1.5 text-center text-[12px] font-medium leading-[18px] tabular-nums",
+                                        isActive ? "text-primary" : "text-muted"
                                       )}>
                                         {skillCount}
                                       </span>
@@ -396,7 +396,7 @@ export function Sidebar({ id, width }: { id: string; width: number }) {
             alt="logo"
             className="w-[24px] h-[24px] shrink-0"
           />
-          <span className="text-[17px] font-semibold text-secondary tracking-tight truncate leading-[22px]">
+          <span className="text-[16px] font-medium text-primary tracking-[-0.02em] truncate leading-6">
             {t("app.name")}
           </span>
         </div>
@@ -439,7 +439,7 @@ export function Sidebar({ id, width }: { id: string; width: number }) {
               {presetsOpen
                 ? <ChevronDown className="h-3 w-3 shrink-0 text-faint" />
                 : <ChevronRight className="h-3 w-3 shrink-0 text-faint" />}
-              <span className="truncate text-[12px] font-semibold tracking-[0.01em] text-muted whitespace-nowrap">
+              <span className="truncate text-[12px] font-medium text-muted whitespace-nowrap">
                 {t("sidebar.presets")}
               </span>
             </button>
@@ -492,10 +492,10 @@ export function Sidebar({ id, width }: { id: string; width: number }) {
                                     {preset.skill_count > 0 && (
                                       <span
                                         className={cn(
-                                          "min-w-[18px] rounded-full px-1.5 text-center text-[12px] font-medium leading-[18px] tabular-nums",
+                                          "min-w-[18px] rounded-md px-1.5 text-center text-[12px] font-medium leading-[18px] tabular-nums",
                                           isActive
-                                            ? "bg-accent-bg text-accent-light"
-                                            : "bg-surface-hover text-muted"
+                                            ? "text-primary"
+                                            : "text-muted"
                                         )}
                                       >
                                         {preset.skill_count}
@@ -598,7 +598,7 @@ export function Sidebar({ id, width }: { id: string; width: number }) {
               {projectsOpen
                 ? <ChevronDown className="h-3 w-3 shrink-0 text-faint" />
                 : <ChevronRight className="h-3 w-3 shrink-0 text-faint" />}
-              <span className="truncate text-[12px] font-semibold tracking-[0.01em] text-muted whitespace-nowrap">
+              <span className="truncate text-[12px] font-medium text-muted whitespace-nowrap">
                 {t("sidebar.projects")}
               </span>
             </button>
@@ -659,10 +659,10 @@ export function Sidebar({ id, width }: { id: string; width: number }) {
                                     {project.skill_count > 0 && (
                                       <span
                                         className={cn(
-                                          "min-w-[24px] rounded-full px-1.5 text-center text-[12px] font-medium leading-[18px] tabular-nums",
+                                          "min-w-[24px] rounded-md px-1.5 text-center text-[12px] font-medium leading-[18px] tabular-nums",
                                           isActive
-                                            ? "bg-accent-bg text-accent-light"
-                                            : "bg-surface-hover text-muted"
+                                            ? "text-primary"
+                                            : "text-muted"
                                         )}
                                       >
                                         {project.skill_count}

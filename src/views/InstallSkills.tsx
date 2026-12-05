@@ -819,7 +819,7 @@ export function InstallSkills() {
                         <button
                           ref={allBtnMeasureRef}
                           tabIndex={-1}
-                          className="rounded-full border px-2.5 py-1 text-[13px] font-medium whitespace-nowrap"
+                          className="rounded-md border px-2.5 py-1 text-[13px] font-medium whitespace-nowrap"
                         >
                           {t("install.filters.allSources")}
                         </button>
@@ -828,7 +828,7 @@ export function InstallSkills() {
                             key={source}
                             ref={(el) => { sourceMeasureRefs.current[i] = el; }}
                             tabIndex={-1}
-                            className="rounded-full border px-2.5 py-1 text-[13px] font-medium whitespace-nowrap"
+                            className="rounded-md border px-2.5 py-1 text-[13px] font-medium whitespace-nowrap"
                           >
                             @{source}
                           </button>
@@ -836,7 +836,7 @@ export function InstallSkills() {
                         <button
                           ref={moreBtnMeasureRef}
                           tabIndex={-1}
-                          className="flex items-center rounded-full border px-2 py-1"
+                          className="flex items-center rounded-md border px-2 py-1"
                         >
                           <MoreHorizontal className="h-3.5 w-3.5" />
                         </button>
@@ -847,7 +847,7 @@ export function InstallSkills() {
                         type="button"
                         onClick={() => setMarketSourceFilter("all")}
                         className={cn(
-                          "rounded-full border px-2.5 py-1 text-[13px] font-medium whitespace-nowrap transition-colors",
+                          "rounded-md border px-2.5 py-1 text-[13px] font-medium whitespace-nowrap transition-colors",
                           marketSourceFilter === "all"
                             ? "border-accent-border bg-accent-bg text-accent-light"
                             : "border-border-subtle bg-background text-muted hover:text-secondary"
@@ -861,7 +861,7 @@ export function InstallSkills() {
                           type="button"
                           onClick={() => setMarketSourceFilter(source)}
                           className={cn(
-                            "rounded-full border px-2.5 py-1 text-[13px] font-medium whitespace-nowrap transition-colors",
+                            "rounded-md border px-2.5 py-1 text-[13px] font-medium whitespace-nowrap transition-colors",
                             marketSourceFilter === source
                               ? "border-accent-border bg-accent-bg text-accent-light"
                               : "border-border-subtle bg-background text-muted hover:text-secondary"
@@ -889,7 +889,7 @@ export function InstallSkills() {
                               });
                             }}
                             className={cn(
-                              "flex items-center rounded-full border px-2 py-1 text-[13px] font-medium transition-colors",
+                              "flex items-center rounded-md border px-2 py-1 text-[13px] font-medium transition-colors",
                               sourceOverflowOpen
                                 ? "border-accent-border bg-accent-bg text-accent-light"
                                 : "border-border-subtle bg-background text-muted hover:text-secondary"
@@ -905,7 +905,7 @@ export function InstallSkills() {
                               ref={sourceOverflowPanelRef}
                               role="listbox"
                               className={cn(
-                                "absolute top-full z-50 mt-1.5 w-48 overflow-hidden rounded-xl border border-border bg-surface shadow-lg",
+                                "absolute top-full z-50 mt-1.5 w-48 overflow-hidden rounded-xl border border-border bg-surface shadow-overlay",
                                 sourceOverflowSide === "left" ? "left-0" : "right-0"
                               )}
                             >
@@ -1013,7 +1013,7 @@ export function InstallSkills() {
                   <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-background text-muted">
                     <Search className="h-5 w-5" />
                   </div>
-                  <h3 className="mt-4 text-[14px] font-semibold text-secondary">
+                  <h3 className="mt-4 text-[14px] font-medium text-secondary">
                     {t("install.noResults.title")}
                   </h3>
                   <p className="mt-1 max-w-md text-[13px] text-muted">
@@ -1045,7 +1045,7 @@ export function InstallSkills() {
                               loading="lazy"
                             />
                             <div className="min-w-0">
-                              <h3 className="truncate text-[13px] font-semibold text-secondary">
+                              <h3 className="truncate text-[13px] font-medium text-secondary">
                                 {displayName}
                               </h3>
                               {showSkillId ? (
@@ -1081,7 +1081,7 @@ export function InstallSkills() {
                                 aria-label={t("install.cancel")}
                               >
                                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                <span className="text-[11px] leading-none font-medium">
+                                <span className="text-[12px] leading-none font-medium">
                                   {t("install.cancel")}
                                 </span>
                               </button>
@@ -1089,7 +1089,7 @@ export function InstallSkills() {
                               <button
                                 onClick={() => handleInstallSkillssh(skill)}
                                 disabled={installing !== null}
-                                className="rounded-md border border-accent-border bg-accent-dark p-1 text-white transition-colors hover:bg-accent disabled:opacity-50"
+                                className="rounded-md border border-accent bg-accent p-1 text-on-accent transition-colors hover:bg-accent-hover disabled:opacity-50"
                                 title={t("install.oneClickInstall")}
                               >
                                 <Plus className="h-3.5 w-3.5" />
@@ -1105,16 +1105,16 @@ export function InstallSkills() {
                             disabled={marketSourceFilter === skill.source}
                             title={t("install.onlyThisContributor")}
                             className={cn(
-                              "rounded-full bg-accent-bg px-1.5 py-0.5 text-[13px] leading-4 font-medium text-accent-light transition-colors",
+                              "rounded-md bg-accent-bg px-1.5 py-0.5 text-[13px] leading-4 font-medium text-accent-light transition-colors",
                               marketSourceFilter === skill.source
                                 ? "cursor-default opacity-90"
-                                : "hover:bg-accent-bg/80"
+                                : "hover:bg-surface-hover"
                             )}
                           >
                             @{skill.source}
                           </button>
                           {marketTab === "alltime" && skill.installs > 0 && (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-border-subtle bg-background px-1.5 py-0.5 text-[13px] leading-4 text-muted">
+                            <span className="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-background px-1.5 py-0.5 text-[13px] leading-4 text-muted">
                               <DownloadCloud className="h-3 w-3" />
                               {skill.installs >= 1_000_000
                                 ? `${(skill.installs / 1_000_000).toFixed(1)}M`
@@ -1124,7 +1124,7 @@ export function InstallSkills() {
                             </span>
                           )}
                           {isInstalled ? (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-1.5 py-0.5 text-[13px] leading-4 font-medium text-emerald-600 dark:text-emerald-400">
+                            <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/20 bg-emerald-500/10 px-1.5 py-0.5 text-[13px] leading-4 font-medium text-emerald-600 dark:text-emerald-400">
                               <Check className="h-3 w-3" />
                               {t("install.installed")}
                             </span>
@@ -1156,9 +1156,9 @@ export function InstallSkills() {
                             <button
                               onClick={() => changeMarketPage(page)}
                               className={cn(
-                                "min-w-8 rounded-lg border px-2.5 py-1.5 text-[13px] font-semibold transition-colors",
+                                "min-w-8 rounded-lg border px-2.5 py-1.5 text-[13px] font-medium transition-colors",
                                 page === currentMarketPage
-                                  ? "border-accent-border bg-accent-dark text-white"
+                                  ? "border-accent bg-accent text-on-accent"
                                   : "border-border-subtle bg-surface text-secondary hover:bg-surface-hover"
                               )}
                             >
@@ -1212,13 +1212,13 @@ export function InstallSkills() {
               <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
                 <div className="max-w-xl">
                   <div className="mb-2 flex flex-wrap items-center gap-2 text-[13px] text-muted">
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-accent-border bg-accent-bg px-2 py-1 font-medium text-accent-light">
+                    <span className="inline-flex items-center gap-1.5 rounded-md border border-accent-border bg-accent-bg px-2 py-1 font-medium text-accent-light">
                       <FolderUp className="h-3.5 w-3.5" />
                       {t("install.local.title")}
                     </span>
                   </div>
 
-                  <h2 className="text-[14px] font-semibold text-secondary">
+                  <h2 className="text-[14px] font-medium text-secondary">
                     {t("install.local.title")}
                   </h2>
                   <p className="mt-1 text-[13px] leading-5 text-muted">
@@ -1271,7 +1271,7 @@ export function InstallSkills() {
           <section className="app-panel overflow-hidden">
             <div className="flex items-center justify-between gap-4 border-b border-border-subtle px-4 py-3.5">
               <div>
-                <h2 className="text-[13px] font-semibold text-secondary">{t("install.scan.title")}</h2>
+                <h2 className="text-[13px] font-medium text-secondary">{t("install.scan.title")}</h2>
                 <p className="mt-0.5 text-[13px] text-muted">
                   {scanResult
                     ? t("install.scan.summary", {
@@ -1294,7 +1294,7 @@ export function InstallSkills() {
                 <button
                   onClick={handleImportAllDiscovered}
                   disabled={scanLoading || importingAll || pendingGroups.length === 0}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-accent-border bg-accent-dark px-3 py-2 text-[13px] font-medium text-white transition-colors hover:bg-accent disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-accent bg-accent px-3 py-2 text-[13px] font-medium text-on-accent transition-colors hover:bg-accent-hover disabled:opacity-50"
                 >
                   {importingAll ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1317,7 +1317,7 @@ export function InstallSkills() {
                   <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg border border-border bg-surface-hover">
                     <FolderSearch className="h-5 w-5 text-muted" />
                   </div>
-                  <h3 className="mb-1 text-[13px] font-semibold text-tertiary">
+                  <h3 className="mb-1 text-[13px] font-medium text-tertiary">
                     {t("install.scan.noResults")}
                   </h3>
                   <p className="text-[13px] text-muted">{t("install.scan.noResultsHint")}</p>
@@ -1369,10 +1369,10 @@ export function InstallSkills() {
                                         (e.target as HTMLInputElement).blur();
                                       }
                                     }}
-                                    className="min-w-0 max-w-[220px] rounded-lg border border-accent-border bg-surface px-1.5 py-0.5 text-[13px] font-semibold text-secondary outline-none focus:ring-1 focus:ring-accent"
+                                    className="min-w-0 max-w-[220px] rounded-lg border border-accent-border bg-surface px-1.5 py-0.5 text-[13px] font-medium text-secondary outline-none focus:ring-1 focus:ring-accent"
                                   />
                                 ) : (
-                                  <h3 className="truncate text-[13px] font-semibold text-secondary">
+                                  <h3 className="truncate text-[13px] font-medium text-secondary">
                                     {group.name}
                                   </h3>
                                 )}
@@ -1388,15 +1388,15 @@ export function InstallSkills() {
                                   </button>
                                 ) : null}
                                 {group.imported ? (
-                                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 text-[13px] font-semibold text-emerald-600 dark:text-emerald-400">
+                                  <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 text-[13px] font-medium text-emerald-600 dark:text-emerald-400">
                                     <Check className="h-3 w-3" />
                                     {t("install.scan.imported")}
                                   </span>
                                 ) : null}
-                                <span className="shrink-0 rounded-full border border-border-subtle bg-surface px-2 py-0.5 text-[13px] text-muted">
+                                <span className="shrink-0 rounded-md border border-border-subtle bg-surface px-2 py-0.5 text-[13px] text-muted">
                                   {t("install.scan.locations", { count: group.locations.length })}
                                 </span>
-                                <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted">
+                                <span className="inline-flex shrink-0 items-center gap-1 text-[12px] text-muted">
                                   <Calendar className="h-3 w-3" />
                                   {foundDate}
                                 </span>
@@ -1404,7 +1404,7 @@ export function InstallSkills() {
 
                               {primaryLocation ? (
                                 <div className="flex min-w-0 items-center gap-2">
-                                  <span className="inline-flex shrink-0 rounded-full border border-border-subtle bg-surface px-1.5 py-px text-[13px] font-medium text-tertiary">
+                                  <span className="inline-flex shrink-0 rounded-md border border-border-subtle bg-surface px-1.5 py-px text-[13px] font-medium text-tertiary">
                                     {primaryLocation.tool}
                                   </span>
                                   <code className="block min-w-0 truncate text-[13px] text-tertiary">
@@ -1419,7 +1419,7 @@ export function InstallSkills() {
                                 <button
                                   onClick={() => primaryPath && handleImportDiscovered(primaryPath, importName)}
                                   disabled={!primaryPath || isImporting}
-                                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-accent-border bg-accent-dark px-2.5 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-accent disabled:opacity-50"
+                                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-accent bg-accent px-2.5 py-1.5 text-[13px] font-medium text-on-accent transition-colors hover:bg-accent-hover disabled:opacity-50"
                                 >
                                   {isImporting ? (
                                     <Loader2 className="h-3 w-3 animate-spin" />
@@ -1433,11 +1433,11 @@ export function InstallSkills() {
                           </div>
 
                           {otherLocations.length > 0 ? (
-                            <div className="border-t border-border-subtle bg-surface/40 px-3 py-1.5">
+                            <div className="border-t border-border-subtle bg-bg-secondary px-3 py-1.5">
                               <div className="space-y-1">
                                 {otherLocations.map((location) => (
                                   <div key={location.id} className="flex min-w-0 items-center gap-2">
-                                    <span className="inline-flex shrink-0 rounded-full border border-border-subtle bg-surface px-1.5 py-px text-[13px] font-medium text-tertiary">
+                                    <span className="inline-flex shrink-0 rounded-md border border-border-subtle bg-surface px-1.5 py-px text-[13px] font-medium text-tertiary">
                                       {location.tool}
                                     </span>
                                     <code className="block min-w-0 truncate text-[13px] text-muted">
@@ -1465,7 +1465,7 @@ export function InstallSkills() {
             <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-lg border border-border bg-surface-hover">
               <Github className="h-5 w-5 text-tertiary" />
             </div>
-            <h2 className="mb-1 text-[14px] font-semibold text-primary">{t("install.gitTitle")}</h2>
+            <h2 className="mb-1 text-[14px] font-medium text-primary">{t("install.gitTitle")}</h2>
             <p className="mb-4 text-[13px] text-muted">{t("install.gitDesc")}</p>
 
             <div className="space-y-3">
@@ -1528,12 +1528,12 @@ export function InstallSkills() {
       {gitPreview && (
         <div className="fixed inset-0 z-50 flex items-center justify-center">
           <div
-            className="absolute inset-0 bg-black/70 backdrop-blur-sm"
+            className="absolute inset-0 bg-black/40 dark:bg-black/70"
             onClick={handleGitPreviewClose}
           />
-          <div className="relative w-full max-w-md rounded-xl border border-border bg-surface p-5 shadow-2xl">
+          <div className="relative w-full max-w-md rounded-xl border border-border bg-surface p-5 shadow-overlay">
             <div className="mb-4 flex items-center justify-between">
-              <h2 className="text-[14px] font-semibold text-primary">{t("install.gitPreview.title")}</h2>
+              <h2 className="text-[14px] font-medium text-primary">{t("install.gitPreview.title")}</h2>
               <button
                 onClick={handleGitPreviewClose}
                 disabled={gitConfirmLoading}
@@ -1550,7 +1550,7 @@ export function InstallSkills() {
                 type="button"
                 onClick={() => setGitSelections((prev) => prev.map((s) => ({ ...s, selected: true })))}
                 disabled={gitConfirmLoading}
-                className="text-[13px] text-accent-light hover:underline"
+                className="text-[13px] text-primary underline decoration-border-strong underline-offset-4 hover:decoration-current"
               >
                 {t("install.gitPreview.selectAll")}
               </button>
@@ -1575,7 +1575,7 @@ export function InstallSkills() {
                     className={cn(
                       "flex items-center gap-3 rounded-lg border px-3 py-2 transition-colors",
                       item.selected
-                        ? "border-accent-border bg-accent-bg/40"
+                        ? "border-accent-border bg-accent-bg"
                         : "border-border-subtle bg-background opacity-50"
                     )}
                   >

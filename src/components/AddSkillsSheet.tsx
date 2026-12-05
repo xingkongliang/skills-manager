@@ -358,7 +358,7 @@ function AddSkillsSheetBody({ onClose, target, managedSkills, onInstalled }: Pro
           <span
             className={cn(
               dim,
-              "inline-flex items-center justify-center rounded-[4px] border border-bg-secondary bg-surface text-[10px] font-semibold text-muted shadow-[0_0_0_1px_var(--color-border-subtle)]",
+              "inline-flex items-center justify-center rounded-[4px] border border-bg-secondary bg-surface text-[10px] font-medium text-muted shadow-[0_0_0_1px_var(--color-border-subtle)]",
             )}
             title={`+${hiddenCount}`}
           >
@@ -453,7 +453,7 @@ function AddSkillsSheetBody({ onClose, target, managedSkills, onInstalled }: Pro
       return (
         <div className="flex items-center gap-2 text-[12px] text-muted">
           <span className="shrink-0">{t("addFromLibrary.targetLabel")}</span>
-          <span className="inline-flex min-w-0 items-center gap-2 rounded-full border border-border-subtle bg-surface px-2.5 py-1 text-[12px] font-medium text-secondary">
+          <span className="inline-flex min-w-0 items-center gap-2 rounded-md border border-border-subtle bg-surface px-2.5 py-1 text-[12px] font-medium text-secondary">
             {renderAgentIcons([{ key: target.agentKey, display_name: target.agentDisplayName }], {
               dim: "h-5 w-5",
               limit: 1,
@@ -480,7 +480,7 @@ function AddSkillsSheetBody({ onClose, target, managedSkills, onInstalled }: Pro
           <span className="shrink-0 pt-1 text-muted">{t("addFromLibrary.targetLabel")}</span>
           <div className="min-w-0 flex-1">
             {enabledTargets.length === 0 ? (
-              <span className="inline-flex items-center rounded-full border border-dashed border-border px-2.5 py-1 italic text-muted">
+              <span className="inline-flex items-center rounded-md border border-dashed border-border px-2.5 py-1 italic text-muted">
                 {t("addFromLibrary.noTargetSelected")}
               </span>
             ) : (
@@ -511,7 +511,7 @@ function AddSkillsSheetBody({ onClose, target, managedSkills, onInstalled }: Pro
                           )}
                         />
                         {active && (
-                          <span className="absolute -right-0.5 -top-0.5 inline-flex h-3 w-3 items-center justify-center rounded-full bg-accent text-white">
+                          <span className="absolute -right-0.5 -top-0.5 inline-flex h-3 w-3 items-center justify-center rounded-full bg-accent text-on-accent">
                             <CheckCircle2 className="h-2.5 w-2.5" strokeWidth={3} />
                           </span>
                         )}
@@ -527,7 +527,7 @@ function AddSkillsSheetBody({ onClose, target, managedSkills, onInstalled }: Pro
             <button
               type="button"
               onClick={toggleAll}
-              className="shrink-0 pt-1 text-[12px] text-accent-light transition-colors hover:underline"
+              className="shrink-0 pt-1 text-[12px] text-primary underline decoration-border-strong underline-offset-4 transition-colors hover:decoration-current"
             >
               {allSelected ? t("addFromLibrary.clearTargets") : t("addFromLibrary.selectAllTargets")}
             </button>
@@ -574,13 +574,13 @@ function AddSkillsSheetBody({ onClose, target, managedSkills, onInstalled }: Pro
   return (
     <div className="fixed inset-0 z-50">
       <div
-        className="absolute inset-0 bg-black/40 backdrop-blur-[1px]"
+        className="absolute inset-0 bg-black/30 dark:bg-black/60"
         onClick={() => !installing && onClose()}
       />
-      <div className="absolute right-0 top-0 flex h-full w-full max-w-[480px] flex-col overflow-hidden border-l border-border-subtle bg-bg-secondary shadow-2xl">
+      <div className="absolute right-0 top-0 flex h-full w-full max-w-[480px] flex-col overflow-hidden border-l border-border-subtle bg-bg-secondary shadow-overlay">
         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-border-subtle px-5 py-4">
           <div className="min-w-0 flex-1">
-            <h2 className="text-[14px] font-semibold text-primary">
+            <h2 className="text-[14px] font-medium text-primary">
               {t("addFromLibrary.title")}
             </h2>
             <div className="mt-2">{targetSummary}</div>
@@ -691,7 +691,7 @@ function AddSkillsSheetBody({ onClose, target, managedSkills, onInstalled }: Pro
               selectableSelected.length === 0 ||
               (target.kind === "project" && selectedAgents.length === 0)
             }
-            className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-accent px-3 py-2.5 text-[13px] font-medium text-white transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-accent px-3 py-2.5 text-[13px] font-medium text-on-accent transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
           >
             {installing ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
             {ctaLabel}

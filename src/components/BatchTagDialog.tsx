@@ -100,10 +100,10 @@ export function BatchTagDialog({ open, skills, allTags, note, onClose, onApply }
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative bg-surface border border-border rounded-xl w-full max-w-[440px] p-5 shadow-2xl">
+      <div className="absolute inset-0 bg-black/40 dark:bg-black/70" onClick={onClose} />
+      <div className="relative bg-surface border border-border rounded-xl w-full max-w-[440px] p-5 shadow-overlay">
         <div className="flex items-center justify-between mb-4">
-          <h2 className="text-[13px] font-semibold text-primary flex items-center gap-2">
+          <h2 className="text-[13px] font-medium text-primary flex items-center gap-2">
             <Tag className="w-4 h-4 text-accent-light" />
             {t("mySkills.batchTagDialog.title", { count: skills.length })}
           </h2>
@@ -137,7 +137,7 @@ export function BatchTagDialog({ open, skills, allTags, note, onClose, onApply }
                       key={tag}
                       onClick={() => toggleRemove(tag)}
                       className={cn(
-                        "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[12px] font-medium transition-colors",
+                        "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[12px] font-medium transition-colors",
                         marked
                           ? "bg-red-500/15 text-red-500 line-through"
                           : "bg-accent-bg text-accent-light hover:bg-red-500/10 hover:text-red-500"
@@ -149,7 +149,7 @@ export function BatchTagDialog({ open, skills, allTags, note, onClose, onApply }
                       }
                     >
                       {tag}
-                      <span className="text-[11px] opacity-70">
+                      <span className="text-[12px] opacity-70">
                         {count}/{skills.length}
                       </span>
                       <X className="h-2.5 w-2.5" />
@@ -168,7 +168,7 @@ export function BatchTagDialog({ open, skills, allTags, note, onClose, onApply }
               {adds.map((tag) => (
                 <span
                   key={tag}
-                  className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[12px] font-medium text-emerald-600 dark:text-emerald-400"
+                  className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[12px] font-medium text-emerald-600 dark:text-emerald-400"
                 >
                   {tag}
                   <button
@@ -194,10 +194,10 @@ export function BatchTagDialog({ open, skills, allTags, note, onClose, onApply }
                     }
                   }}
                   placeholder={t("mySkills.tags.addTag")}
-                  className="h-6 w-32 rounded-full border border-border-subtle bg-transparent px-2 text-[12px] text-secondary outline-none focus:border-accent"
+                  className="h-6 w-32 rounded-md border border-border-subtle bg-transparent px-2 text-[12px] text-secondary outline-none focus:border-accent"
                 />
                 {suggestions.length > 0 && input && (
-                  <div className="absolute left-0 top-7 z-10 min-w-[140px] max-w-[220px] rounded-md border border-border-subtle bg-surface p-1 shadow-lg">
+                  <div className="absolute left-0 top-7 z-10 min-w-[140px] max-w-[220px] rounded-md border border-border-subtle bg-surface p-1 shadow-overlay">
                     {suggestions.map((suggestion) => (
                       <button
                         key={suggestion}
@@ -234,7 +234,7 @@ export function BatchTagDialog({ open, skills, allTags, note, onClose, onApply }
           <button
             onClick={handleApply}
             disabled={loading || !hasChanges}
-            className="px-3 py-1.5 rounded-lg bg-accent-dark hover:bg-accent text-white text-[13px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed border border-accent-border outline-none"
+            className="px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-on-accent text-[13px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed border border-accent outline-none"
           >
             {loading ? t("common.loading") : t("mySkills.batchTagDialog.apply")}
           </button>

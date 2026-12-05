@@ -92,7 +92,7 @@ function WorkspaceSkillCard({
         className={cn(
           "h-2 w-2 rounded-full",
           active
-            ? "bg-accent-light shadow-[0_0_0_3px_var(--color-accent-bg)]"
+            ? "bg-emerald-500 ring-[3px] ring-emerald-500/15"
             : "bg-surface-active"
         )}
       />
@@ -102,7 +102,7 @@ function WorkspaceSkillCard({
       <div
         className={cn(
           "app-panel group relative flex cursor-pointer items-center gap-3.5 rounded-xl border-transparent px-3.5 py-3 transition-all hover:border-border hover:bg-surface-hover",
-          selectable && selected && "ring-1 ring-accent border-accent/40"
+          selectable && selected && "ring-1 ring-accent border-accent-border"
         )}
         onClick={onClick}
       >
@@ -110,7 +110,7 @@ function WorkspaceSkillCard({
           {leadingSlot}
         </div>
         <h3
-          className="w-[180px] shrink-0 truncate text-[14px] font-semibold text-secondary group-hover:text-primary"
+          className="w-[180px] shrink-0 truncate text-[14px] font-medium text-secondary group-hover:text-primary"
           title={title}
         >
           {title}
@@ -124,7 +124,7 @@ function WorkspaceSkillCard({
               <span
                 key={tag.label}
                 className={cn(
-                  "inline-flex items-center rounded-full px-1.5 py-0.5 text-[11px] font-medium",
+                  "inline-flex items-center rounded-md px-1.5 py-0.5 text-[12px] font-medium",
                   tag.className
                 )}
               >
@@ -134,7 +134,7 @@ function WorkspaceSkillCard({
           </div>
         )}
         <div className="flex shrink-0 items-center gap-2.5">
-          <span className={cn("rounded-full px-2 py-0.5 text-[12px] font-medium", status.className)}>
+          <span className={cn("rounded-md px-2 py-0.5 text-[12px] font-medium", status.className)}>
             {status.label}
           </span>
           {fileCount > 0 && (
@@ -161,8 +161,8 @@ function WorkspaceSkillCard({
   return (
     <div
       className={cn(
-        "app-panel group relative flex h-full cursor-pointer flex-col overflow-hidden shadow-card transition-all hover:-translate-y-px hover:border-border hover:shadow-card-hover",
-        selectable && selected && "ring-1 ring-accent border-accent/40"
+        "app-panel group relative flex h-full cursor-pointer flex-col overflow-hidden transition-colors hover:border-border-strong",
+        selectable && selected && "ring-1 ring-accent border-accent-border"
       )}
       onClick={onClick}
     >
@@ -171,7 +171,7 @@ function WorkspaceSkillCard({
           {leadingSlot}
         </div>
         <h3
-          className="flex-1 truncate text-[14px] font-semibold text-primary group-hover:text-accent-light"
+          className="flex-1 truncate text-[14px] font-medium text-primary group-hover:text-accent-light"
           title={title}
         >
           {title}
@@ -193,7 +193,7 @@ function WorkspaceSkillCard({
               <span
                 key={tag.label}
                 className={cn(
-                  "inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium",
+                  "inline-flex items-center rounded-md px-2 py-0.5 text-[12px] font-medium",
                   tag.className
                 )}
               >
@@ -204,7 +204,7 @@ function WorkspaceSkillCard({
         )}
       </div>
       <div className="mt-auto flex items-center justify-between gap-2 border-t border-border-faint px-3.5 py-2.5">
-        <span className={cn("rounded-full px-2 py-0.5 text-[12px] font-medium", status.className)}>
+        <span className={cn("rounded-md px-2 py-0.5 text-[12px] font-medium", status.className)}>
           {status.label}
         </span>
         {actions && <div className="flex shrink-0 items-center gap-1.5">{actions}</div>}
@@ -938,7 +938,7 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
                   className="h-9 w-9 rounded-lg transition-colors group-hover:border-border"
                 />
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-[13px] font-semibold text-secondary">{tool.display_name}</p>
+                  <p className="truncate text-[13px] font-medium text-secondary">{tool.display_name}</p>
                   <p className="text-[12px] text-muted">{t("globalWorkspace.skillCount", { count })}</p>
                 </div>
                 <ChevronRight className="h-4 w-4 shrink-0 text-faint transition-transform group-hover:translate-x-0.5" />
@@ -1051,9 +1051,9 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
             <button
               onClick={() => setTagFilters(new Set())}
               className={cn(
-                "rounded-full px-2.5 py-0.5 text-[12px] font-medium transition-colors",
+                "rounded-md px-2.5 py-0.5 text-[12px] font-medium transition-colors",
                 tagFilters.size === 0
-                  ? "bg-accent text-white dark:bg-accent dark:text-white"
+                  ? "bg-accent text-on-accent"
                   : "bg-surface-hover text-muted hover:text-secondary"
               )}
             >
@@ -1072,7 +1072,7 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
                     });
                   }}
                   className={cn(
-                    "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] font-medium transition-colors",
+                    "inline-flex items-center gap-1 rounded-md px-2.5 py-0.5 text-[12px] font-medium transition-colors",
                     isActive
                       ? "bg-surface-active text-primary"
                       : "border border-dashed border-border text-muted hover:text-secondary"
@@ -1098,7 +1098,7 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
                     });
                   }}
                   className={cn(
-                    "rounded-full px-2.5 py-0.5 text-[12px] font-medium transition-colors",
+                    "rounded-md px-2.5 py-0.5 text-[12px] font-medium transition-colors",
                     active ? getTagActiveColor(tag, allLocalTags) : getTagColor(tag, allLocalTags)
                   )}
                 >
@@ -1131,7 +1131,7 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
       ) : visibleLocalSkills.length === 0 ? (
         <div className="flex min-h-[260px] flex-col items-center justify-center px-4 text-center">
           <Globe className="mb-4 h-12 w-12 text-faint" />
-          <h3 className="mb-1.5 text-[14px] font-semibold text-tertiary">
+          <h3 className="mb-1.5 text-[14px] font-medium text-tertiary">
             {localSkills.length === 0
               ? t("globalWorkspace.localSkills.empty")
               : t("mySkills.noMatch")}
@@ -1139,7 +1139,7 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
           {localSkills.length === 0 && (
             <button
               onClick={() => setAddDialogOpen(true)}
-              className="mt-4 inline-flex items-center gap-1.5 rounded-md bg-accent px-4 py-2 text-[13px] font-medium text-white transition-colors hover:bg-accent-hover"
+              className="mt-4 inline-flex items-center gap-1.5 rounded-md bg-accent px-4 py-2 text-[13px] font-medium text-on-accent transition-colors hover:bg-accent-hover"
             >
               <Plus className="h-3.5 w-3.5" />
               {t("globalWorkspace.addSkill")}
@@ -1246,7 +1246,7 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
         }
         actions={
           localDetailSkill ? (
-            <span className={cn("inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium", getLocalStatusMeta(t, localDetailSkill.sync_status).className)}>
+            <span className={cn("inline-flex rounded-md px-2 py-0.5 text-[12px] font-medium", getLocalStatusMeta(t, localDetailSkill.sync_status).className)}>
               {getLocalStatusMeta(t, localDetailSkill.sync_status).label}
             </span>
           ) : null

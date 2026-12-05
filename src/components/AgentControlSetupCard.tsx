@@ -94,22 +94,20 @@ export function AgentControlSetupCard() {
   };
 
   return (
-    <div className="app-panel p-4 transition-colors hover:border-border">
+    <div className="app-panel p-5">
       <div className="flex items-start gap-3">
-        <div className="mt-0.5 rounded-md border border-border-subtle bg-accent-bg p-2 text-accent-light">
-          <Terminal className="h-4 w-4" />
-        </div>
+        <Terminal className="mt-0.5 h-4 w-4 shrink-0 text-muted" />
         <div className="min-w-0 flex-1">
-          <h3 className="text-[14px] font-semibold text-primary">
+          <h3 className="text-[14px] font-medium text-primary">
             {t("agentControl.title")}
           </h3>
-          <p className="mt-0.5 text-[12px] leading-5 text-muted">
+          <p className="mt-1 text-[13px] leading-5 text-muted">
             {t("agentControl.body")}
           </p>
 
           {expanded && (
             <div className="mt-3">
-              <p className="app-section-title mb-2">{t("agentControl.pickAgents")}</p>
+              <p className="mb-2 text-[13px] text-muted">{t("agentControl.pickAgents")}</p>
               <div className="flex flex-wrap gap-1.5">
                 {candidates.map((tool) => {
                   const on = selected.includes(tool.key);
@@ -118,10 +116,10 @@ export function AgentControlSetupCard() {
                       key={tool.key}
                       onClick={() => toggle(tool.key)}
                       disabled={busy}
-                      className={`flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-all duration-150 disabled:opacity-50 ${
+                      className={`flex items-center gap-1.5 rounded-md border px-2.5 py-0.5 text-[12px] font-medium transition-colors disabled:opacity-50 ${
                         on
-                          ? "border-accent bg-accent-bg text-accent"
-                          : "border-border-subtle bg-surface-active text-muted"
+                          ? "border-accent bg-accent text-on-accent"
+                          : "border-border bg-surface text-tertiary hover:bg-surface-hover"
                       }`}
                     >
                       <AgentIcon

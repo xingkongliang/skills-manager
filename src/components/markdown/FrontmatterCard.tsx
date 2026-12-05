@@ -147,7 +147,7 @@ export function FrontmatterCard({ document, editable = false, onChange, defaultO
                   onClick={commitAdd}
                   title={t("markdown.properties.confirmAdd")}
                   aria-label={t("markdown.properties.confirmAdd")}
-                  className="flex h-7 w-7 items-center justify-center rounded-md border border-accent-border bg-accent-dark text-white transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-40"
+                  className="flex h-7 w-7 items-center justify-center rounded-md border border-accent bg-accent text-on-accent transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <Check className="h-3.5 w-3.5" />
                 </button>
@@ -201,7 +201,7 @@ function EditableFieldRow({
           <pre className="whitespace-pre-wrap break-words rounded-lg border border-border-faint bg-surface px-2.5 py-1 font-mono text-[12px] leading-5 text-muted">
             {field.value}
           </pre>
-          <p className="mt-1 text-[11px] text-faint">{t("markdown.properties.editInSource")}</p>
+          <p className="mt-1 text-[12px] text-faint">{t("markdown.properties.editInSource")}</p>
         </div>
         <span
           className="flex h-7 w-7 shrink-0 items-center justify-center text-faint"

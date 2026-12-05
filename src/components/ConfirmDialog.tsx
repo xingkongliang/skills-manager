@@ -63,10 +63,10 @@ export function ConfirmDialog({
     // <html> and zoom does not scale vh: a bare 85vh renders at 102% of the
     // viewport on the largest size. Same compensation as html/body in index.css.
     <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={close} />
-      <div className="relative bg-surface border border-border rounded-xl w-full max-w-sm p-5 shadow-2xl flex flex-col max-h-[calc(85vh/var(--app-scale))]">
+      <div className="absolute inset-0 bg-black/40 dark:bg-black/70" onClick={close} />
+      <div className="relative bg-surface border border-border rounded-xl w-full max-w-sm p-5 shadow-overlay flex flex-col max-h-[calc(85vh/var(--app-scale))]">
         <div className="flex items-center justify-between mb-4">
-          <h2 className="text-[13px] font-semibold text-primary flex items-center gap-2">
+          <h2 className="text-[13px] font-medium text-primary flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400" />
             {title || t("common.confirm")}
           </h2>
@@ -81,7 +81,7 @@ export function ConfirmDialog({
             {details.map((detail) => (
               <span
                 key={detail}
-                className="rounded-full border border-border-subtle bg-bg-secondary px-2.5 py-1 text-[13px] text-secondary"
+                className="rounded-md border border-border-subtle bg-bg-secondary px-2.5 py-1 text-[13px] text-secondary"
               >
                 {detail}
               </span>
@@ -102,7 +102,7 @@ export function ConfirmDialog({
             disabled={loading}
             className={
               tone === "warning"
-                ? "px-3 py-1.5 rounded-lg bg-accent-dark hover:bg-accent text-white text-[13px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed border border-accent-border outline-none"
+                ? "px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-on-accent text-[13px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed border border-accent outline-none"
                 : "px-3 py-1.5 rounded-lg bg-red-600/90 hover:bg-red-500 text-white text-[13px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed border border-red-500/50 outline-none"
             }
           >

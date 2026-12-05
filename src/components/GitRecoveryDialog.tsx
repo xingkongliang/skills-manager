@@ -44,11 +44,11 @@ export function GitRecoveryDialog({ open, reason, onClose, onReclone }: Props) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={() => !loading && onClose()} />
-      <div className="relative bg-surface border border-border rounded-xl w-full max-w-lg p-5 shadow-2xl">
+      <div className="absolute inset-0 bg-black/40 dark:bg-black/70" onClick={() => !loading && onClose()} />
+      <div className="relative bg-surface border border-border rounded-xl w-full max-w-lg p-5 shadow-overlay">
         <div className="mb-4 flex items-start justify-between gap-3">
           <div>
-            <h2 className="flex items-center gap-2 text-[14px] font-semibold text-primary">
+            <h2 className="flex items-center gap-2 text-[14px] font-medium text-primary">
               <AlertTriangle className="h-4 w-4 text-red-500" />
               {t("settings.gitRecoveryTitle")}
             </h2>
@@ -70,14 +70,14 @@ export function GitRecoveryDialog({ open, reason, onClose, onReclone }: Props) {
             disabled={!!loading}
             className={cn(
               "w-full text-left rounded-md border border-accent bg-accent-bg px-3 py-3 transition-colors outline-none",
-              "disabled:cursor-not-allowed disabled:opacity-60 hover:bg-accent-bg/80"
+              "disabled:cursor-not-allowed disabled:opacity-60 hover:bg-surface-hover"
             )}
           >
             <div className="flex items-center gap-2">
-              <span className="rounded-full bg-accent/20 p-1 text-accent-light">
+              <span className="rounded-full bg-accent-bg p-1 text-accent-light">
                 <RotateCcw className="h-4 w-4" />
               </span>
-              <span className="text-[13px] font-semibold text-primary">
+              <span className="text-[13px] font-medium text-primary">
                 {loading === "reclone"
                   ? t("settings.gitRecoveryRecloning")
                   : t("settings.gitRecoveryCardRecloneTitle")}
@@ -99,7 +99,7 @@ export function GitRecoveryDialog({ open, reason, onClose, onReclone }: Props) {
                 <span className="rounded-full bg-surface p-1 text-muted">
                   <GitBranch className="h-4 w-4" />
                 </span>
-                <span className="text-[13px] font-semibold text-primary">
+                <span className="text-[13px] font-medium text-primary">
                   {t("settings.gitRecoveryCardKeepLocalTitle")}
                 </span>
               </div>

@@ -28,7 +28,7 @@
 .md-rich .md-rich-content h4,
 .md-rich .md-rich-content h5,
 .md-rich .md-rich-content h6 {
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1.25;
   color: var(--color-text-primary);
 }
@@ -171,7 +171,7 @@
   padding: 2px 6px;
   border-radius: 4px;
   background: var(--color-surface-hover);
-  font-family: "SF Mono", "Fira Code", "JetBrains Mono", Menlo, Monaco, monospace;
+  font-family: "Geist Mono Variable", "SF Mono", "Fira Code", "JetBrains Mono", Menlo, Monaco, monospace;
   font-size: 13px;
   color: var(--color-accent-light);
 }
@@ -182,9 +182,9 @@
   padding: 12px 16px;
   overflow-x: auto;
   border: 1px solid var(--color-border-subtle);
-  border-radius: 12px;
+  border-radius: 8px;
   background: var(--color-bg);
-  font-family: "SF Mono", "Fira Code", "JetBrains Mono", Menlo, Monaco, monospace;
+  font-family: "Geist Mono Variable", "SF Mono", "Fira Code", "JetBrains Mono", Menlo, Monaco, monospace;
   font-size: 13px;
   line-height: 24px;
   color: var(--color-text-secondary);
@@ -205,7 +205,7 @@
   top: 4px;
   right: 10px;
   font-family: inherit;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 16px;
   color: var(--color-text-faint);
   pointer-events: none;
@@ -227,7 +227,7 @@
   padding: 1px 4px;
   border-radius: 4px;
   background: var(--color-surface-hover);
-  font-family: "SF Mono", "Fira Code", "JetBrains Mono", Menlo, Monaco, monospace;
+  font-family: "Geist Mono Variable", "SF Mono", "Fira Code", "JetBrains Mono", Menlo, Monaco, monospace;
   font-size: 12px;
   color: var(--color-text-muted);
 }

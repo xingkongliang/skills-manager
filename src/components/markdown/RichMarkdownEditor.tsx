@@ -368,7 +368,7 @@ function LinkPopover({ editor, onClose }: { editor: Editor; onClose: () => void 
   return (
     <div
       ref={rootRef}
-      className="absolute left-0 top-full z-20 mt-1 flex w-72 items-center gap-1 rounded-lg border border-border-subtle bg-surface p-1.5 shadow-card-hover"
+      className="absolute left-0 top-full z-20 mt-1 flex w-72 items-center gap-1 rounded-lg border border-border-subtle bg-surface p-1.5 shadow-overlay"
     >
       <input
         ref={inputRef}
@@ -391,7 +391,7 @@ function LinkPopover({ editor, onClose }: { editor: Editor; onClose: () => void 
       <button
         type="button"
         onClick={apply}
-        className="h-7 rounded-md border border-accent-border bg-accent-dark px-2.5 text-[12px] font-medium text-white transition-colors hover:bg-accent"
+        className="h-7 rounded-md border border-accent bg-accent px-2.5 text-[12px] font-medium text-on-accent transition-colors hover:bg-accent-hover"
       >
         {t("richEditor.linkApply")}
       </button>

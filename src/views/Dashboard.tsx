@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { useNavigate } from "react-router-dom";
-import { Layers, CheckCircle2, Bot, Plus, Download, AlertTriangle } from "lucide-react";
+import { Plus, Download, AlertTriangle } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useApp } from "../context/AppContext";
 import { AgentControlSetupCard } from "../components/AgentControlSetupCard";
@@ -32,9 +32,6 @@ export function Dashboard() {
   );
 
   const coverageLabel = totalSkills === 0 ? "0" : `${syncedSkills}/${totalSkills}`;
-  const syncCardIcon = divergedCount > 0 ? AlertTriangle : CheckCircle2;
-  const syncCardColor = divergedCount > 0 ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400";
-  const syncCardBg = divergedCount > 0 ? "bg-amber-500/[0.08]" : "bg-emerald-500/[0.08]";
 
   return (
     <div className="app-page app-page-narrow">
@@ -52,49 +49,26 @@ export function Dashboard() {
       <AgentControlSetupCard />
 
       {/* Stats */}
-      <div className="grid grid-cols-3 gap-3.5">
+      <dl className="app-panel grid grid-cols-3 divide-x divide-border-subtle">
         {[
-          {
-            title: t("dashboard.librarySkills"),
-            value: String(totalSkills),
-            icon: Layers,
-            color: "text-accent-light",
-            bg: "bg-accent-bg",
-          },
-          {
-            title: t("dashboard.syncCoverage"),
-            value: coverageLabel,
-            icon: syncCardIcon,
-            color: syncCardColor,
-            bg: syncCardBg,
-          },
-          {
-            title: t("dashboard.connectedAgents"),
-            value: String(enabledAgents.length),
-            icon: Bot,
-            color: "text-sky-600 dark:text-sky-400",
-            bg: "bg-sky-500/[0.08]",
-          },
-        ].map((stat, i) => {
-          const Icon = stat.icon;
-          return (
-            <div
-              key={i}
-              className="app-panel flex items-center justify-between px-4 py-4 transition-colors hover:border-border"
-            >
-              <div>
-                <p className="app-section-title mb-1">
-                  {stat.title}
-                </p>
-                <h3 className="text-[17px] font-semibold text-primary leading-none">{stat.value}</h3>
-              </div>
-              <div className={`p-2 rounded-md ${stat.bg} ${stat.color} border border-border-subtle`}>
-                <Icon className="w-4 h-4" />
-              </div>
-            </div>
-          );
-        })}
-      </div>
+          { title: t("dashboard.librarySkills"), value: String(totalSkills), warning: false },
+          { title: t("dashboard.syncCoverage"), value: coverageLabel, warning: divergedCount > 0 },
+          { title: t("dashboard.connectedAgents"), value: String(enabledAgents.length), warning: false },
+        ].map((stat) => (
+          <div key={stat.title} className="flex flex-col gap-2 px-5 py-4">
+            <dt className="text-[13px] text-muted">{stat.title}</dt>
+            <dd className="flex items-center gap-2 text-[24px] font-medium leading-8 tracking-[-0.02em] tabular-nums text-primary">
+              {stat.value}
+              {stat.warning && (
+                <AlertTriangle
+                  className="h-4 w-4 text-amber-600 dark:text-amber-400"
+                  aria-label={`${t("project.syncStatus.diverged")}: ${divergedCount}`}
+                />
+              )}
+            </dd>
+          </div>
+        ))}
+      </dl>
 
       {/* Actions */}
       <div className="flex gap-3">
@@ -117,7 +91,7 @@ export function Dashboard() {
       {/* Recent skills */}
       {recentSkills.length > 0 && (
         <div>
-          <h2 className="app-section-title mb-2.5">
+          <h2 className="app-section-title mb-3">
             {t("dashboard.recentActivity")}
           </h2>
           <div className="app-panel overflow-hidden divide-y divide-border-subtle">
@@ -136,16 +110,13 @@ export function Dashboard() {
                     navigate("/my-skills");
                   }
                 }}
-                className="flex items-center justify-between px-3.5 py-2.5 hover:bg-surface-hover transition-colors cursor-pointer"
+                className="flex items-center justify-between px-4 py-3 hover:bg-surface-hover transition-colors cursor-pointer"
               >
                 <div className="flex items-center gap-2.5">
-                  <div className="w-6 h-6 rounded-md flex items-center justify-center text-[13px] font-semibold bg-accent-bg text-accent-light shrink-0">
-                    {skill.name.charAt(0).toUpperCase()}
-                  </div>
                   <div>
-                    <h4 className="text-[13px] text-secondary font-medium flex items-center gap-1.5">
+                    <h4 className="text-[13px] text-primary font-medium flex items-baseline gap-2">
                       {skill.name}
-                      <span className="text-[11px] px-1.5 py-px rounded-full bg-surface-hover text-muted border border-border font-normal">
+                      <span className="font-mono text-[12px] font-normal text-muted">
                         {skill.source_type}
                       </span>
                     </h4>

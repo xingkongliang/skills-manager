@@ -805,7 +805,7 @@ export function Backup() {
                   <StatusIcon className={cn("h-5 w-5", statusMeta.iconClassName)} />
                 </div>
                 <div className="min-w-0">
-                  <h2 className="text-[14px] font-semibold text-primary">{statusMeta.title}</h2>
+                  <h2 className="text-[14px] font-medium text-primary">{statusMeta.title}</h2>
                   <p className="mt-1 text-[13px] leading-5 text-muted">{statusMeta.description}</p>
                   <div className="mt-3 grid gap-2 text-[12px] text-tertiary sm:grid-cols-2">
                     <div className="min-w-0">
@@ -892,7 +892,7 @@ export function Backup() {
                     type="button"
                     onClick={() => setSetupOpen(true)}
                     disabled={!!loading || !remoteConfig}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-accent-border bg-accent-dark px-3 text-[13px] font-medium text-white transition-colors hover:bg-accent disabled:opacity-50"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-accent bg-accent px-3 text-[13px] font-medium text-on-accent transition-colors hover:bg-accent-hover disabled:opacity-50"
                   >
                     {loading === "start" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Cloud className="h-3.5 w-3.5" />}
                     {t("settings.gitStartBackup")}
@@ -902,7 +902,7 @@ export function Backup() {
                     type="button"
                     onClick={handleBackupNow}
                     disabled={!!loading || !canBackupNow}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-accent-border bg-accent-dark px-3 text-[13px] font-medium text-white transition-colors hover:bg-accent disabled:opacity-50"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-accent bg-accent px-3 text-[13px] font-medium text-on-accent transition-colors hover:bg-accent-hover disabled:opacity-50"
                   >
                     {loading === "sync" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
                     {backupError
@@ -922,10 +922,10 @@ export function Backup() {
             <section className="app-panel border-amber-500/40 bg-amber-500/5 p-4">
               <div className="mb-1 flex items-center gap-2">
                 <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-300" />
-                <h2 className="text-[14px] font-semibold text-secondary">
+                <h2 className="text-[14px] font-medium text-secondary">
                   {t("backup.conflicts.title")}
                 </h2>
-                <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                <span className="rounded-md bg-amber-500/15 px-2 py-0.5 text-[12px] font-medium text-amber-700 dark:text-amber-300">
                   {pendingConflicts.length}
                 </span>
               </div>
@@ -997,7 +997,7 @@ export function Backup() {
             <section className="app-panel p-4">
               <div className="mb-3 flex items-center gap-2">
                 <Github className="h-4 w-4 text-muted" />
-                <h2 className="text-[14px] font-semibold text-secondary">
+                <h2 className="text-[14px] font-medium text-secondary">
                   {reconnectMode ? t("backup.github.reconnectTitle") : t("backup.github.title")}
                 </h2>
               </div>
@@ -1006,7 +1006,7 @@ export function Backup() {
               {deviceInfo ? (
                 <div className="space-y-3">
                   <div className="flex flex-col items-center gap-2 rounded-md border border-border-subtle bg-bg-secondary px-4 py-4">
-                    <div className="font-mono text-[26px] font-bold tracking-[0.25em] text-primary">
+                    <div className="font-mono text-[26px] font-medium tracking-[0.25em] text-primary">
                       {deviceInfo.user_code}
                     </div>
                     <button
@@ -1045,7 +1045,7 @@ export function Backup() {
                       type="button"
                       onClick={handleDeviceFlow}
                       disabled={!!loading}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-accent-border bg-accent-dark px-3 text-[13px] font-medium text-white transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-accent bg-accent px-3 text-[13px] font-medium text-on-accent transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {loading === "github" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Github className="h-3.5 w-3.5" />}
                       {loading === "github" ? t("backup.github.connecting") : t("backup.github.deviceSignIn")}
@@ -1121,7 +1121,7 @@ export function Backup() {
           <section className="app-panel p-4">
             <div className="mb-3 flex items-center gap-2">
               <Cloud className="h-4 w-4 text-muted" />
-              <h2 className="text-[14px] font-semibold text-secondary">{t("backup.connection.title")}</h2>
+              <h2 className="text-[14px] font-medium text-secondary">{t("backup.connection.title")}</h2>
             </div>
             <p className="mb-3 text-[13px] leading-5 text-muted">{t("backup.connection.desc")}</p>
             <div className="flex flex-wrap items-center gap-2">
@@ -1151,7 +1151,7 @@ export function Backup() {
             <div className="mb-3 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <History className="h-4 w-4 text-muted" />
-                <h2 className="text-[14px] font-semibold text-secondary">{t("backup.history.title")}</h2>
+                <h2 className="text-[14px] font-medium text-secondary">{t("backup.history.title")}</h2>
               </div>
               <button
                 type="button"
@@ -1178,11 +1178,11 @@ export function Backup() {
                     className="flex items-center justify-between gap-3 rounded-md border border-border-subtle bg-bg-secondary px-3 py-2"
                   >
                     <div className="min-w-0">
-                      <div className="truncate text-[13px] font-semibold text-secondary">
+                      <div className="truncate text-[13px] font-medium text-secondary">
                         {displaySnapshotLabel(version.tag)}
                       </div>
                       <div className="truncate text-[12px] text-muted">{version.message || version.commit}</div>
-                      <div className="text-[11px] text-faint">
+                      <div className="text-[12px] text-faint">
                         {version.author ? `${version.author} · ` : ""}
                         {version.commit} · {formatDateTime(version.committed_at)}
                       </div>
@@ -1208,7 +1208,7 @@ export function Backup() {
           <section className="app-panel p-4">
             <div className="mb-3 flex items-center gap-2">
               <ShieldCheck className="h-4 w-4 text-muted" />
-              <h2 className="text-[14px] font-semibold text-secondary">{t("backup.scope.title")}</h2>
+              <h2 className="text-[14px] font-medium text-secondary">{t("backup.scope.title")}</h2>
             </div>
             <div className="space-y-2 text-[13px]">
               {["skills", "metadata"].map((key) => (
@@ -1247,7 +1247,7 @@ export function Backup() {
           <section className="app-panel p-4">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
-                <h2 className="text-[14px] font-semibold text-secondary">{t("backup.auto.title")}</h2>
+                <h2 className="text-[14px] font-medium text-secondary">{t("backup.auto.title")}</h2>
                 <p className="mt-1 text-[12px] leading-5 text-muted">{t("backup.auto.desc")}</p>
               </div>
               <ToggleSwitch
@@ -1263,7 +1263,7 @@ export function Backup() {
           <section className="app-panel p-4">
             <div className="mb-3 flex items-center gap-2">
               <Unlink className="h-4 w-4 text-muted" />
-              <h2 className="text-[14px] font-semibold text-secondary">{t("backup.disconnect.title")}</h2>
+              <h2 className="text-[14px] font-medium text-secondary">{t("backup.disconnect.title")}</h2>
             </div>
             <p className="text-[13px] leading-5 text-muted">{t("backup.disconnect.desc")}</p>
             <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -1318,15 +1318,15 @@ export function Backup() {
           </section>
 
           <section className="app-panel p-4">
-            <h2 className="text-[14px] font-semibold text-secondary">{t("backup.summary.title")}</h2>
+            <h2 className="text-[14px] font-medium text-secondary">{t("backup.summary.title")}</h2>
             <div className="mt-3 grid grid-cols-2 gap-2 text-[12px]">
               <div className="rounded-md border border-border-subtle bg-bg-secondary px-3 py-2">
                 <div className="text-faint">{t("backup.summary.skills")}</div>
-                <div className="mt-1 text-[17px] font-semibold text-primary">{managedSkills.length}</div>
+                <div className="mt-1 text-[20px] font-medium leading-[26px] tabular-nums text-primary">{managedSkills.length}</div>
               </div>
               <div className="rounded-md border border-border-subtle bg-bg-secondary px-3 py-2">
                 <div className="text-faint">{t("backup.summary.snapshots")}</div>
-                <div className="mt-1 text-[17px] font-semibold text-primary">{versions.length}</div>
+                <div className="mt-1 text-[20px] font-medium leading-[26px] tabular-nums text-primary">{versions.length}</div>
               </div>
             </div>
           </section>

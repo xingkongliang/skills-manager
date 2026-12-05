@@ -933,7 +933,7 @@ export function Settings() {
               />
             </button>
             {editingIconFor === agent.key && (
-              <div className="absolute left-0 top-full z-10 mt-1 w-56 rounded-lg border border-border bg-surface p-1.5 shadow-lg">
+              <div className="absolute left-0 top-full z-10 mt-1 w-56 rounded-lg border border-border bg-surface p-1.5 shadow-overlay">
                 <AgentIconPicker
                   value={agent.icon}
                   onChange={(icon) => void handleChangeAgentIcon(agent.key, icon)}
@@ -953,7 +953,7 @@ export function Settings() {
           <div className="flex items-center gap-2">
             <h3
               className={cn(
-                "truncate text-[14px] font-semibold",
+                "truncate text-[14px] font-medium",
                 agent.installed ? "text-primary" : "text-muted"
               )}
             >
@@ -961,7 +961,7 @@ export function Settings() {
             </h3>
             {/* Enabled/disabled is carried by the switch; only "not installed" adds info. */}
             {!agent.installed && (
-              <span className="shrink-0 rounded-full bg-surface-hover px-2 py-0.5 text-[11px] font-medium text-muted">
+              <span className="shrink-0 rounded-md bg-surface-hover px-2 py-0.5 text-[12px] font-medium text-muted">
                 {t("settings.notInstalled")}
               </span>
             )}
@@ -969,17 +969,17 @@ export function Settings() {
 
           <div className="mt-0.5 flex flex-wrap items-center gap-1">
             {agent.is_custom && (
-              <span className="rounded-full bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300">
+              <span className="rounded-md border border-border-subtle px-2 py-0.5 text-[12px] font-medium text-muted">
                 {t("settings.customAgent")}
               </span>
             )}
             {agent.is_custom && agent.project_relative_skills_dir && (
-              <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+              <span className="rounded-md bg-emerald-500/10 px-2 py-0.5 text-[12px] font-medium text-emerald-700 dark:text-emerald-300">
                 {t("settings.projectAgentSupported")}
               </span>
             )}
             {agent.has_path_override && !agent.is_custom && (
-              <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+              <span className="rounded-md bg-amber-500/10 px-2 py-0.5 text-[12px] font-medium text-amber-700 dark:text-amber-300">
                 {t("settings.pathOverridden")}
               </span>
             )}
@@ -1168,14 +1168,14 @@ export function Settings() {
             <div className="flex flex-wrap items-center gap-3">
               <button
                 onClick={() => setShowAddCustom(true)}
-                className="flex items-center gap-1 text-[13px] text-accent hover:text-accent-light transition-colors font-medium outline-none"
+                className="flex items-center gap-1 text-[13px] text-tertiary hover:text-primary transition-colors font-medium outline-none"
               >
                 <Plus className="w-3.5 h-3.5" />
                 {t("settings.addCustomAgent")}
               </button>
               <button
                 onClick={() => handleToggleAllTools(true)}
-                className="text-[13px] text-accent hover:text-accent-light transition-colors font-medium outline-none"
+                className="text-[13px] text-tertiary hover:text-primary transition-colors font-medium outline-none"
               >
                 {t("settings.enableAll")}
               </button>
@@ -1188,7 +1188,7 @@ export function Settings() {
               <button
                 onClick={handleRefresh}
                 disabled={refreshing}
-                className="flex items-center gap-1.5 text-[13px] text-accent hover:text-accent-light transition-colors font-medium outline-none"
+                className="flex items-center gap-1.5 text-[13px] text-tertiary hover:text-primary transition-colors font-medium outline-none"
               >
                 {refreshing ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1269,7 +1269,7 @@ export function Settings() {
                 <button
                   onClick={handleAddCustomAgent}
                   disabled={addingCustom || !customName.trim() || !customPath.trim()}
-                  className={`${actionButtonClass} bg-accent text-white border-accent hover:opacity-90 disabled:opacity-50`}
+                  className={`${actionButtonClass} bg-accent text-on-accent border-accent hover:bg-accent-hover disabled:opacity-50`}
                 >
                   {addingCustom ? <Loader2 className="w-3 h-3 animate-spin" /> : <Plus className="w-3 h-3" />}
                   {t("settings.addAgent")}
@@ -1344,7 +1344,7 @@ export function Settings() {
             {/* Repo path */}
             <div className="flex flex-wrap items-start justify-between gap-3 px-5 py-4">
               <div className="min-w-0 flex-1">
-                <h3 className="text-[14px] font-semibold text-primary">{t("settings.repoPath")}</h3>
+                <h3 className="text-[14px] font-medium text-primary">{t("settings.repoPath")}</h3>
                 <p className="mt-0.5 text-[12px] text-muted">{t("settings.repoPathDesc")}</p>
               </div>
               <div className="flex max-w-full flex-wrap items-center gap-2">
@@ -1477,7 +1477,7 @@ export function Settings() {
             {/* Sync mode */}
             <div className="flex flex-wrap items-start justify-between gap-3 px-5 py-4">
               <div className="min-w-0 flex-1">
-                <h3 className="text-[14px] font-semibold text-primary">{t("settings.syncMode")}</h3>
+                <h3 className="text-[14px] font-medium text-primary">{t("settings.syncMode")}</h3>
                 <p className="mt-0.5 text-[12px] text-muted">{t("settings.syncModeDesc")}</p>
               </div>
               <div className="app-segmented flex-wrap bg-background">
@@ -1507,7 +1507,7 @@ export function Settings() {
             {/* Theme */}
             <div className="flex flex-wrap items-start justify-between gap-3 px-5 py-4">
               <div className="min-w-0 flex-1">
-                <h3 className="text-[14px] font-semibold text-primary">{t("settings.theme")}</h3>
+                <h3 className="text-[14px] font-medium text-primary">{t("settings.theme")}</h3>
                 <p className="mt-0.5 text-[12px] text-muted">{t("settings.themeDesc")}</p>
               </div>
               <div className="app-segmented flex-wrap bg-background">
@@ -1532,7 +1532,7 @@ export function Settings() {
             {/* Text size */}
             <div className="flex flex-wrap items-start justify-between gap-3 px-5 py-4">
               <div className="min-w-0 flex-1">
-                <h3 className="text-[14px] font-semibold text-primary">{t("settings.textSize")}</h3>
+                <h3 className="text-[14px] font-medium text-primary">{t("settings.textSize")}</h3>
                 <p className="mt-0.5 text-[12px] text-muted">{t("settings.textSizeDesc")}</p>
               </div>
               <div className="app-segmented flex-wrap bg-background">
@@ -1563,7 +1563,7 @@ export function Settings() {
             {/* Language */}
             <div className="flex flex-wrap items-start justify-between gap-3 px-5 py-4">
               <div className="min-w-0 flex-1">
-                <h3 className="text-[14px] font-semibold text-primary">{t("settings.language")}</h3>
+                <h3 className="text-[14px] font-medium text-primary">{t("settings.language")}</h3>
               </div>
               {/* More languages than a segmented control holds, so a select. */}
               <div className="relative">
@@ -1592,7 +1592,7 @@ export function Settings() {
             {/* Close action */}
             <div className="flex flex-wrap items-start justify-between gap-3 px-5 py-4">
               <div className="min-w-0 flex-1">
-                <h3 className="text-[14px] font-semibold text-primary">{t("settings.closeAction")}</h3>
+                <h3 className="text-[14px] font-medium text-primary">{t("settings.closeAction")}</h3>
                 <p className="mt-0.5 text-[12px] text-muted">{t("settings.closeActionDesc")}</p>
                 {!showTrayIcon && (
                   <p className="text-[12px] text-muted mt-1">{t("settings.trayIconOffHint")}</p>
@@ -1619,7 +1619,7 @@ export function Settings() {
             {/* Tray icon */}
             <div className="flex flex-wrap items-start justify-between gap-3 px-5 py-4">
               <div className="min-w-0 flex-1">
-                <h3 className="text-[14px] font-semibold text-primary">{t("settings.trayIcon")}</h3>
+                <h3 className="text-[14px] font-medium text-primary">{t("settings.trayIcon")}</h3>
                 <p className="mt-0.5 text-[12px] text-muted">{t("settings.trayIconDesc")}</p>
               </div>
               <ToggleSwitch
@@ -1639,7 +1639,7 @@ export function Settings() {
           </h2>
           <div className="app-panel overflow-hidden divide-y divide-border-faint">
             <div className="px-4 py-3">
-              <h3 className="text-[14px] font-semibold text-primary">{t("settings.proxyUrl")}</h3>
+              <h3 className="text-[14px] font-medium text-primary">{t("settings.proxyUrl")}</h3>
               <p className="mt-0.5 mb-2 text-[12px] text-muted">{t("settings.proxyUrlDesc")}</p>
               <div className="flex flex-wrap items-center gap-2">
                 <input
@@ -1674,7 +1674,7 @@ export function Settings() {
           <div className="app-panel overflow-hidden divide-y divide-border-faint">
             <div className="flex items-center justify-between gap-4 px-4 py-2.5">
               <div className="min-w-0">
-                <h3 className="text-[14px] font-semibold text-primary">
+                <h3 className="text-[14px] font-medium text-primary">
                   {t("settings.autoUpdate.intervalLabel")}
                 </h3>
                 <p className="text-[12px] text-muted">
@@ -1707,7 +1707,7 @@ export function Settings() {
             </div>
             <div className="flex items-center justify-between gap-4 px-4 py-2.5">
               <div className="min-w-0">
-                <h3 className="text-[14px] font-semibold text-primary">
+                <h3 className="text-[14px] font-medium text-primary">
                   {t("settings.autoUpdate.applyLabel")}
                 </h3>
                 <p className="text-[12px] text-muted">
@@ -1743,7 +1743,7 @@ export function Settings() {
           <div className="app-panel overflow-hidden">
             <div className="flex items-center justify-between gap-4 px-4 py-2.5">
               <div className="min-w-0">
-                <h3 className="text-[14px] font-semibold text-primary">
+                <h3 className="text-[14px] font-medium text-primary">
                   {t("settings.editor.viewModeLabel")}
                 </h3>
                 <p className="text-[12px] text-muted">
@@ -1779,7 +1779,7 @@ export function Settings() {
           </h2>
           <div className="app-panel overflow-hidden divide-y divide-border-faint">
             <div className="px-4 py-3">
-              <h3 className="text-[14px] font-semibold text-primary">{t("settings.gitRemoteUrl")}</h3>
+              <h3 className="text-[14px] font-medium text-primary">{t("settings.gitRemoteUrl")}</h3>
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <p className="mt-0.5 text-[12px] text-muted">{t("settings.gitSyncConfigDesc")}</p>
                 <button
@@ -1827,7 +1827,7 @@ export function Settings() {
               <p className="text-[12px] text-muted mt-2">{t("settings.gitDisconnectHint")}</p>
               <div className="mt-3 flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="text-[14px] font-semibold text-primary">{t("settings.gitEngineGit2")}</div>
+                  <div className="text-[14px] font-medium text-primary">{t("settings.gitEngineGit2")}</div>
                   <p className="mt-0.5 text-[12px] text-muted">{t("settings.gitEngineGit2Desc")}</p>
                 </div>
                 <ToggleSwitch
@@ -1849,7 +1849,7 @@ export function Settings() {
               </div>
               <div className="mt-3 flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="text-[14px] font-semibold text-primary">{t("settings.gitMergeEngineObject")}</div>
+                  <div className="text-[14px] font-medium text-primary">{t("settings.gitMergeEngineObject")}</div>
                   <p className="mt-0.5 text-[12px] text-muted">{t("settings.gitMergeEngineObjectDesc")}</p>
                 </div>
                 <ToggleSwitch
@@ -1911,7 +1911,7 @@ export function Settings() {
                 <Settings2 className="w-4 h-4 text-accent" />
               </div>
               <div>
-                <h3 className="text-[13px] font-semibold text-primary">
+                <h3 className="text-[13px] font-medium text-primary">
                   {t("settings.version", { version: appVersion }).trim()}
                 </h3>
                 <p className="text-muted text-[13px]">
@@ -1932,7 +1932,7 @@ export function Settings() {
                       type="button"
                       onClick={handleAutoUpdate}
                       disabled={installing}
-                      className={`${actionButtonClass} bg-accent text-white border-accent hover:opacity-90`}
+                      className={`${actionButtonClass} bg-accent text-on-accent border-accent hover:bg-accent-hover`}
                     >
                       {installing ? (
                         <Loader2 className="w-3 h-3 animate-spin" />
@@ -1953,7 +1953,7 @@ export function Settings() {
                   <button
                     type="button"
                     onClick={() => { openUrl(appUpdate.release_url).catch(() => {}); }}
-                    className={`${actionButtonClass} bg-accent text-white border-accent hover:opacity-90`}
+                    className={`${actionButtonClass} bg-accent text-on-accent border-accent hover:bg-accent-hover`}
                   >
                     <Download className="w-3 h-3" /> {t("settings.download")}
                   </button>

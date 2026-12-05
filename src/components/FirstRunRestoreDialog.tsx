@@ -76,14 +76,14 @@ export function FirstRunRestoreDialog() {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" />
-      <div className="relative z-10 w-full max-w-lg rounded-xl border border-border bg-surface p-5 shadow-2xl">
+      <div className="absolute inset-0 bg-black/40 dark:bg-black/70" />
+      <div className="relative z-10 w-full max-w-lg rounded-xl border border-border bg-surface p-5 shadow-overlay">
         <div className="flex items-start gap-3">
           <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border-subtle bg-bg-secondary">
             <CloudDownload className="h-5 w-5 text-muted" />
           </div>
           <div className="min-w-0">
-            <h2 className="text-[14px] font-semibold text-primary">{t("firstRun.title")}</h2>
+            <h2 className="text-[14px] font-medium text-primary">{t("firstRun.title")}</h2>
             <p className="mt-1 text-[13px] leading-5 text-muted">{t("firstRun.subtitle")}</p>
           </div>
         </div>
@@ -125,7 +125,7 @@ export function FirstRunRestoreDialog() {
             type="button"
             onClick={handleRestore}
             disabled={busy || !url.trim()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-accent-border bg-accent-dark px-3 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 outline-none"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-accent bg-accent px-3 py-1.5 text-[13px] font-medium text-on-accent transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50 outline-none"
           >
             {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CloudDownload className="h-3.5 w-3.5" />}
             {busy ? t("firstRun.restoring") : t("firstRun.restore")}

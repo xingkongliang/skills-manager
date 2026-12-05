@@ -82,10 +82,10 @@ export function BatchSyncAgentDialog({ open, skills, tools, onClose, onApply }: 
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative w-full max-w-[440px] rounded-xl border border-border bg-surface p-5 shadow-2xl">
+      <div className="absolute inset-0 bg-black/40 dark:bg-black/70" onClick={onClose} />
+      <div className="relative w-full max-w-[440px] rounded-xl border border-border bg-surface p-5 shadow-overlay">
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="flex items-center gap-2 text-[13px] font-semibold text-primary">
+          <h2 className="flex items-center gap-2 text-[13px] font-medium text-primary">
             <Share2 className="h-4 w-4 text-accent-light" />
             {t("mySkills.batchSyncDialog.title", { count: skills.length })}
           </h2>
@@ -134,7 +134,7 @@ export function BatchSyncAgentDialog({ open, skills, tools, onClose, onApply }: 
                   <span className="min-w-0 flex-1 truncate font-medium text-secondary">
                     {row.displayName}
                   </span>
-                  <span className="shrink-0 tabular-nums text-[11px] text-muted">
+                  <span className="shrink-0 tabular-nums text-[12px] text-muted">
                     {t("mySkills.syncSummary", { synced: row.synced, total: skills.length })}
                   </span>
                 </button>
@@ -153,7 +153,7 @@ export function BatchSyncAgentDialog({ open, skills, tools, onClose, onApply }: 
           <button
             onClick={handleApply}
             disabled={loading || pendingCount === 0}
-            className="rounded-lg border border-accent-border bg-accent-dark px-3 py-1.5 text-[13px] font-medium text-white outline-none transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+            className="rounded-lg border border-accent bg-accent px-3 py-1.5 text-[13px] font-medium text-on-accent outline-none transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
           >
             {loading
               ? t("common.loading")

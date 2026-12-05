@@ -111,27 +111,27 @@ function withClass<P extends { node?: unknown; className?: string }>(props: P, .
 function buildComponents(onRelativeLink?: (path: string) => void): Components {
   const linkClass = "text-accent-light underline decoration-accent-border underline-offset-4";
   return {
-    h1: (props) => <h1 {...withClass(props, "mb-4 scroll-mt-4 text-[20px] font-semibold leading-tight text-primary")} />,
+    h1: (props) => <h1 {...withClass(props, "mb-4 scroll-mt-4 text-[20px] font-medium leading-tight text-primary")} />,
     h2: (props) => (
       <h2
         {...withClass(
           props,
-          "mb-3 mt-8 scroll-mt-4 border-b border-border-faint pb-2 first:mt-0 text-[16px] font-semibold leading-tight text-primary"
+          "mb-3 mt-8 scroll-mt-4 border-b border-border-faint pb-2 first:mt-0 text-[16px] font-medium leading-tight text-primary"
         )}
       />
     ),
     h3: (props) => (
-      <h3 {...withClass(props, "mb-2 mt-6 scroll-mt-4 first:mt-0 text-[14px] font-semibold leading-tight text-primary")} />
+      <h3 {...withClass(props, "mb-2 mt-6 scroll-mt-4 first:mt-0 text-[14px] font-medium leading-tight text-primary")} />
     ),
     h4: (props) => (
-      <h4 {...withClass(props, "mb-2 mt-5 scroll-mt-4 first:mt-0 text-[13px] font-semibold leading-tight text-primary")} />
+      <h4 {...withClass(props, "mb-2 mt-5 scroll-mt-4 first:mt-0 text-[13px] font-medium leading-tight text-primary")} />
     ),
     h5: (props) => (
-      <h5 {...withClass(props, "mb-2 mt-4 scroll-mt-4 first:mt-0 text-[13px] font-semibold leading-tight text-secondary")} />
+      <h5 {...withClass(props, "mb-2 mt-4 scroll-mt-4 first:mt-0 text-[13px] font-medium leading-tight text-secondary")} />
     ),
     h6: (props) => (
       <h6
-        {...withClass(props, "mb-2 mt-4 scroll-mt-4 first:mt-0 text-[12px] font-semibold uppercase leading-tight text-muted")}
+        {...withClass(props, "mb-2 mt-4 scroll-mt-4 first:mt-0 text-[13px] font-medium leading-tight text-tertiary")}
       />
     ),
     p: (props) => <p {...withClass(props, "mb-4 text-[13px] leading-6 text-secondary")} />,
@@ -195,14 +195,14 @@ function buildComponents(onRelativeLink?: (path: string) => void): Components {
     ),
     input: (props) => <input {...withClass(props, "md-task-checkbox mt-1.5 shrink-0")} />,
     blockquote: ({ children, ...rest }) => {
-      const props = withClass(rest, "mb-4 border-l-2 border-accent-border bg-surface/70 px-4 py-2 text-tertiary italic");
+      const props = withClass(rest, "mb-4 border-l-2 border-accent-border bg-surface px-4 py-2 text-tertiary italic");
       const alert = (props as Record<string, unknown>)["data-alert"] as AlertType | undefined;
       const meta = alert ? ALERT_META[alert] : undefined;
       if (meta) {
         const Icon = meta.icon;
         return (
           <div className={cn("md-alert mb-4 rounded-lg border-l-2 px-4 py-2.5", meta.className)} role="note">
-            <div className="md-alert-title mb-1 flex items-center gap-1.5 text-[12px] font-semibold uppercase">
+            <div className="md-alert-title mb-1 flex items-center gap-1.5 text-[13px] font-medium">
               <Icon className="h-3.5 w-3.5" />
               {alert}
             </div>

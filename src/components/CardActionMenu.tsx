@@ -83,7 +83,7 @@ export function CardActionMenu({ actions, label, className, onOpenChange, size =
       </button>
       {open && (
         <div
-          className="absolute right-0 top-full z-30 mt-1 min-w-[156px] rounded-lg border border-border bg-surface p-1 shadow-lg"
+          className="absolute right-0 top-full z-30 mt-1 min-w-[156px] rounded-lg border border-border bg-surface p-1 shadow-overlay"
           onClick={(e) => e.stopPropagation()}
         >
           {actions.map((action) => (

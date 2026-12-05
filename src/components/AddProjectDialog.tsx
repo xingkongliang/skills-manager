@@ -116,14 +116,14 @@ export function AddProjectDialog({ open, onClose, onAdded }: Props) {
   };
 
   const inputClass =
-    "w-full bg-background border border-border-subtle rounded-lg px-3 py-2 text-[13px] text-secondary focus:outline-none focus:border-border transition-all placeholder-faint";
+    "w-full bg-background border border-border-subtle rounded-lg px-3 py-2 text-[13px] text-secondary focus:outline-none focus:border-border transition-all placeholder:text-faint";
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative bg-surface border border-border rounded-xl w-full max-w-[480px] p-5 shadow-2xl">
+      <div className="absolute inset-0 bg-black/40 dark:bg-black/70" onClick={onClose} />
+      <div className="relative bg-surface border border-border rounded-xl w-full max-w-[480px] p-5 shadow-overlay">
         <div className="flex items-center justify-between mb-4">
-          <h2 className="text-[13px] font-semibold text-primary">
+          <h2 className="text-[13px] font-medium text-primary">
             {t("project.addProjectTitle")}
           </h2>
           <button
@@ -193,7 +193,7 @@ export function AddProjectDialog({ open, onClose, onAdded }: Props) {
               <button
                 onClick={handleScan}
                 disabled={!scanRoot.trim() || scanning}
-                className="px-3 py-1.5 rounded-lg bg-accent-dark hover:bg-accent text-white text-[13px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed border border-accent-border outline-none"
+                className="px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-on-accent text-[13px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed border border-accent outline-none"
               >
                 {scanning ? (
                   t("project.scanning")
@@ -238,7 +238,7 @@ export function AddProjectDialog({ open, onClose, onAdded }: Props) {
                       className={cn(
                         "flex items-center gap-2 w-full px-3 py-2 rounded-lg text-left text-[13px] transition-all outline-none",
                         selected.has(path)
-                          ? "bg-accent-bg/50 text-primary border border-accent-border/30"
+                          ? "bg-accent-bg text-primary border border-accent-border"
                           : "bg-background text-tertiary border border-border-subtle hover:border-border"
                       )}
                     >
@@ -246,7 +246,7 @@ export function AddProjectDialog({ open, onClose, onAdded }: Props) {
                         className={cn(
                           "w-4 h-4 rounded-[4px] border flex items-center justify-center shrink-0",
                           selected.has(path)
-                            ? "bg-accent-dark border-accent-border text-white"
+                            ? "bg-accent border-accent text-on-accent"
                             : "border-border-subtle"
                         )}
                       >
@@ -260,7 +260,7 @@ export function AddProjectDialog({ open, onClose, onAdded }: Props) {
                   <button
                     onClick={handleAddSelected}
                     disabled={selected.size === 0 || adding}
-                    className="px-3 py-1.5 rounded-lg bg-accent-dark hover:bg-accent text-white text-[13px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed border border-accent-border outline-none"
+                    className="px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-on-accent text-[13px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed border border-accent outline-none"
                   >
                     {adding
                       ? t("common.loading")

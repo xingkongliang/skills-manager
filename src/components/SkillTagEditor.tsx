@@ -49,7 +49,7 @@ export function SkillTagEditor({
         <span
           key={tag}
           className={cn(
-            "group/tag inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[11px] font-medium",
+            "group/tag inline-flex items-center gap-0.5 rounded-md px-2 py-0.5 text-[12px] font-medium",
             getTagColor(tag, allTags)
           )}
         >
@@ -81,7 +81,7 @@ export function SkillTagEditor({
               else onStopEditing();
             }}
             placeholder={t("mySkills.tags.addTag")}
-            className="h-5 w-28 rounded-full border border-border-subtle bg-transparent px-1.5 text-[11px] text-secondary outline-none focus:border-accent"
+            className="h-5 w-28 rounded-md border border-border-subtle bg-transparent px-1.5 text-[12px] text-secondary outline-none focus:border-accent"
             autoCapitalize="none"
             autoCorrect="off"
             autoComplete="off"
@@ -89,14 +89,14 @@ export function SkillTagEditor({
             autoFocus
           />
           {options.length > 0 && (
-            <div className="absolute left-0 top-6 z-50 max-h-56 min-w-[112px] max-w-[180px] overflow-y-auto rounded-md border border-border-subtle bg-surface p-1 shadow-lg">
+            <div className="absolute left-0 top-6 z-50 max-h-56 min-w-[112px] max-w-[180px] overflow-y-auto rounded-md border border-border-subtle bg-surface p-1 shadow-overlay">
               {options.map((tagOption) => (
                 <button
                   key={tagOption}
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={(e) => { e.stopPropagation(); onAdd(tagOption); }}
-                  className="w-full truncate rounded-md px-1.5 py-1 text-left text-[11px] text-secondary hover:bg-surface-hover"
+                  className="w-full truncate rounded-md px-1.5 py-1 text-left text-[12px] text-secondary hover:bg-surface-hover"
                   title={tagOption}
                 >
                   {tagOption}
@@ -110,7 +110,7 @@ export function SkillTagEditor({
           onClick={(e) => { e.stopPropagation(); onStartEditing(); }}
           className={cn(
             "inline-flex items-center rounded-full p-0.5 text-faint transition-colors hover:text-muted",
-            emptyAddLabel && tags.length === 0 && "gap-1 pr-1.5 text-[11px] font-medium",
+            emptyAddLabel && tags.length === 0 && "gap-1 pr-1.5 text-[12px] font-medium",
             addButtonClassName
           )}
           title={t("mySkills.tags.addTag")}

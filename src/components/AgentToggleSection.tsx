@@ -129,7 +129,7 @@ function AgentToggleRow({
         className={cn(
           "h-2 w-2 shrink-0 rounded-full",
           state === "deployed"
-            ? "bg-accent-light"
+            ? "bg-emerald-500"
             : pending
               ? "bg-amber-500"
               : "bg-surface-active"
@@ -150,7 +150,7 @@ function AgentToggleRow({
         {item.displayName}
       </span>
       {item.badgeLabel ? (
-        <span className="shrink-0 rounded-full bg-surface-hover px-1.5 py-0.5 text-[11px] text-muted">
+        <span className="shrink-0 rounded-md bg-surface-hover px-1.5 py-0.5 text-[12px] text-muted">
           {item.badgeLabel}
         </span>
       ) : pending ? (
@@ -160,7 +160,7 @@ function AgentToggleRow({
           onClick={() => onToggle(item.key, true)}
           disabled={loading}
           title={t("mySkills.agentTogglePendingSyncHint")}
-          className="shrink-0 rounded-full bg-amber-500/12 px-1.5 py-0.5 text-[11px] font-medium text-amber-600 transition-colors hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-400"
+          className="shrink-0 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[12px] font-medium text-amber-600 transition-colors hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-400"
         >
           {t("mySkills.agentTogglePendingSync")}
         </button>

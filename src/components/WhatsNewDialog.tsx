@@ -41,7 +41,7 @@ const inline: Components = {
       {children}
     </code>
   ),
-  strong: ({ children }) => <strong className="font-semibold text-primary">{children}</strong>,
+  strong: ({ children }) => <strong className="font-medium text-primary">{children}</strong>,
 };
 
 // The overview is written as a one-item list; show it as a plain sentence.
@@ -78,15 +78,15 @@ export function WhatsNewDialog({ entries, onClose }: Props) {
   return (
     // Height cap divides by --app-scale for the same reason as ConfirmDialog (#430).
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
+      <div className="absolute inset-0 bg-black/40 dark:bg-black/70" onClick={onClose} />
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="whats-new-title"
-        className="relative z-10 flex w-full max-w-xl flex-col rounded-xl border border-border bg-surface shadow-2xl max-h-[calc(85vh/var(--app-scale))]"
+        className="relative z-10 flex w-full max-w-xl flex-col rounded-xl border border-border bg-surface shadow-overlay max-h-[calc(85vh/var(--app-scale))]"
       >
         <div className="flex items-center justify-between px-5 pb-3 pt-5">
-          <h2 id="whats-new-title" className="flex items-center gap-2 text-[14px] font-semibold text-primary">
+          <h2 id="whats-new-title" className="flex items-center gap-2 text-[14px] font-medium text-primary">
             <Sparkles className="h-4 w-4 text-accent" />
             {t("whatsNew.title")}
           </h2>
@@ -104,7 +104,7 @@ export function WhatsNewDialog({ entries, onClose }: Props) {
           {entries.map((entry) => (
             <section key={entry.version}>
               <div className="flex items-baseline gap-2">
-                <span className="text-[14px] font-semibold text-primary tabular-nums">v{entry.version}</span>
+                <span className="text-[14px] font-medium text-primary tabular-nums">v{entry.version}</span>
                 <span className="text-[12px] text-muted tabular-nums">{entry.date}</span>
               </div>
               {entry.overview && (

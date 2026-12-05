@@ -314,14 +314,14 @@ export function MarkdownWorkbench({
                 disabled={!canCommitOrDiscard}
                 onClick={draft.saveNow}
                 title={t("markdown.save.shortcut")}
-                className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-accent-border bg-accent-dark px-2.5 text-[12px] font-medium text-white transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+                className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-accent bg-accent px-2.5 text-[12px] font-medium text-on-accent transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Save className="h-3.5 w-3.5" />
                 {t("common.save")}
               </button>
             </>
           ) : (
-            <span className="app-badge py-0.5 text-[11px]" title={readOnlyReason}>
+            <span className="app-badge py-0.5 text-[12px]" title={readOnlyReason}>
               <Lock className="h-3 w-3" />
               {t("markdown.readOnly")}
             </span>

@@ -37,11 +37,11 @@ export function GitSetupDialog({ open, hasRemote, onClose, onClone, onInit }: Pr
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={() => !loading && onClose()} />
-      <div className="relative bg-surface border border-border rounded-xl w-full max-w-lg p-5 shadow-2xl">
+      <div className="absolute inset-0 bg-black/40 dark:bg-black/70" onClick={() => !loading && onClose()} />
+      <div className="relative bg-surface border border-border rounded-xl w-full max-w-lg p-5 shadow-overlay">
         <div className="mb-4 flex items-start justify-between gap-3">
           <div>
-            <h2 className="text-[14px] font-semibold text-primary">{t("settings.gitSetupTitle")}</h2>
+            <h2 className="text-[14px] font-medium text-primary">{t("settings.gitSetupTitle")}</h2>
             <p className="mt-1 text-[12px] text-muted">{t("settings.gitSetupSubtitle")}</p>
           </div>
           <button
@@ -91,7 +91,7 @@ export function GitSetupDialog({ open, hasRemote, onClose, onClone, onInit }: Pr
           <button
             onClick={handleConfirm}
             disabled={loading || !hasRemote}
-            className="px-3 py-1.5 rounded-lg bg-accent-dark hover:bg-accent text-white text-[13px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed border border-accent-border outline-none"
+            className="px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-on-accent text-[13px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed border border-accent outline-none"
           >
             {loading ? t("common.loading") : t("settings.gitSetupConfirm")}
           </button>
@@ -126,9 +126,9 @@ function ChoiceCard({ icon, active, disabled, badge, title, description, onClick
       )}
     >
       <div className="flex items-center gap-2">
-        <span className={cn("rounded-full p-1", active ? "bg-accent/20 text-accent-light" : "bg-surface text-muted")}>{icon}</span>
-        <span className="text-[13px] font-semibold text-primary">{title}</span>
-        <span className="ml-auto rounded-full border border-border-subtle bg-surface px-2 py-0.5 text-[11px] text-muted">
+        <span className={cn("rounded-full p-1", active ? "bg-accent-bg text-accent-light" : "bg-surface text-muted")}>{icon}</span>
+        <span className="text-[13px] font-medium text-primary">{title}</span>
+        <span className="ml-auto rounded-md border border-border-subtle bg-surface px-2 py-0.5 text-[12px] text-muted">
           {badge}
         </span>
       </div>

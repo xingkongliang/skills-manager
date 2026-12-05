@@ -3,29 +3,33 @@
 @tailwind utilities;
 
 @layer base {
-  /* Light theme (default) */
+  /* Light theme (default). Neutral palette; colour is reserved for state. */
   :root {
     --app-scale: 1;
-    --color-bg: #FAFAFA;
-    --color-bg-secondary: #F4F4F5;
+    --color-bg: #FFFFFF;
+    --color-bg-secondary: #FAFAFA;
     --color-surface: #FFFFFF;
-    --color-surface-hover: #F4F4F5;
-    --color-surface-active: #E4E4E7;
-    --color-border: #D4D4D8;
-    --color-border-subtle: #E4E4E7;
-    --color-border-faint: #EEEEF0;
-    --shadow-card: 0 1px 2px rgba(24, 24, 27, 0.04);
-    --shadow-card-hover: 0 4px 12px rgba(24, 24, 27, 0.07);
-    --color-text-primary: #18181B;
-    --color-text-secondary: #27272A;
-    --color-text-tertiary: #52525B;
-    --color-text-muted: #71717A;
-    --color-text-faint: #8B8B94;
-    --color-accent: #059669;
-    --color-accent-light: #10B981;
-    --color-accent-dark: #047857;
-    --color-accent-bg: rgba(5,150,105,0.08);
-    --color-accent-border: rgba(5,150,105,0.25);
+    --color-surface-hover: #F5F5F5;
+    --color-surface-active: #EBEBEB;
+    --color-border-strong: #C2C2C2;
+    --color-border: #E0E0E0;
+    --color-border-subtle: #EAEAEA;
+    --color-border-faint: #F2F2F2;
+    --shadow-card: none;
+    --shadow-card-hover: none;
+    --shadow-overlay: 0 0 0 1px rgba(0, 0, 0, 0.04), 0 8px 24px -4px rgba(0, 0, 0, 0.10);
+    --color-text-primary: #171717;
+    --color-text-secondary: #262626;
+    --color-text-tertiary: #4D4D4D;
+    --color-text-muted: #666666;
+    --color-text-faint: #6B6B6B;
+    --color-accent: #171717;
+    --color-accent-light: #171717;
+    --color-accent-dark: #171717;
+    --color-accent-hover: #383838;
+    --color-accent-fg: #FFFFFF;
+    --color-accent-bg: rgba(0, 0, 0, 0.05);
+    --color-accent-border: rgba(0, 0, 0, 0.24);
     --color-danger: #DC2626;
     --color-danger-bg: rgba(220,38,38,0.08);
     --color-diff-add: rgba(16,185,129,0.10);
@@ -44,26 +48,30 @@
 
   /* Dark theme */
   .dark {
-    --color-bg: #0C0C0F;
-    --color-bg-secondary: #0F0F13;
-    --color-surface: #131317;
-    --color-surface-hover: #17171E;
-    --color-surface-active: #1E1E28;
-    --color-border: #222229;
-    --color-border-subtle: #1C1C22;
-    --color-border-faint: #18181E;
-    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3);
-    --shadow-card-hover: 0 4px 14px rgba(0, 0, 0, 0.45);
-    --color-text-primary: #F4F4F5;
-    --color-text-secondary: #D4D4D8;
-    --color-text-tertiary: #A1A1AA;
-    --color-text-muted: #8E8E96;
-    --color-text-faint: #71717A;
-    --color-accent: #10B981;
-    --color-accent-light: #34D399;
-    --color-accent-dark: #059669;
-    --color-accent-bg: rgba(16,185,129,0.08);
-    --color-accent-border: rgba(16,185,129,0.25);
+    --color-bg: #000000;
+    --color-bg-secondary: #0A0A0A;
+    --color-surface: #111111;
+    --color-surface-hover: #1C1C1C;
+    --color-surface-active: #262626;
+    --color-border-strong: #4D4D4D;
+    --color-border: #333333;
+    --color-border-subtle: #2A2A2A;
+    --color-border-faint: #1F1F1F;
+    --shadow-card: none;
+    --shadow-card-hover: none;
+    --shadow-overlay: 0 0 0 1px rgba(255, 255, 255, 0.06), 0 8px 24px -4px rgba(0, 0, 0, 0.6);
+    --color-text-primary: #EDEDED;
+    --color-text-secondary: #DEDEDE;
+    --color-text-tertiary: #A1A1A1;
+    --color-text-muted: #969696;
+    --color-text-faint: #878787;
+    --color-accent: #EDEDED;
+    --color-accent-light: #EDEDED;
+    --color-accent-dark: #EDEDED;
+    --color-accent-hover: #CCCCCC;
+    --color-accent-fg: #0A0A0A;
+    --color-accent-bg: rgba(255, 255, 255, 0.07);
+    --color-accent-border: rgba(255, 255, 255, 0.28);
     --color-danger: #EF4444;
     --color-danger-bg: rgba(239,68,68,0.08);
     --color-diff-add: rgba(16,185,129,0.11);
@@ -96,7 +104,26 @@
 
   body {
     @apply bg-background text-primary font-sans antialiased overflow-hidden;
-    letter-spacing: -0.005em;
+    font-feature-settings: "liga" 1, "calt" 1;
+  }
+
+  ::selection {
+    background: rgba(0, 0, 0, 0.14);
+  }
+
+  .dark ::selection {
+    background: rgba(255, 255, 255, 0.18);
+  }
+
+  :focus-visible {
+    outline-color: var(--color-accent);
+  }
+
+  /* `outline-none` hides the ring for mouse users; keep one for keyboard focus
+     on everything that is not a text field. */
+  :where(a, button, summary, [role="button"], [role="switch"], [role="tab"], [role="menuitem"], [role="option"], [tabindex]:not(input, textarea, [contenteditable])).outline-none:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
   }
 }
 
@@ -118,19 +145,19 @@
   }
 
   .app-page-header {
-    @apply border-b border-border-subtle pb-4;
+    @apply border-b border-border-subtle pb-5;
   }
 
   .app-page-title {
-    @apply text-[17px] font-semibold tracking-tight text-primary;
+    @apply text-[24px] font-medium leading-8 tracking-[-0.04em] text-primary;
   }
 
   .app-page-subtitle {
-    @apply mt-1.5 text-[13px] leading-5 text-muted;
+    @apply mt-1 text-[14px] leading-5 text-muted;
   }
 
   .app-section-title {
-    @apply text-[12px] font-semibold uppercase tracking-[0.08em] text-muted;
+    @apply text-[14px] font-medium leading-5 text-primary;
   }
 
   .app-panel {
@@ -154,38 +181,38 @@
   }
 
   .app-toolbar-button-secondary {
-    @apply border border-border-subtle bg-surface px-2.5 text-muted hover:bg-surface-hover hover:text-secondary;
+    @apply border border-border bg-surface px-2.5 text-secondary hover:bg-surface-hover hover:text-primary;
   }
 
   .app-toolbar-button-primary {
-    @apply border border-accent-border bg-accent-dark px-3 text-white hover:bg-accent;
+    @apply border border-accent bg-accent px-3 text-on-accent hover:border-accent-hover hover:bg-accent-hover;
   }
 
   .app-input {
-    @apply h-10 rounded-lg border border-border-subtle bg-surface px-3 text-[13px] text-secondary outline-none transition-colors placeholder:text-faint focus:border-border;
+    @apply h-10 rounded-lg border border-border bg-surface px-3 text-[13px] text-primary outline-none transition-[border-color,box-shadow] placeholder:text-faint hover:border-border-strong focus:border-accent;
   }
 
   .app-segmented {
-    @apply flex rounded-lg border border-border-subtle bg-surface p-0.5;
+    @apply flex rounded-lg border border-border bg-bg-secondary p-0.5;
   }
 
   .app-segmented-button {
-    @apply whitespace-nowrap rounded-md px-3 py-2 text-[13px] font-medium text-muted transition-colors outline-none hover:text-tertiary;
+    @apply whitespace-nowrap rounded-md px-3 py-2 text-[13px] font-medium text-muted transition-colors outline-none hover:text-primary;
   }
 
   .app-segmented-button-active {
-    @apply bg-surface-active text-secondary;
+    @apply bg-surface text-primary ring-1 ring-border dark:bg-surface-active;
   }
 
   .app-button-primary {
-    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-accent-border bg-accent-dark px-4 py-2.5 text-[13px] font-medium text-white transition-colors outline-none hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50;
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-accent bg-accent px-4 py-2.5 text-[13px] font-medium text-on-accent transition-colors outline-none hover:border-accent-hover hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50;
   }
 
   .app-button-secondary {
-    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-border-subtle bg-surface px-4 py-2.5 text-[13px] font-medium text-secondary transition-colors outline-none hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-50;
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-border bg-surface px-4 py-2.5 text-[13px] font-medium text-primary transition-colors outline-none hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-50;
   }
 
   .app-badge {
-    @apply inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-hover px-2.5 py-1 text-[12px] font-medium text-tertiary;
+    @apply inline-flex items-center gap-1.5 rounded-md border border-border-subtle bg-bg-secondary px-2 py-0.5 text-[12px] font-medium text-tertiary;
   }
 }

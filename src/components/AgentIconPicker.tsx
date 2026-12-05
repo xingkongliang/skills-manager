@@ -30,7 +30,7 @@ export function AgentIconPicker({
           className={cn(
             "flex h-8 items-center justify-center rounded-md border transition-all outline-none",
             value === null
-              ? "border-accent bg-accent/10 text-accent"
+              ? "border-accent bg-accent-bg text-accent"
               : "border-border-subtle text-muted hover:border-border hover:text-secondary"
           )}
         >

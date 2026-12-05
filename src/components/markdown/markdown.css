@@ -72,7 +72,7 @@
 }
 .tok-heading {
   color: var(--md-tok-heading);
-  font-weight: 600;
+  font-weight: 500;
 }
 .tok-link,
 .tok-url {
@@ -129,7 +129,7 @@
   outline: none;
 }
 .md-source .cm-scroller {
-  font-family: "SF Mono", "Fira Code", "JetBrains Mono", Menlo, Monaco, monospace;
+  font-family: "Geist Mono Variable", "SF Mono", "Fira Code", "JetBrains Mono", Menlo, Monaco, monospace;
   line-height: 20px;
 }
 .md-source .cm-content {

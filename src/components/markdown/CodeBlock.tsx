@@ -43,7 +43,7 @@ export function CodeBlock({ code, language }: Props) {
   return (
     <div className="md-code mb-4 overflow-hidden rounded-xl border border-border-subtle bg-background">
       <div className="flex h-8 items-center gap-1 border-b border-border-faint pl-3 pr-1.5">
-        <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted">{language || t("markdown.code.plainText")}</span>
+        <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-muted">{language || t("markdown.code.plainText")}</span>
         <button
           type="button"
           title={t("markdown.code.wrap")}

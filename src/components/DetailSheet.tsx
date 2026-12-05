@@ -92,14 +92,14 @@ export function DetailSheet({
         className={
           IS_MACOS
             ? "absolute inset-0 z-0 bg-black/65"
-            : "absolute inset-0 z-0 bg-black/60 backdrop-blur-sm"
+            : "absolute inset-0 z-0 bg-black/40 dark:bg-black/70"
         }
         onClick={onClose}
       />
       <div className="absolute inset-0 z-10 flex min-h-0 flex-col overflow-hidden border-l border-border-subtle bg-surface">
         <header className="flex shrink-0 items-center gap-4 border-b border-border-subtle px-4 py-1.5">
           <div className="flex min-w-0 flex-1 items-baseline gap-3">
-            <h2 className={cn("app-page-title truncate", subtitle ? "max-w-[60%]" : undefined)}>{title}</h2>
+            <h2 className={cn("truncate text-[16px] font-medium leading-6 tracking-[-0.02em] text-primary", subtitle ? "max-w-[60%]" : undefined)}>{title}</h2>
             {subtitle ? <div className="truncate text-[12px] text-muted">{subtitle}</div> : null}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">

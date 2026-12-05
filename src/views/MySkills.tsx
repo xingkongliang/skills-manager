@@ -1225,7 +1225,7 @@ export function MySkills() {
     if (skill.update_status === "update_available") {
       return {
         label: "Update",
-        className: "bg-amber-500/12 text-amber-600 dark:text-amber-400",
+        className: "bg-amber-500/15 text-amber-600 dark:text-amber-400",
       };
     }
     if (skill.update_status === "source_gone") {
@@ -1483,7 +1483,7 @@ export function MySkills() {
       {filtered.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center pb-20 text-center">
           <Layers className="mb-4 h-12 w-12 text-faint" />
-          <h3 className="mb-1.5 text-[14px] font-semibold text-tertiary">{t("mySkills.noSkills")}</h3>
+          <h3 className="mb-1.5 text-[14px] font-medium text-tertiary">{t("mySkills.noSkills")}</h3>
           <p className="text-[13px] text-muted">
             {skills.length === 0 ? t("mySkills.addFirst") : t("mySkills.noMatch")}
           </p>
@@ -1518,13 +1518,13 @@ export function MySkills() {
                     <ChevronRight className="h-3.5 w-3.5 shrink-0" />
                   )}
                   <span className="truncate">{label}</span>
-                  <span className="shrink-0 text-[11px] font-medium text-faint">
+                  <span className="shrink-0 text-[12px] font-medium text-faint">
                     {row.group.count}
                   </span>
                 </>
               );
               const layout = cn(
-                "flex items-center gap-1.5 rounded-md px-1 py-1.5 text-left text-[12px] font-semibold text-muted",
+                "flex items-center gap-1.5 rounded-md px-1 py-1.5 text-left text-[12px] font-medium text-muted",
                 viewMode === "grid" && "col-span-full"
               );
 
@@ -1585,15 +1585,15 @@ export function MySkills() {
                 {(dragHandle) => (
                 <div
                   className={cn(
-                    "app-panel group relative flex h-full cursor-pointer flex-col shadow-card transition-all hover:-translate-y-px hover:border-border hover:shadow-card-hover",
-                    isMultiSelect && selectedIds.has(skill.id) && "ring-1 ring-accent border-accent/40"
+                    "app-panel group relative flex h-full cursor-pointer flex-col transition-colors hover:border-border-strong",
+                    isMultiSelect && selectedIds.has(skill.id) && "ring-1 ring-accent border-accent-border"
                   )}
                   onClick={() =>
                     isMultiSelect ? toggleSelect(skill.id) : openSkillDetailById(skill.id)
                   }
                 >
                   {deletingIds.has(skill.id) && (
-                    <div className="absolute inset-0 z-20 flex items-center justify-center rounded-xl bg-surface/70 backdrop-blur-[1px]">
+                    <div className="absolute inset-0 z-20 flex items-center justify-center rounded-xl bg-white/70 dark:bg-black/70">
                       <Loader2 className="h-5 w-5 animate-spin text-muted" />
                     </div>
                   )}
@@ -1612,7 +1612,7 @@ export function MySkills() {
                               "h-2 w-2 rounded-full transition-opacity",
                               canDrag && "group-hover:opacity-0",
                               enabledInPreset
-                                ? "bg-accent-light shadow-[0_0_0_3px_var(--color-accent-bg)]"
+                                ? "bg-emerald-500 ring-[3px] ring-emerald-500/15"
                                 : "bg-surface-active"
                             )}
                             title={enabledInPreset ? t("mySkills.enabledButton") : t("mySkills.notInPreset")}
@@ -1622,7 +1622,7 @@ export function MySkills() {
                       )}
                     </div>
                     <h3
-                      className="flex-1 truncate text-[14px] font-semibold text-primary group-hover:text-accent-light"
+                      className="flex-1 truncate text-[14px] font-medium text-primary group-hover:text-accent-light"
                       title={displayName}
                     >
                       {displayName}
@@ -1631,7 +1631,7 @@ export function MySkills() {
                       <button
                         onClick={(e) => { e.stopPropagation(); handleRefreshSkill(skill); }}
                         disabled={updatingSkillId === skill.id}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/12 px-2 py-0.5 text-[11px] font-medium text-amber-600 outline-none transition-colors hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-400"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md bg-amber-500/15 px-2 py-0.5 text-[12px] font-medium text-amber-600 outline-none transition-colors hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-400"
                         title={refreshLabel(skill)}
                       >
                         <RotateCcw className={cn("h-2.5 w-2.5", updatingSkillId === skill.id && "animate-spin")} />
@@ -1670,7 +1670,7 @@ export function MySkills() {
                         {conflictIds.has(skill.id) && (
                           <button
                             onClick={(e) => { e.stopPropagation(); navigate("/backup"); }}
-                            className="rounded-full bg-amber-500/12 px-2 py-0.5 text-[13px] font-medium text-amber-600 transition-colors hover:bg-amber-500/20 dark:text-amber-400"
+                            className="rounded-md bg-amber-500/15 px-2 py-0.5 text-[13px] font-medium text-amber-600 transition-colors hover:bg-amber-500/20 dark:text-amber-400"
                             title={t("mySkills.needsAttentionHint")}
                           >
                             {t("mySkills.needsAttention")}
@@ -1679,7 +1679,7 @@ export function MySkills() {
                         {badge && !showUpdatePill && (
                           <span
                             className={cn(
-                              "rounded-full px-2 py-0.5 text-[13px] font-medium",
+                              "rounded-md px-2 py-0.5 text-[13px] font-medium",
                               badge.className
                             )}
                           >
@@ -1691,14 +1691,14 @@ export function MySkills() {
                             <button
                               onClick={(e) => { e.stopPropagation(); handleRelinkSource(skill); }}
                               disabled={updatingSkillId === skill.id}
-                              className="rounded-full border border-border-subtle px-2 py-0.5 text-[12px] font-medium text-secondary transition-colors hover:bg-surface-hover disabled:opacity-50"
+                              className="rounded-md border border-border-subtle px-2 py-0.5 text-[12px] font-medium text-secondary transition-colors hover:bg-surface-hover disabled:opacity-50"
                             >
                               {t("mySkills.updateActions.relink")}
                             </button>
                             <button
                               onClick={(e) => { e.stopPropagation(); handleDetachSource(skill); }}
                               disabled={updatingSkillId === skill.id}
-                              className="rounded-full border border-border-subtle px-2 py-0.5 text-[12px] font-medium text-muted transition-colors hover:bg-surface-hover hover:text-secondary disabled:opacity-50"
+                              className="rounded-md border border-border-subtle px-2 py-0.5 text-[12px] font-medium text-muted transition-colors hover:bg-surface-hover hover:text-secondary disabled:opacity-50"
                             >
                               {t("mySkills.updateActions.detachSource")}
                             </button>
@@ -1768,14 +1768,14 @@ export function MySkills() {
               <div
                 className={cn(
                   "app-panel group relative flex cursor-pointer items-center gap-3.5 rounded-xl border-transparent px-3.5 py-3 transition-all hover:border-border hover:bg-surface-hover",
-                  isMultiSelect && selectedIds.has(skill.id) && "ring-1 ring-accent border-accent/40"
+                  isMultiSelect && selectedIds.has(skill.id) && "ring-1 ring-accent border-accent-border"
                 )}
                 onClick={() =>
                   isMultiSelect ? toggleSelect(skill.id) : openSkillDetailById(skill.id)
                 }
               >
                 {deletingIds.has(skill.id) && (
-                  <div className="absolute inset-0 z-20 flex items-center justify-center rounded-xl bg-surface/70 backdrop-blur-[1px]">
+                  <div className="absolute inset-0 z-20 flex items-center justify-center rounded-xl bg-white/70 dark:bg-black/70">
                     <Loader2 className="h-5 w-5 animate-spin text-muted" />
                   </div>
                 )}
@@ -1792,7 +1792,7 @@ export function MySkills() {
                           "h-2 w-2 rounded-full transition-opacity",
                           canDrag && "group-hover:opacity-0",
                           enabledInPreset
-                            ? "bg-accent-light shadow-[0_0_0_3px_var(--color-accent-bg)]"
+                            ? "bg-emerald-500 ring-[3px] ring-emerald-500/15"
                             : "bg-surface-active"
                         )}
                         title={enabledInPreset ? t("mySkills.enabledButton") : t("mySkills.notInPreset")}
@@ -1803,7 +1803,7 @@ export function MySkills() {
                 </div>
 
                 <h3
-                  className="w-[180px] shrink-0 truncate text-[14px] font-semibold text-secondary group-hover:text-primary"
+                  className="w-[180px] shrink-0 truncate text-[14px] font-medium text-secondary group-hover:text-primary"
                   title={displayName}
                 >
                   {displayName}
@@ -1818,7 +1818,7 @@ export function MySkills() {
                     <span
                       key={tag}
                       className={cn(
-                        "inline-flex items-center rounded-full px-1.5 py-0.5 text-[11px] font-medium",
+                        "inline-flex items-center rounded-md px-1.5 py-0.5 text-[12px] font-medium",
                         getTagColor(tag, allTags)
                       )}
                     >
@@ -1831,7 +1831,7 @@ export function MySkills() {
                   {conflictIds.has(skill.id) && (
                     <button
                       onClick={(e) => { e.stopPropagation(); navigate("/backup"); }}
-                      className="rounded-full bg-amber-500/12 px-2 py-0.5 text-[12px] font-medium text-amber-600 transition-colors hover:bg-amber-500/20 dark:text-amber-400"
+                      className="rounded-md bg-amber-500/15 px-2 py-0.5 text-[12px] font-medium text-amber-600 transition-colors hover:bg-amber-500/20 dark:text-amber-400"
                       title={t("mySkills.needsAttentionHint")}
                     >
                       {t("mySkills.needsAttention")}
@@ -1841,7 +1841,7 @@ export function MySkills() {
                     <button
                       onClick={(e) => { e.stopPropagation(); handleRefreshSkill(skill); }}
                       disabled={updatingSkillId === skill.id}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/12 px-2 py-0.5 text-[11px] font-medium text-amber-600 outline-none transition-colors hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-400"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md bg-amber-500/15 px-2 py-0.5 text-[12px] font-medium text-amber-600 outline-none transition-colors hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-400"
                       title={refreshLabel(skill)}
                     >
                       <RotateCcw className={cn("h-2.5 w-2.5", updatingSkillId === skill.id && "animate-spin")} />
@@ -1850,7 +1850,7 @@ export function MySkills() {
                   ) : badge && (
                     <span
                       className={cn(
-                        "rounded-full px-2 py-0.5 text-[12px] font-medium",
+                        "rounded-md px-2 py-0.5 text-[12px] font-medium",
                         badge.className
                       )}
                     >
@@ -2028,7 +2028,7 @@ export function MySkills() {
             }}
           />
           <div
-            className="fixed z-50 min-w-[140px] overflow-hidden rounded-lg border border-border bg-surface py-1 shadow-2xl"
+            className="fixed z-50 min-w-[140px] overflow-hidden rounded-lg border border-border bg-surface py-1 shadow-overlay"
             style={{ top: tagMenu.y, left: tagMenu.x }}
           >
             <button
