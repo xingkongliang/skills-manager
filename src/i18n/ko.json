@@ -532,6 +532,9 @@
       "selectAll": "전체 선택",
       "deselectAll": "전체 해제",
       "namePlaceholder": "스킬 이름",
+      "searchPlaceholder": "스킬 이름 또는 설명으로 검색...",
+      "noMatch": "일치하는 스킬이 없습니다",
+      "selected": "{{count}}개 선택됨",
       "confirm": "선택한 항목 가져오기",
       "empty": "가져올 스킬이 없습니다"
     },

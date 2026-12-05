@@ -573,6 +573,9 @@
       "selectAll": "Select All",
       "deselectAll": "Deselect All",
       "namePlaceholder": "Skill name",
+      "searchPlaceholder": "Search skills by name or description...",
+      "noMatch": "No skills match your search",
+      "selected": "{{count}} selected",
       "confirm": "Import Selected",
       "empty": "No importable skills found"
     },
