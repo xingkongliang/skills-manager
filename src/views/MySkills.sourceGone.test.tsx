@@ -19,7 +19,11 @@ const fixture = vi.hoisted(() => ({
   refresh: vi.fn(async () => {}),
 }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock("react-router-dom", () => ({ useNavigate: () => vi.fn() }));
+vi.mock("react-router-dom", () => ({
+  useNavigate: () => vi.fn(),
+  useLocation: () => ({ pathname: "/", state: null }),
+  useParams: () => ({}),
+}));
 vi.mock("sonner", () => ({ toast: { info: vi.fn(), success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 vi.mock("../context/AppContext", () => {
   const managedSkills = [fixture.skill];

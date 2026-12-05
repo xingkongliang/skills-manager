@@ -5,6 +5,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tauri::State;
+use walkdir::WalkDir;
 
 use crate::core::{
     audit_log::AuditDraft,

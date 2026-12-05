@@ -8,7 +8,11 @@ import { MySkills } from "./MySkills";
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), openDetail: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock("react-router-dom", () => ({ useNavigate: () => vi.fn() }));
+vi.mock("react-router-dom", () => ({
+  useNavigate: () => vi.fn(),
+  useLocation: () => ({ pathname: "/", state: null }),
+  useParams: () => ({}),
+}));
 vi.mock("../components/SkillDetailPanel", () => ({ SkillDetailPanel: () => null }));
 vi.mock("../context/AppContext", () => ({ useApp: () => app }));
 
