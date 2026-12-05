@@ -998,6 +998,258 @@ mod tests {
         assert_kept_and_redeployed(&moved);
     }
 
+    /// #718: batch deploy (`apply_skills_to_tools`) after an adapter moved must
+    /// release the old path into `kept-copies/` rather than leaving it orphaned.
+    #[test]
+    fn batch_deploy_after_the_tool_moved_keeps_the_old_copy() {
+        let moved = deploy_before_the_move("copy");
+        move_tool_without_reconcile(&moved, "copy");
+
+        scenario_service::apply_skills_to_tools(
+            &moved.store,
+            &["a".to_string()],
+            &["test_agent".to_string()],
+            scenario_service::BatchApplyMode::Add,
+        )
+        .unwrap();
+
+        assert_kept_and_redeployed(&moved);
+    }
+
+    /// #718: single-tool deploy (`sync_single_skill_to_tool`) after an adapter
+    /// moved must release the old path into `kept-copies/`.
+    #[test]
+    fn single_tool_deploy_after_the_tool_moved_keeps_the_old_copy() {
+        let moved = deploy_before_the_move("copy");
+        move_tool_without_reconcile(&moved, "copy");
+
+        scenario_service::sync_single_skill_to_tool(
+            &moved.store,
+            "a",
+            "test_agent",
+            scenario_service::DeployIntent::Managed,
+        )
+        .unwrap();
+
+        assert_kept_and_redeployed(&moved);
+    }
+
+    /// #718: startup drift reconciliation migrates `skill_targets` rows that
+    /// sit outside their adapter's current `skills_dir` even when the skill is
+    /// not in the active preset, moving copy-mode edits into `kept-copies/`.
+    #[test]
+    fn reconcile_drifted_target_paths_migrates_copy_outside_active_preset() {
+        let moved = deploy_before_the_move("copy");
+        moved
+            .store
+            .remove_skill_from_scenario("active", "a")
+            .unwrap();
+        move_tool_without_reconcile(&moved, "copy");
+
+        // Preset startup sync alone leaves non-preset targets stranded.
+        scenario_service::ensure_default_startup_scenario(&moved.store).unwrap();
+        assert_eq!(
+            PathBuf::from(&moved.store.get_targets_for_skill("a").unwrap()[0].target_path),
+            moved.old_copy
+        );
+
+        assert_eq!(
+            scenario_service::reconcile_drifted_target_paths(&moved.store).unwrap(),
+            1
+        );
+        assert_kept_and_redeployed(&moved);
+        assert_eq!(
+            scenario_service::reconcile_drifted_target_paths(&moved.store).unwrap(),
+            0,
+            "second pass is a no-op"
+        );
+    }
+
+    /// #718: symlink-mode drifted targets are unlinked at the old path and
+    /// re-linked at the current `skills_dir` without creating `kept-copies/`.
+    #[cfg(unix)]
+    #[test]
+    fn reconcile_drifted_target_paths_replaces_stale_symlink() {
+        let moved = deploy_before_the_move("symlink");
+        moved
+            .store
+            .remove_skill_from_scenario("active", "a")
+            .unwrap();
+        move_tool_without_reconcile(&moved, "symlink");
+
+        assert_eq!(
+            scenario_service::reconcile_drifted_target_paths(&moved.store).unwrap(),
+            1
+        );
+        assert!(
+            fs::symlink_metadata(&moved.old_copy).is_err(),
+            "stale symlink was left behind"
+        );
+        assert!(
+            fs::symlink_metadata(moved.new_base.join("skill-a"))
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "skill was not re-linked at the new path"
+        );
+        assert!(!moved.kept_root.exists());
+    }
+
+    /// #718: drift reconciliation preserves a shared old directory while
+    /// another agent still uses it, keeps nested targets inside the current
+    /// root, and skips disabled tools.
+    #[test]
+    fn reconcile_drifted_target_paths_respects_shared_nested_and_disabled() {
+        struct BaseDirGuard;
+        impl Drop for BaseDirGuard {
+            fn drop(&mut self) {
+                central_repo::set_test_base_dir_override(None);
+            }
+        }
+        let _lock = central_repo::test_base_dir_lock();
+        let tmp = tempdir().unwrap();
+        central_repo::set_test_base_dir_override(Some(tmp.path().join("library")));
+        let _guard = BaseDirGuard;
+        let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
+
+        let central = tmp.path().join("central");
+        let old_shared = tmp.path().join("old-shared");
+        let new_a = tmp.path().join("new-a");
+        let old_disabled = tmp.path().join("old-disabled");
+        let new_disabled = tmp.path().join("new-disabled");
+        for dir in [&central, &old_shared, &new_a, &old_disabled, &new_disabled] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let source_a = write_skill_dir(&central, "skill-a", "library-a");
+        let source_b = write_skill_dir(&central, "skill-b", "library-b");
+        store
+            .insert_skill(&sample_skill("a", "skill-a", &source_a))
+            .unwrap();
+        store
+            .insert_skill(&sample_skill("b", "skill-b", &source_b))
+            .unwrap();
+        store.set_setting("sync_mode", "copy").unwrap();
+
+        // Initially agent_a and agent_b share old_shared; disabled_agent is at old_disabled.
+        tool_service::set_custom_tools(
+            &store,
+            &[
+                CustomToolDef {
+                    key: "agent_a".into(),
+                    display_name: "Agent A".into(),
+                    skills_dir: old_shared.to_string_lossy().into(),
+                    project_relative_skills_dir: None,
+                    category: ToolCategory::Coding,
+                    icon: None,
+                },
+                CustomToolDef {
+                    key: "agent_b".into(),
+                    display_name: "Agent B".into(),
+                    skills_dir: old_shared.to_string_lossy().into(),
+                    project_relative_skills_dir: None,
+                    category: ToolCategory::Coding,
+                    icon: None,
+                },
+                CustomToolDef {
+                    key: "disabled_agent".into(),
+                    display_name: "Disabled Agent".into(),
+                    skills_dir: old_disabled.to_string_lossy().into(),
+                    project_relative_skills_dir: None,
+                    category: ToolCategory::Coding,
+                    icon: None,
+                },
+            ],
+        )
+        .unwrap();
+        scenario_service::apply_skills_to_tools(
+            &store,
+            &["a".into()],
+            &["agent_a".into(), "agent_b".into(), "disabled_agent".into()],
+            scenario_service::BatchApplyMode::Add,
+        )
+        .unwrap();
+
+        // Move agent_a -> new_a, disabled_agent -> new_disabled (disabled), keep agent_b at old_shared.
+        tool_service::set_custom_tools(
+            &store,
+            &[
+                CustomToolDef {
+                    key: "agent_a".into(),
+                    display_name: "Agent A".into(),
+                    skills_dir: new_a.to_string_lossy().into(),
+                    project_relative_skills_dir: None,
+                    category: ToolCategory::Coding,
+                    icon: None,
+                },
+                CustomToolDef {
+                    key: "agent_b".into(),
+                    display_name: "Agent B".into(),
+                    skills_dir: old_shared.to_string_lossy().into(),
+                    project_relative_skills_dir: None,
+                    category: ToolCategory::Coding,
+                    icon: None,
+                },
+                CustomToolDef {
+                    key: "disabled_agent".into(),
+                    display_name: "Disabled Agent".into(),
+                    skills_dir: new_disabled.to_string_lossy().into(),
+                    project_relative_skills_dir: None,
+                    category: ToolCategory::Coding,
+                    icon: None,
+                },
+            ],
+        )
+        .unwrap();
+        tool_service::set_disabled_tools(&store, &["disabled_agent".into()]).unwrap();
+
+        // Record a nested deployment for skill-b inside agent_a's current root.
+        let nested_b = new_a.join("cat/skill-b");
+        fs::create_dir_all(&nested_b).unwrap();
+        fs::write(nested_b.join("SKILL.md"), "nested").unwrap();
+        store
+            .insert_target(&crate::core::skill_store::SkillTargetRecord {
+                id: "t-nested".into(),
+                skill_id: "b".into(),
+                tool: "agent_a".into(),
+                target_path: nested_b.to_string_lossy().into(),
+                mode: "copy".into(),
+                status: "ok".into(),
+                synced_at: Some(1),
+                last_error: None,
+                source_hash: None,
+            })
+            .unwrap();
+
+        assert_eq!(
+            scenario_service::reconcile_drifted_target_paths(&store).unwrap(),
+            1,
+            "only agent_a's drifted skill-a should migrate"
+        );
+        assert!(new_a.join("skill-a/unique.txt").is_file());
+        assert!(
+            old_shared.join("skill-a/unique.txt").is_file(),
+            "shared old path must stay intact for agent_b"
+        );
+        assert_eq!(
+            PathBuf::from(&store.get_targets_for_skill("b").unwrap()[0].target_path),
+            nested_b,
+            "nested target inside current root must not move"
+        );
+        assert_eq!(
+            PathBuf::from(
+                &store
+                    .get_targets_for_skill("a")
+                    .unwrap()
+                    .into_iter()
+                    .find(|t| t.tool == "disabled_agent")
+                    .unwrap()
+                    .target_path
+            ),
+            old_disabled.join("skill-a"),
+            "disabled tool must not be migrated"
+        );
+    }
+
     /// Switching presets after the adapter moved: a skill the new preset still
     /// deploys keeps its old copy, but one the new preset drops is removed,
     /// because the user is taking it away from the tool.

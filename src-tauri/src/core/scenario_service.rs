@@ -119,7 +119,9 @@ fn deployment_target(
         .unwrap_or_else(|| root.join(target_name))
 }
 
-fn is_skill_path_within_root(path: &Path, root: &Path) -> bool {
+/// Whether a recorded target path still lies inside a resolved `skills_dir`
+/// root (including nested category subdirectories).
+pub fn is_skill_path_within_root(path: &Path, root: &Path) -> bool {
     path.strip_prefix(root).is_ok_and(|relative| {
         !relative.as_os_str().is_empty()
             && relative
@@ -208,6 +210,31 @@ fn targets_off_sync_mode(store: &SkillStore) -> Result<Vec<(String, String)>, Ap
     Ok(pairs)
 }
 
+fn resync_target_pairs(
+    store: &SkillStore,
+    pairs: &[(String, String)],
+    reason: &str,
+) -> Result<(), AppError> {
+    let mut tools_by_skill: Vec<(String, Vec<String>)> = Vec::new();
+    for (skill_id, tool) in pairs {
+        match tools_by_skill.last_mut() {
+            Some((last, tools)) if last.as_str() == skill_id.as_str() => tools.push(tool.clone()),
+            _ => tools_by_skill.push((skill_id.clone(), vec![tool.clone()])),
+        }
+    }
+    let mut first_error: Option<AppError> = None;
+    for (skill_id, tools) in &tools_by_skill {
+        if let Err(e) = apply_add(store, std::slice::from_ref(skill_id), tools, false) {
+            log::warn!("{reason}: skill {skill_id} was not resynced: {e}");
+            first_error.get_or_insert(e);
+        }
+    }
+    match first_error {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
 /// Rewrite every recorded deployment that the current `sync_mode` setting no
 /// longer allows, after the user changed that setting (#654). Without this,
 /// switching from Symlink to Copy left every existing link in place until
@@ -223,27 +250,71 @@ pub fn resync_targets_to_sync_mode(store: &SkillStore) -> Result<usize, AppError
     if stale.is_empty() {
         return Ok(0);
     }
-    let mut tools_by_skill: Vec<(String, Vec<String>)> = Vec::new();
-    for (skill_id, tool) in &stale {
-        match tools_by_skill.last_mut() {
-            Some((last, tools)) if last.as_str() == skill_id.as_str() => tools.push(tool.clone()),
-            _ => tools_by_skill.push((skill_id.clone(), vec![tool.clone()])),
-        }
-    }
-    let mut first_error: Option<AppError> = None;
-    for (skill_id, tools) in &tools_by_skill {
-        if let Err(e) = apply_add(store, std::slice::from_ref(skill_id), tools, false) {
-            log::warn!("sync mode resync: skill {skill_id} was not converted: {e}");
-            first_error.get_or_insert(e);
-        }
-    }
-    if let Some(e) = first_error {
-        return Err(e);
-    }
+    resync_target_pairs(store, &stale, "sync mode resync")?;
     let remaining = targets_off_sync_mode(store)?;
     if !remaining.is_empty() {
         return Err(AppError::io(format!(
             "Converted {} of {} deployment(s) to the new sync mode; still on the old mode: {}",
+            stale.len().saturating_sub(remaining.len()),
+            stale.len(),
+            remaining
+                .iter()
+                .map(|(skill_id, tool)| format!("{skill_id}@{tool}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
+    Ok(stale.len())
+}
+
+/// The `(skill_id, tool)` pairs whose recorded `target_path` no longer lies
+/// under their adapter's current resolved `skills_dir` (#718), limited to
+/// enabled, known, installed tools.
+fn targets_off_skills_dir(store: &SkillStore) -> Result<Vec<(String, String)>, AppError> {
+    let installed_roots: HashMap<String, PathBuf> = tool_adapters::enabled_installed_adapters(store)
+        .into_iter()
+        .map(|adapter| {
+            let root = adapter.skills_dir();
+            (adapter.key, root)
+        })
+        .collect();
+    let mut pairs: Vec<(String, String)> = store
+        .get_all_targets()
+        .map_err(AppError::db)?
+        .into_iter()
+        .filter(|target| target.status == "ok")
+        .filter(|target| {
+            installed_roots.get(&target.tool).is_some_and(|root| {
+                !is_skill_path_within_root(Path::new(&target.target_path), root)
+            })
+        })
+        .map(|target| (target.skill_id, target.tool))
+        .collect();
+    pairs.sort();
+    pairs.dedup();
+    Ok(pairs)
+}
+
+/// Migrate recorded deployments whose `target_path` no longer matches their
+/// adapter's current resolved `skills_dir` — e.g. after an app update changes
+/// a built-in adapter's default path (#718). Skills outside the active preset
+/// are not touched by startup preset sync, so without this pass their target
+/// rows remain stranded at the legacy path.
+///
+/// Each skill goes through `apply_add` with only its drifted tools: it deploys
+/// to the current `skills_dir`, updates the target row, and releases the old
+/// path via [`release_abandoned_target`] (moving copies into `kept-copies/` and
+/// unlinking symlinks while preserving paths another tool still claims).
+pub fn reconcile_drifted_target_paths(store: &SkillStore) -> Result<usize, AppError> {
+    let stale = targets_off_skills_dir(store)?;
+    if stale.is_empty() {
+        return Ok(0);
+    }
+    resync_target_pairs(store, &stale, "drifted target path migration")?;
+    let remaining = targets_off_skills_dir(store)?;
+    if !remaining.is_empty() {
+        return Err(AppError::io(format!(
+            "Migrated {} of {} drifted deployment(s); still at a stale path: {}",
             stale.len().saturating_sub(remaining.len()),
             stale.len(),
             remaining
@@ -355,6 +426,64 @@ fn single_dir_name(key: &str) -> String {
         "tool".to_string()
     } else {
         name
+    }
+}
+
+/// Release old deployment paths after their target rows have moved elsewhere.
+/// Checks remaining rows via [`ownership_key`] so a path still claimed by
+/// another tool (or aliased to the new path through a symlinked parent) is
+/// preserved; never fails open if the database cannot be read.
+fn release_abandoned_paths(store: &SkillStore, abandoned: &[(PathBuf, String, String)]) {
+    if abandoned.is_empty() {
+        return;
+    }
+    let mut key_memo: HashMap<PathBuf, PathBuf> = HashMap::new();
+    let still_referenced: HashSet<PathBuf> = match store.get_all_targets() {
+        Ok(rows) => rows
+            .into_iter()
+            .map(|t| ownership_key(Path::new(&t.target_path), &mut key_memo))
+            .collect(),
+        Err(e) => {
+            log::warn!(
+                "release_abandoned_paths: cannot verify remaining references ({e}); \
+                 leaving abandoned path(s) on disk"
+            );
+            return;
+        }
+    };
+
+    let mut grouped: Vec<(PathBuf, PathBuf, String, Vec<&str>)> = Vec::new();
+    let mut seen: HashMap<PathBuf, usize> = HashMap::new();
+    for (path, mode, tool) in abandoned {
+        let key = ownership_key(path, &mut key_memo);
+        match seen.get(&key) {
+            Some(&idx) => grouped[idx].3.push(mode.as_str()),
+            None => {
+                seen.insert(key.clone(), grouped.len());
+                grouped.push((key, path.clone(), tool.clone(), vec![mode.as_str()]));
+            }
+        }
+    }
+
+    for (key, path, tool, mut modes) in grouped {
+        if still_referenced.contains(&key) {
+            log::info!(
+                "Keeping {}: still referenced by another target",
+                path.display()
+            );
+            continue;
+        }
+        modes.sort_unstable();
+        modes.dedup();
+        if modes.len() != 1 {
+            log::warn!(
+                "Preserving {}: abandoned records disagree on mode ({})",
+                path.display(),
+                modes.join(", ")
+            );
+            continue;
+        }
+        release_abandoned_target(&path, modes[0], &tool);
     }
 }
 
@@ -1378,12 +1507,30 @@ pub fn sync_single_skill_to_tool(
             deploy_step(evidence, &source, &target)
         }
     };
+    let prior_at_other_path = matches!(intent, DeployIntent::Managed)
+        .then(|| {
+            existing_targets
+                .iter()
+                .find(|existing| existing.tool == tool && PathBuf::from(&existing.target_path) != target)
+        })
+        .flatten();
     let recorded_mode = match step {
         DeployStep::Write(mode) => mode,
         DeployStep::Adopt(mode) => {
             let record =
                 adopted_target_record(skill_id, tool, &target, mode, skill.content_hash.clone());
-            return store.insert_target(&record).map_err(AppError::db);
+            store.insert_target(&record).map_err(AppError::db)?;
+            if let Some(old) = prior_at_other_path {
+                release_abandoned_paths(
+                    store,
+                    &[(
+                        PathBuf::from(&old.target_path),
+                        old.mode.clone(),
+                        tool.to_string(),
+                    )],
+                );
+            }
+            return Ok(());
         }
     };
     let policy = match intent {
@@ -1427,6 +1574,16 @@ pub fn sync_single_skill_to_tool(
     };
 
     store.insert_target(&target_record).map_err(AppError::db)?;
+    if let Some(old) = prior_at_other_path {
+        release_abandoned_paths(
+            store,
+            &[(
+                PathBuf::from(&old.target_path),
+                old.mode.clone(),
+                tool.to_string(),
+            )],
+        );
+    }
     Ok(())
 }
 
@@ -1680,6 +1837,7 @@ fn apply_add(
     let mut synced = 0usize;
     let mut failed = 0usize;
     let mut left = 0usize;
+    let mut abandoned: Vec<(PathBuf, String, String)> = Vec::new();
     for pair in &plan {
         let PlannedPair {
             skill,
@@ -1709,6 +1867,11 @@ fn apply_add(
                 continue;
             }
         }
+        let prior_at_other_path = existing_targets.iter().find(|row| {
+            row.skill_id == *skill_id
+                && row.tool == *tool_key
+                && Path::new(&row.target_path) != target
+        });
         let recorded = evidence.judge(skill_id, tool_key, target);
         match sync_engine::sync_skill(source, target, *mode, replace_policy(recorded.any_mode())) {
             Ok(actual_mode) => {
@@ -1732,6 +1895,13 @@ fn apply_add(
                     failed += 1;
                 } else {
                     synced += 1;
+                    if let Some(old) = prior_at_other_path {
+                        abandoned.push((
+                            PathBuf::from(&old.target_path),
+                            old.mode.clone(),
+                            tool_key.clone(),
+                        ));
+                    }
                 }
             }
             Err(e) => {
@@ -1744,6 +1914,8 @@ fn apply_add(
             }
         }
     }
+
+    release_abandoned_paths(store, &abandoned);
 
     log::info!(
         "apply_skills_to_tools(Add): skills={} tools={} synced={synced} left={left} failed={failed}",
