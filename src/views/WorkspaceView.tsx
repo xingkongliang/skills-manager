@@ -62,7 +62,6 @@ function WorkspaceSkillCard({
   tags = [],
   status,
   fileCount = 0,
-  active = false,
   actions,
   actionsHover = false,
   selectable = false,
@@ -75,7 +74,6 @@ function WorkspaceSkillCard({
   tags?: WorkspaceSkillCardTag[];
   status: WorkspaceSkillCardStatus;
   fileCount?: number;
-  active?: boolean;
   actions?: ReactNode;
   actionsHover?: boolean;
   /** Multi-select mode: the leading slot becomes a checkbox and clicks select. */
@@ -83,20 +81,14 @@ function WorkspaceSkillCard({
   selected?: boolean;
   onClick: () => void;
 }) {
-  const leadingSlot = selectable
-    ? (selected
+  // Only multi-select needs a leading slot; state is the badge's job.
+  const leadingSlot = selectable ? (
+    <div className="flex h-4 w-4 shrink-0 items-center justify-center">
+      {selected
         ? <SquareCheck className="h-3.5 w-3.5 text-accent" />
-        : <Square className="h-3.5 w-3.5 text-faint" />)
-    : (
-      <span
-        className={cn(
-          "h-2 w-2 rounded-full",
-          active
-            ? "bg-emerald-500 ring-[3px] ring-emerald-500/15"
-            : "bg-surface-active"
-        )}
-      />
-    );
+        : <Square className="h-3.5 w-3.5 text-faint" />}
+    </div>
+  ) : null;
   if (viewMode === "list") {
     return (
       <div
@@ -106,9 +98,7 @@ function WorkspaceSkillCard({
         )}
         onClick={onClick}
       >
-        <div className="flex h-4 w-4 shrink-0 items-center justify-center">
-          {leadingSlot}
-        </div>
+        {leadingSlot}
         <h3
           className="w-[180px] shrink-0 truncate text-[14px] font-medium text-secondary group-hover:text-primary"
           title={title}
@@ -167,9 +157,7 @@ function WorkspaceSkillCard({
       onClick={onClick}
     >
       <div className="flex items-center gap-2.5 px-3.5 pt-3 pb-1.5">
-        <div className="flex h-4 w-4 shrink-0 items-center justify-center">
-          {leadingSlot}
-        </div>
+        {leadingSlot}
         <h3
           className="flex-1 truncate text-[14px] font-medium text-primary group-hover:text-secondary"
           title={title}
@@ -1195,7 +1183,6 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
         >
           {visibleLocalSkills.map((skill) => {
             const statusMeta = getLocalStatusMeta(t, skill.sync_status);
-            const isManaged = !!skill.center_skill_id && managedLocalIds.has(skill.center_skill_id);
             const key = localSkillKey(skill);
 
             return (
@@ -1207,7 +1194,6 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
                 tags={skill.tags.map((tag) => ({ label: tag, className: getTagColor(tag, allLocalTags) }))}
                 status={statusMeta}
                 fileCount={skill.files.length}
-                active={isManaged}
                 actions={isMultiSelect ? undefined : renderLocalSkillActions(skill, viewMode)}
                 actionsHover={viewMode === "list"}
                 selectable={isMultiSelect}

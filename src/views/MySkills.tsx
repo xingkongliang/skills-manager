@@ -1632,28 +1632,17 @@ export function MySkills() {
                   )}
 
                   <div className="flex items-center gap-2.5 px-3.5 pt-3 pb-1.5">
-                    {/* Fixed-width slot: status dot / drag handle on hover / checkbox in multi-select */}
-                    <div className="relative flex h-4 w-4 shrink-0 items-center justify-center">
-                      {isMultiSelect ? (
-                        selectedIds.has(skill.id)
-                          ? <SquareCheck className="h-3.5 w-3.5 text-accent" />
-                          : <Square className="h-3.5 w-3.5 text-faint" />
-                      ) : (
-                        <>
-                          <span
-                            className={cn(
-                              "h-2 w-2 rounded-full transition-opacity",
-                              canDrag && "group-hover:opacity-0",
-                              enabledInPreset
-                                ? "bg-emerald-500 ring-[3px] ring-emerald-500/15"
-                                : "bg-surface-active"
-                            )}
-                            title={enabledInPreset ? t("mySkills.enabledButton") : t("mySkills.notInPreset")}
-                          />
-                          {dragHandle}
-                        </>
-                      )}
-                    </div>
+                    {/* Leading slot: the checkbox in multi-select, otherwise the drag
+                        handle on hover. The enable toggle already shows state, so no dot. */}
+                    {(isMultiSelect || canDrag) && (
+                      <div className="relative flex h-4 w-4 shrink-0 items-center justify-center">
+                        {isMultiSelect ? (
+                          selectedIds.has(skill.id)
+                            ? <SquareCheck className="h-3.5 w-3.5 text-accent" />
+                            : <Square className="h-3.5 w-3.5 text-faint" />
+                        ) : dragHandle}
+                      </div>
+                    )}
                     <h3
                       className="flex-1 truncate text-[14px] font-medium text-primary group-hover:text-secondary"
                       title={displayName}
@@ -1812,28 +1801,17 @@ export function MySkills() {
                     <Loader2 className="h-5 w-5 animate-spin text-muted" />
                   </div>
                 )}
-                {/* Same fixed slot as the grid card: status dot / drag handle / checkbox */}
-                <div className="relative flex h-4 w-4 shrink-0 items-center justify-center">
-                  {isMultiSelect ? (
-                    selectedIds.has(skill.id)
-                      ? <SquareCheck className="h-3.5 w-3.5 text-accent" />
-                      : <Square className="h-3.5 w-3.5 text-faint" />
-                  ) : (
-                    <>
-                      <span
-                        className={cn(
-                          "h-2 w-2 rounded-full transition-opacity",
-                          canDrag && "group-hover:opacity-0",
-                          enabledInPreset
-                            ? "bg-emerald-500 ring-[3px] ring-emerald-500/15"
-                            : "bg-surface-active"
-                        )}
-                        title={enabledInPreset ? t("mySkills.enabledButton") : t("mySkills.notInPreset")}
-                      />
-                      {dragHandle}
-                    </>
-                  )}
-                </div>
+                {/* Leading slot: the checkbox in multi-select, otherwise the drag
+                    handle on hover. The enable toggle already shows state, so no dot. */}
+                {(isMultiSelect || canDrag) && (
+                  <div className="relative flex h-4 w-4 shrink-0 items-center justify-center">
+                    {isMultiSelect ? (
+                      selectedIds.has(skill.id)
+                        ? <SquareCheck className="h-3.5 w-3.5 text-accent" />
+                        : <Square className="h-3.5 w-3.5 text-faint" />
+                    ) : dragHandle}
+                  </div>
+                )}
 
                 <h3
                   className="w-[180px] shrink-0 truncate text-[14px] font-medium text-secondary group-hover:text-primary"

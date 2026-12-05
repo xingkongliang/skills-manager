@@ -1389,26 +1389,13 @@ export function ProjectDetail() {
                   }
                 >
                   <div className="flex items-center gap-2.5 px-3.5 pt-3 pb-1.5">
-                    {/* Fixed slot: status dot, or the checkbox in multi-select */}
-                    <div className="flex h-4 w-4 shrink-0 items-center justify-center">
-                      {isMultiSelect ? (
-                        isSelected
+                    {isMultiSelect && (
+                      <div className="flex h-4 w-4 shrink-0 items-center justify-center">
+                        {isSelected
                           ? <SquareCheck className="h-3.5 w-3.5 text-accent" />
-                          : <Square className="h-3.5 w-3.5 text-faint" />
-                      ) : (
-                        <span
-                          className={cn(
-                            "h-2 w-2 rounded-full",
-                            skill.enabledCount === skill.totalCount
-                              ? "bg-emerald-500 ring-[3px] ring-emerald-500/15"
-                              : skill.enabledCount > 0
-                                ? "bg-amber-500 ring-[3px] ring-amber-500/15"
-                                : "bg-surface-active"
-                          )}
-                          title={`${skill.enabledCount}/${skill.totalCount}`}
-                        />
-                      )}
-                    </div>
+                          : <Square className="h-3.5 w-3.5 text-faint" />}
+                      </div>
+                    )}
                     <h3
                       className="flex-1 truncate text-[14px] font-medium text-primary"
                       title={skill.name}
@@ -1541,25 +1528,13 @@ export function ProjectDetail() {
                   isMultiSelect ? toggleSelect(skillKey) : handleOpenDetail(skill)
                 }
               >
-                <div className="flex h-4 w-4 shrink-0 items-center justify-center">
-                  {isMultiSelect ? (
-                    isSelected
+                {isMultiSelect && (
+                  <div className="flex h-4 w-4 shrink-0 items-center justify-center">
+                    {isSelected
                       ? <SquareCheck className="h-3.5 w-3.5 text-accent" />
-                      : <Square className="h-3.5 w-3.5 text-faint" />
-                  ) : (
-                    <span
-                      className={cn(
-                        "h-2 w-2 shrink-0 rounded-full",
-                        skill.enabledCount === skill.totalCount
-                          ? "bg-emerald-500 ring-[3px] ring-emerald-500/15"
-                          : skill.enabledCount > 0
-                            ? "bg-amber-500 ring-[3px] ring-amber-500/15"
-                            : "bg-surface-active"
-                      )}
-                      title={`${skill.enabledCount}/${skill.totalCount}`}
-                    />
-                  )}
-                </div>
+                      : <Square className="h-3.5 w-3.5 text-faint" />}
+                  </div>
+                )}
                 <h3
                   className="w-[180px] shrink-0 truncate text-[14px] font-medium text-secondary"
                   title={skill.name}
