@@ -728,11 +728,15 @@ export function Sidebar() {
               )}
             />
             {t("sidebar.settings")}
+            {/* Deliberately hardcoded (no i18n): the fork's distributor mark. */}
+            <span className="ml-auto shrink-0 text-[12px] font-normal text-muted">
+              雷动众联
+            </span>
             {/* A newer app version exists. Amber = "有更新" per the UI spec;
                 the dot only points at Settings, where the user decides. */}
             {appUpdate?.has_update && (
               <span
-                className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400"
+                className="ml-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400"
                 title={t("settings.updateAvailable", { version: appUpdate.latest_version })}
               />
             )}
