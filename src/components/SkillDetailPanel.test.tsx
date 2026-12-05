@@ -226,13 +226,12 @@ describe("SkillDetailPanel agent toggles (#384)", () => {
     expect(document.body.textContent).toContain('mySkills.syncSummary{"synced":1,"total":4}');
   });
 
-  it("deploys a pending row from its pending pill", async () => {
+  it("labels a pending row without making the label a deploy button", async () => {
     await render(true);
+    expect(row("claude_code").textContent).toContain("mySkills.agentTogglePendingSync");
     const pill = [...row("claude_code").querySelectorAll("button")]
       .find((b) => b.textContent === "mySkills.agentTogglePendingSync");
-    expect(pill).toBeDefined();
-    await act(async () => pill!.click());
-    expect(onToggleTool).toHaveBeenCalledWith("claude_code", true);
+    expect(pill).toBeUndefined();
   });
 
   it("turns a pending row off from its switch", async () => {

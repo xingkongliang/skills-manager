@@ -23,6 +23,7 @@ import {
   ChevronRight,
   FolderTree,
   Pencil,
+  Play,
   Share2,
   Tag,
   Trash2,
@@ -49,6 +50,7 @@ import { MultiSelectToolbar } from "../components/MultiSelectToolbar";
 import { BatchTagDialog } from "../components/BatchTagDialog";
 import { BatchSyncAgentDialog } from "../components/BatchSyncAgentDialog";
 import { SyncDots } from "../components/SyncDots";
+import { presetCoverage, presetCoverageChange } from "../lib/presetCoverage";
 import { ToggleSwitch } from "../components/ToggleSwitch";
 import { CardActionMenu, type CardAction } from "../components/CardActionMenu";
 import { SkillTagEditor } from "../components/SkillTagEditor";
@@ -56,7 +58,6 @@ import * as api from "../lib/tauri";
 import { getTagColor, pruneStaleTagFilters, UNTAGGED_FILTER } from "../lib/skillTags";
 import type {
   ManagedSkill,
-  ToolInfo,
   GitBackupStatus,
   SkillToolToggle,
 } from "../lib/tauri";
@@ -149,10 +150,6 @@ function SortableSkillItem({
   );
 }
 
-function getToolDisplayName(toolKey: string, tools: ToolInfo[]) {
-  return tools.find((tool) => tool.key === toolKey)?.display_name || toolKey;
-}
-
 function centralDirName(skill: ManagedSkill) {
   return skill.central_path.split(/[\\/]/).filter(Boolean).pop() || skill.name;
 }
@@ -174,6 +171,7 @@ export function MySkills() {
     refreshPresets,
     refreshManagedSkills,
     refreshTools,
+    applyPresetToDefault,
     loading: appLoading,
     projects,
     refreshProjects,
@@ -212,7 +210,19 @@ export function MySkills() {
   const [batchUpdating, setBatchUpdating] = useState(false);
   const [toolToggles, setToolToggles] = useState<SkillToolToggle[] | null>(null);
   const [togglingToolKey, setTogglingToolKey] = useState<string | null>(null);
-  const [togglingTarget, setTogglingTarget] = useState<{ skillId: string; tool: string } | null>(null);
+  // Card icon clicks save in order, so a quick second click is never dropped.
+  const agentToggleQueue = useRef<Promise<void>>(Promise.resolve());
+  // Viewed preset's agent choices per member skill, for the card icons.
+  const [presetSkillTools, setPresetSkillTools] = useState<{
+    presetId: string;
+    tools: Record<string, string[]>;
+  } | null>(null);
+  const [applyingPreset, setApplyingPreset] = useState(false);
+  // Whether Apply would change anything for the viewed preset; null while unknown.
+  const [presetNeedsApply, setPresetNeedsApply] = useState<{ presetId: string; value: boolean } | null>(null);
+  const needsApplyRequest = useRef(0);
+  const [allToggling, setAllToggling] = useState(false);
+  const [allConfirm, setAllConfirm] = useState<{ enabled: boolean; skillIds: string[] } | null>(null);
   const [gitStatus, setGitStatus] = useState<GitBackupStatus | null>(null);
   const [gitRemoteConfig, setGitRemoteConfig] = useState("");
   const [tagEditSkillId, setTagEditSkillId] = useState<string | null>(null);
@@ -232,6 +242,64 @@ export function MySkills() {
     }
     api.getPresetSkillOrder(viewedPreset.id).then(setPresetSkillOrder).catch(() => {});
   }, [viewedPreset, skills]);
+
+  const viewedPresetId = viewedPreset?.id ?? null;
+  const viewedPresetIdRef = useRef(viewedPresetId);
+  viewedPresetIdRef.current = viewedPresetId;
+  const refreshPresetSkillTools = useCallback(async () => {
+    if (!viewedPresetId) {
+      setPresetSkillTools(null);
+      return;
+    }
+    try {
+      const tools = await api.getPresetSkillTools(viewedPresetId);
+      if (viewedPresetIdRef.current === viewedPresetId) {
+        setPresetSkillTools({ presetId: viewedPresetId, tools });
+      }
+    } catch {
+      if (viewedPresetIdRef.current === viewedPresetId) setPresetSkillTools(null);
+    }
+  }, [viewedPresetId]);
+
+  useEffect(() => {
+    void refreshPresetSkillTools();
+  }, [refreshPresetSkillTools, skills, tools]);
+
+  const refreshPresetNeedsApply = useCallback(async () => {
+    const request = ++needsApplyRequest.current;
+    if (!viewedPresetId) {
+      setPresetNeedsApply(null);
+      return;
+    }
+    try {
+      const value = await api.getPresetNeedsApply(viewedPresetId);
+      if (request === needsApplyRequest.current) {
+        setPresetNeedsApply({ presetId: viewedPresetId, value });
+      }
+    } catch {
+      if (request === needsApplyRequest.current) setPresetNeedsApply(null);
+    }
+  }, [viewedPresetId]);
+
+  useEffect(() => {
+    void refreshPresetNeedsApply();
+  }, [refreshPresetNeedsApply, skills, tools, activePreset?.id]);
+
+  const presetToolSets = useMemo(() => {
+    const sets = new Map<string, Set<string>>();
+    if (!presetSkillTools || presetSkillTools.presetId !== viewedPresetId) return sets;
+    for (const [skillId, toolKeys] of Object.entries(presetSkillTools.tools)) {
+      sets.set(skillId, new Set(toolKeys));
+    }
+    return sets;
+  }, [presetSkillTools, viewedPresetId]);
+  const viewedPresetIsActive = Boolean(viewedPreset && viewedPreset.id === activePreset?.id);
+  const presetChoiceFor = (skill: ManagedSkill) => ({
+    enabledTools: viewedPreset && skill.preset_ids.includes(viewedPreset.id)
+      ? presetToolSets.get(skill.id) ?? null
+      : null,
+    showPendingSync: viewedPresetIsActive,
+  });
 
   // Skills with an unresolved sync conflict get a "needs attention" badge
   // that jumps to the Backup page (merge-engine design §4 UI).
@@ -718,47 +786,68 @@ export function MySkills() {
     setTogglingToolKey(toolKey);
     try {
       await api.setSkillToolToggle(selectedSkill.id, viewedPreset.id, toolKey, enabled);
-      const displayName = getToolDisplayName(toolKey, tools);
-      toast.success(
-        enabled
-          ? t("mySkills.agentToggleEnabled", { agent: displayName })
-          : t("mySkills.agentToggleDisabled", { agent: displayName })
-      );
-      const [, toggles] = await Promise.all([
-        refreshManagedSkills(),
+      const [toggles] = await Promise.all([
         api.getSkillToolToggles(selectedSkill.id, viewedPreset.id),
+        refreshPresetSkillTools(),
+        refreshPresetNeedsApply(),
       ]);
       setToolToggles(toggles);
     } catch (error: unknown) {
       toast.error(getErrorMessage(error, t("common.error")));
-      await refreshManagedSkills();
     } finally {
       setTogglingToolKey(null);
     }
   };
 
-  const handleToggleSkillTarget = useCallback(
-    async (skill: ManagedSkill, toolKey: string, enabled: boolean) => {
-      if (togglingTarget) return;
-      setTogglingTarget({ skillId: skill.id, tool: toolKey });
-      const displayName = getToolDisplayName(toolKey, tools);
-      try {
-        if (enabled) {
-          await api.syncSkillToTool(skill.id, toolKey);
-          toast.success(t("mySkills.targetInstalled", { name: skill.name, agent: displayName }));
-        } else {
-          await api.unsyncSkillFromTool(skill.id, toolKey);
-          toast.success(t("mySkills.targetUninstalled", { name: skill.name, agent: displayName }));
+  /** A card icon: saves the viewed preset's choice for that agent. Files move on apply. */
+  const handleToggleSkillAgent = useCallback(
+    (skill: ManagedSkill, toolKey: string, enabled: boolean) => {
+      if (!viewedPreset) return;
+      const presetId = viewedPreset.id;
+      // The icon flips at once; a failed save reloads the saved choices.
+      setPresetSkillTools((prev) => {
+        if (!prev || prev.presetId !== presetId) return prev;
+        const current = prev.tools[skill.id] ?? [];
+        const next = enabled
+          ? [...current.filter((key) => key !== toolKey), toolKey]
+          : current.filter((key) => key !== toolKey);
+        return { presetId, tools: { ...prev.tools, [skill.id]: next } };
+      });
+      agentToggleQueue.current = agentToggleQueue.current.then(async () => {
+        try {
+          await api.setSkillToolToggle(skill.id, presetId, toolKey, enabled);
+        } catch (error: unknown) {
+          toast.error(getErrorMessage(error, t("common.error")));
+          await refreshPresetSkillTools();
         }
-        await refreshManagedSkills();
-      } catch (error: unknown) {
-        toast.error(getErrorMessage(error, t("common.error")));
-        await refreshManagedSkills();
-      } finally {
-        setTogglingTarget(null);
-      }
+        await refreshPresetNeedsApply();
+      });
     },
-    [togglingTarget, tools, t, refreshManagedSkills]
+    [viewedPreset, t, refreshPresetSkillTools, refreshPresetNeedsApply]
+  );
+
+  const handleApplyPreset = async () => {
+    if (!viewedPreset || applyingPreset) return;
+    setApplyingPreset(true);
+    try {
+      // Icon clicks still saving must land before the preset is applied.
+      await agentToggleQueue.current;
+      await applyPresetToDefault(viewedPreset.id);
+      toast.success(t("mySkills.applyPresetDone", { preset: viewedPreset.name }));
+    } catch (error: unknown) {
+      toast.error(getErrorMessage(error, t("common.error")));
+      // A refused target still leaves the rest applied.
+      await Promise.all([refreshPresets(), refreshManagedSkills()]);
+    } finally {
+      await refreshPresetNeedsApply();
+      setApplyingPreset(false);
+    }
+  };
+
+  const presetApplied = Boolean(
+    viewedPreset
+      && presetNeedsApply?.presetId === viewedPreset.id
+      && presetNeedsApply.value === false
   );
 
   const scheduleRefreshAfterDelete = useCallback(() => {
@@ -862,35 +951,52 @@ export function MySkills() {
   const handleBatchTogglePreset = async () => {
     if (!viewedPreset || batchToggling) return;
     const enabling = anyDisabled;
-    let count = 0;
-    let failed = 0;
+    const count = togglableSelectedSkills.length;
     setBatchToggling(true);
     try {
-      for (const skill of togglableSelectedSkills) {
-        try {
-          if (enabling) {
-            await api.addSkillToPreset(skill.id, viewedPreset.id);
-          } else {
-            await api.removeSkillFromPreset(skill.id, viewedPreset.id);
-          }
-          count++;
-        } catch {
-          failed++;
-          // continue with remaining
-        }
-      }
-      if (count > 0) {
-        toast.success(enabling
-          ? t("mySkills.batchEnabled", { count })
-          : t("mySkills.batchDisabled", { count }));
-      }
-      if (failed > 0) {
-        toast.error(t("mySkills.batchToggleFailed", { count: failed }));
-      }
-      await Promise.all([refreshManagedSkills(), refreshPresets()]);
+      await api.setPresetSkills(
+        viewedPreset.id,
+        togglableSelectedSkills.map((skill) => skill.id),
+        enabling
+      );
+      toast.success(enabling
+        ? t("mySkills.batchEnabled", { count })
+        : t("mySkills.batchDisabled", { count }));
+    } catch (error: unknown) {
+      toast.error(getErrorMessage(error, t("mySkills.batchToggleFailed", { count })));
     } finally {
+      await Promise.all([refreshManagedSkills(), refreshPresets()]);
       setBatchToggling(false);
     }
+  };
+
+  const filterCoverage = viewedPreset ? presetCoverage(filtered, viewedPreset.id) : "none";
+
+  const runAllInFilter = async (change: { enabled: boolean; skillIds: string[] }) => {
+    if (!viewedPreset || change.skillIds.length === 0) return;
+    const count = change.skillIds.length;
+    setAllToggling(true);
+    try {
+      await api.setPresetSkills(viewedPreset.id, change.skillIds, change.enabled);
+      toast.success(change.enabled
+        ? t("mySkills.batchEnabled", { count })
+        : t("mySkills.batchDisabled", { count }));
+    } catch (error: unknown) {
+      toast.error(getErrorMessage(error, t("mySkills.batchToggleFailed", { count })));
+    } finally {
+      await Promise.all([refreshManagedSkills(), refreshPresets()]);
+      setAllToggling(false);
+    }
+  };
+
+  const handleAllInFilter = () => {
+    if (!viewedPreset || allToggling) return;
+    const change = presetCoverageChange(filtered, viewedPreset.id);
+    if (change.skillIds.length > 10) {
+      setAllConfirm(change);
+      return;
+    }
+    void runAllInFilter(change);
   };
 
   const handleBatchSyncAgents = async (agentKeys: string[]) => {
@@ -1002,14 +1108,17 @@ export function MySkills() {
   const handleTogglePreset = async (skill: ManagedSkill) => {
     if (!viewedPreset) return;
     const enabledInPreset = skill.preset_ids.includes(viewedPreset.id);
-    if (enabledInPreset) {
-      await api.removeSkillFromPreset(skill.id, viewedPreset.id);
-      toast.success(`${skill.name} ${t("mySkills.disabledInPreset")}`);
-    } else {
-      await api.addSkillToPreset(skill.id, viewedPreset.id);
-      toast.success(`${skill.name} ${t("mySkills.enabledInPreset")}`);
+    try {
+      if (enabledInPreset) {
+        await api.removeSkillFromPreset(skill.id, viewedPreset.id);
+      } else {
+        await api.addSkillToPreset(skill.id, viewedPreset.id);
+      }
+    } catch (error: unknown) {
+      toast.error(getErrorMessage(error, t("common.error")));
+    } finally {
+      await Promise.all([refreshManagedSkills(), refreshPresets()]);
     }
-    await Promise.all([refreshManagedSkills(), refreshPresets()]);
   };
 
   const handleCheckAllUpdates = async () => {
@@ -1436,6 +1545,24 @@ export function MySkills() {
               {t("mySkills.updateActions.updateAvailable", { count: availableUpdateCount })}
             </button>
           )}
+          {viewedPreset && (
+            <button
+              type="button"
+              onClick={() => { void handleApplyPreset(); }}
+              disabled={applyingPreset || presetApplied}
+              title={presetApplied
+                ? t("mySkills.applyPresetUpToDate", { preset: viewedPreset.name })
+                : t("mySkills.applyPresetHint", { preset: viewedPreset.name })}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-[13px] font-medium text-secondary transition-colors hover:bg-surface-hover hover:text-primary disabled:cursor-default disabled:opacity-50 disabled:hover:bg-surface disabled:hover:text-secondary"
+            >
+              {applyingPreset
+                ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                : presetApplied
+                  ? <CheckCircle2 className="h-3.5 w-3.5" />
+                  : <Play className="h-3.5 w-3.5" />}
+              {presetApplied ? t("mySkills.applied") : t("mySkills.applyToDefault")}
+            </button>
+          )}
         </div>
       </div>
 
@@ -1472,6 +1599,19 @@ export function MySkills() {
                   {t(`mySkills.filters.${mode}`)}
                 </button>
               ))}
+            </div>
+
+            <div className="inline-flex shrink-0 items-center gap-2">
+              <ToggleSwitch
+                checked={filterCoverage === "all"}
+                disabled={!viewedPreset || filtered.length === 0}
+                loading={allToggling}
+                onChange={handleAllInFilter}
+                title={t("mySkills.allInFilterHint", { preset: viewedPresetName })}
+              />
+              <span className="text-[13px] text-secondary tabular-nums">
+                {t("mySkills.allInFilter", { count: filtered.length })}
+              </span>
             </div>
 
             <SourcePicker
@@ -1880,11 +2020,11 @@ export function MySkills() {
                       tools={tools}
                       limit={6}
                       onToggle={
-                        isMultiSelect
+                        isMultiSelect || !viewedPreset
                           ? undefined
-                          : (tool, enabled) => handleToggleSkillTarget(skill, tool, enabled)
+                          : (tool, enabled) => handleToggleSkillAgent(skill, tool, enabled)
                       }
-                      pendingKey={togglingTarget?.skillId === skill.id ? togglingTarget.tool : null}
+                      presetChoice={viewedPreset ? presetChoiceFor(skill) : undefined}
                     />
                   </div>
                 </div>
@@ -1998,11 +2138,11 @@ export function MySkills() {
                     limit={6}
                     size="sm"
                     onToggle={
-                      isMultiSelect
+                      isMultiSelect || !viewedPreset
                         ? undefined
-                        : (tool, enabled) => handleToggleSkillTarget(skill, tool, enabled)
+                        : (tool, enabled) => handleToggleSkillAgent(skill, tool, enabled)
                     }
-                    pendingKey={togglingTarget?.skillId === skill.id ? togglingTarget.tool : null}
+                    presetChoice={viewedPreset ? presetChoiceFor(skill) : undefined}
                   />
                   <span className="inline-flex items-center gap-1 text-[13px] text-muted">
                     {sourceIcon(skill.source_type)}
@@ -2106,7 +2246,7 @@ export function MySkills() {
         toolToggles={toolToggles}
         togglingTool={togglingToolKey}
         onToggleTool={handleToggleSkillTool}
-        isActivePreset={Boolean(viewedPreset && viewedPreset.id === activePreset?.id)}
+        isActivePreset={viewedPresetIsActive}
         projects={projects}
         onProjectsChanged={refreshProjects}
         viewedPresetName={viewedPreset ? viewedPresetName : null}
@@ -2153,6 +2293,18 @@ export function MySkills() {
           } else {
             await handleRefreshSkill(target, approval);
           }
+        }}
+      />
+      <ConfirmDialog
+        open={allConfirm !== null}
+        tone="warning"
+        title={t("mySkills.allInFilterConfirmTitle")}
+        message={allConfirm?.enabled
+          ? t("mySkills.allInFilterConfirmAdd", { count: allConfirm.skillIds.length, preset: viewedPresetName })
+          : t("mySkills.allInFilterConfirmRemove", { count: allConfirm?.skillIds.length ?? 0, preset: viewedPresetName })}
+        onClose={() => setAllConfirm(null)}
+        onConfirm={async () => {
+          if (allConfirm) await runAllInFilter(allConfirm);
         }}
       />
       <ConfirmDialog

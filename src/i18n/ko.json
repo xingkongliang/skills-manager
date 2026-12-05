@@ -473,7 +473,25 @@
     "detail": {
       "notFound": "이 스킬은 라이브러리에 없습니다.",
       "saveBeforeLeaveFailed": "{{files}}을(를) 저장하지 못했습니다. 이 스킬에 머물러 있으므로 편집 내용은 유지됩니다."
-    }
+    },
+    "applyPresetDone": "{{preset}} 적용됨",
+    "applyPresetHint": "{{preset}}을(를) 에이전트에 배포합니다. 마지막 적용 이후 끈 스킬과 에이전트는 제거됩니다.",
+    "allInFilter": "전체 ({{count}})",
+    "allInFilterHint": "표시된 스킬을 모두 {{preset}}에 추가하거나 모두 제거합니다",
+    "allInFilterConfirmTitle": "여러 스킬을 변경할까요?",
+    "allInFilterConfirmAdd": "스킬 {{count}}개를 {{preset}}에 추가할까요?",
+    "allInFilterConfirmRemove": "스킬 {{count}}개를 {{preset}}에서 제거할까요?",
+    "agentTogglePendingSyncHint": "이 프리셋에서 켜져 있지만 아직 이 에이전트에 배포되지 않았습니다. 프리셋을 적용하면 배포됩니다.",
+    "agentDot": {
+      "deployed": "배포됨",
+      "chosen": "이 프리셋에서 켜짐",
+      "pending": "켜짐, 적용 시 배포됨",
+      "off": "이 프리셋에서 꺼짐",
+      "notInPreset": "이 프리셋에 없는 스킬",
+      "clickOn": "클릭하여 켜기",
+      "clickOff": "클릭하여 끄기"
+    },
+    "applyPresetUpToDate": "{{preset}}이(가) 적용되었습니다. 스킬이나 에이전트를 켜거나 끄면 다시 적용할 수 있습니다."
   },
   "install": {
     "title": "스킬 설치",

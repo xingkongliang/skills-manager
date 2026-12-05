@@ -343,7 +343,7 @@
     "agentToggleNotInstalled": "未安装",
     "agentToggleDisabledGlobally": "已在设置中禁用",
     "agentTogglePendingSync": "待同步",
-    "agentTogglePendingSyncHint": "已在此 Preset 中启用，但还没有部署到这个 Agent。点击即部署。",
+    "agentTogglePendingSyncHint": "已在此 Preset 中开启，但还没有部署到这个 Agent。应用 Preset 后才会部署。",
     "agentUnavailableCount": "{{count}} 个不可用",
     "updateStatus": {
       "unknown": "未知",
@@ -502,7 +502,24 @@
       "clearFilters": "清除筛选",
       "outsideFilter": "已被筛选隐藏",
       "empty": "没有匹配的技能"
-    }
+    },
+    "applyPresetDone": "已应用 {{preset}}",
+    "applyPresetHint": "将 {{preset}} 部署到各 Agent。上次应用后关闭的技能和 Agent 会被移除。",
+    "allInFilter": "全部（{{count}}）",
+    "allInFilterHint": "把列表中的所有技能加入 {{preset}}，或全部移出",
+    "allInFilterConfirmTitle": "要批量更改技能吗？",
+    "allInFilterConfirmAdd": "将 {{count}} 个技能加入 {{preset}}？",
+    "allInFilterConfirmRemove": "将 {{count}} 个技能移出 {{preset}}？",
+    "agentDot": {
+      "deployed": "已部署",
+      "chosen": "在此 Preset 中开启",
+      "pending": "已开启，应用后才会部署",
+      "off": "在此 Preset 中关闭",
+      "notInPreset": "技能不在此 Preset 中",
+      "clickOn": "点击开启",
+      "clickOff": "点击关闭"
+    },
+    "applyPresetUpToDate": "{{preset}} 已应用。开启或关闭技能或 Agent 后可再次应用。"
   },
   "install": {
     "title": "安装 Skills",

@@ -473,7 +473,25 @@
     "detail": {
       "notFound": "Esta skill no está en tu biblioteca.",
       "saveBeforeLeaveFailed": "No se pudo guardar {{files}}. Sigues en esta skill, así que no se pierde ninguna edición."
-    }
+    },
+    "applyPresetDone": "{{preset}} aplicado",
+    "applyPresetHint": "Despliega {{preset}} en tus agentes. Se quitan las skills y los agentes desactivados desde la última aplicación.",
+    "allInFilter": "Todas ({{count}})",
+    "allInFilterHint": "Añade a {{preset}} todas las skills mostradas, o quítalas todas",
+    "allInFilterConfirmTitle": "¿Cambiar muchas skills?",
+    "allInFilterConfirmAdd": "¿Añadir {{count}} skills a {{preset}}?",
+    "allInFilterConfirmRemove": "¿Quitar {{count}} skills de {{preset}}?",
+    "agentTogglePendingSyncHint": "Activado en este preset, pero aún no desplegado en este agente. Aplica el preset para desplegarlo.",
+    "agentDot": {
+      "deployed": "desplegado",
+      "chosen": "activado en este preset",
+      "pending": "activado, se despliega al aplicar",
+      "off": "desactivado en este preset",
+      "notInPreset": "la skill no está en este preset",
+      "clickOn": "clic para activar",
+      "clickOff": "clic para desactivar"
+    },
+    "applyPresetUpToDate": "{{preset}} está aplicado. Activa o desactiva una skill o un agente para volver a aplicarlo."
   },
   "install": {
     "all": "Histórico",

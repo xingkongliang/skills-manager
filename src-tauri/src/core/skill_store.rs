@@ -1131,6 +1131,30 @@ impl SkillStore {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Every saved agent choice in a preset, members and former members alike.
+    pub fn get_scenario_tool_toggles(
+        &self,
+        scenario_id: &str,
+    ) -> Result<Vec<ScenarioSkillToolToggleRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT scenario_id, skill_id, tool, enabled, updated_at
+             FROM scenario_skill_tools
+             WHERE scenario_id = ?1
+             ORDER BY skill_id, tool",
+        )?;
+        let rows = stmt.query_map(params![scenario_id], |row| {
+            Ok(ScenarioSkillToolToggleRecord {
+                scenario_id: row.get(0)?,
+                skill_id: row.get(1)?,
+                tool: row.get(2)?,
+                enabled: row.get(3)?,
+                updated_at: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     pub fn get_enabled_tools_for_scenario_skill(
         &self,
         scenario_id: &str,

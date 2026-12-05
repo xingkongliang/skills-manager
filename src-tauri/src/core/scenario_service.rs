@@ -947,12 +947,35 @@ pub fn unsync_obsolete_scenario_targets(
         })
         .collect();
 
-    let old_skill_ids = store
+    let members: HashSet<String> = store
         .get_skill_ids_for_scenario(old_scenario_id)
-        .map_err(AppError::db)?;
-    for skill_id in &old_skill_ids {
+        .map_err(AppError::db)?
+        .into_iter()
+        .collect();
+    // A skill taken out of the preset keeps its agent choices, so its enabled
+    // rows name the agents the preset deployed it to.
+    let mut former_members: HashMap<String, HashSet<String>> = HashMap::new();
+    for toggle in store
+        .get_scenario_tool_toggles(old_scenario_id)
+        .map_err(AppError::db)?
+    {
+        if toggle.enabled && !members.contains(&toggle.skill_id) {
+            former_members
+                .entry(toggle.skill_id)
+                .or_default()
+                .insert(toggle.tool);
+        }
+    }
+
+    let skill_ids = members.iter().chain(former_members.keys());
+    for skill_id in skill_ids {
         let targets = store.get_targets_for_skill(skill_id).unwrap_or_default();
         for target in &targets {
+            if let Some(tools) = former_members.get(skill_id) {
+                if !tools.contains(&target.tool) {
+                    continue;
+                }
+            }
             let path = PathBuf::from(&target.target_path);
             let key = (skill_id.clone(), target.tool.clone());
             match desired_paths.get(&key) {
@@ -962,7 +985,13 @@ pub fn unsync_obsolete_scenario_targets(
                 // the user.
                 Some(_) => release_abandoned_target(&path, &target.mode, &target.tool),
                 None => {
-                    remove_recorded_or_warn(&path, &target.mode);
+                    if let Err(e) = unsync_skill_for_tool_in_preset(store, skill_id, &target.tool) {
+                        log::warn!(
+                            "Failed to remove target for skill {skill_id}, tool {}: {e}",
+                            target.tool
+                        );
+                    }
+                    continue;
                 }
             }
             if let Err(e) = store.delete_target(skill_id, &target.tool) {
@@ -975,6 +1004,117 @@ pub fn unsync_obsolete_scenario_targets(
     }
 
     Ok(())
+}
+
+/// The disk-side half of turning a preset's agent off for one skill: the
+/// `skill_targets` record always goes, while whatever is at the recorded path
+/// is only removed when it still matches what we deployed (#435) and no other
+/// agent of this skill shares the path.
+pub(crate) fn unsync_skill_for_tool_in_preset(
+    store: &SkillStore,
+    skill_id: &str,
+    tool: &str,
+) -> Result<(), AppError> {
+    let targets = store
+        .get_targets_for_skill(skill_id)
+        .map_err(AppError::db)?;
+    if let Some(target) = targets.iter().find(|target| target.tool == tool) {
+        let mut memo = HashMap::new();
+        let key = ownership_key(Path::new(&target.target_path), &mut memo);
+        let still_referenced = targets.iter().any(|other| {
+            other.tool != tool && ownership_key(Path::new(&other.target_path), &mut memo) == key
+        });
+        if !still_referenced {
+            remove_recorded_or_warn(Path::new(&target.target_path), &target.mode);
+        }
+    }
+    store.delete_target(skill_id, tool).map_err(AppError::db)
+}
+
+/// Whether applying the preset would change anything: it is not the active
+/// preset, an agent chosen for a member has no deployment, or a deployment is
+/// left that [`unsync_obsolete_scenario_targets`] would remove. Compares
+/// `(skill, agent)` pairs only, not paths. Read-only.
+pub fn preset_needs_apply(store: &SkillStore, preset_id: &str) -> Result<bool, AppError> {
+    ensure_scenario_exists(store, preset_id)?;
+    let active = store.get_active_scenario_id().map_err(AppError::db)?;
+    if active.as_deref() != Some(preset_id) {
+        return Ok(true);
+    }
+    let chosen = preset_skill_enabled_tools(store, preset_id)?;
+    let mut former_members: HashMap<String, HashSet<String>> = HashMap::new();
+    for toggle in store
+        .get_scenario_tool_toggles(preset_id)
+        .map_err(AppError::db)?
+    {
+        if toggle.enabled && !chosen.contains_key(&toggle.skill_id) {
+            former_members
+                .entry(toggle.skill_id)
+                .or_default()
+                .insert(toggle.tool);
+        }
+    }
+    let targets = store.get_all_targets().map_err(AppError::db)?;
+    let deployed: HashSet<(&str, &str)> = targets
+        .iter()
+        .map(|target| (target.skill_id.as_str(), target.tool.as_str()))
+        .collect();
+    let missing = chosen.iter().any(|(skill_id, tools)| {
+        tools
+            .iter()
+            .any(|tool| !deployed.contains(&(skill_id.as_str(), tool.as_str())))
+    });
+    if missing {
+        return Ok(true);
+    }
+    Ok(targets.iter().any(|target| match chosen.get(&target.skill_id) {
+        Some(tools) => !tools.contains(&target.tool),
+        None => former_members
+            .get(&target.skill_id)
+            .is_some_and(|tools| tools.contains(&target.tool)),
+    }))
+}
+
+/// Agents each member of a preset is chosen for, among the enabled and
+/// installed ones. A member with no saved row for an agent counts it as
+/// chosen, the way [`enabled_installed_adapters_for_scenario_skill`] seeds it.
+/// Read-only: nothing is seeded.
+pub fn preset_skill_enabled_tools(
+    store: &SkillStore,
+    preset_id: &str,
+) -> Result<HashMap<String, Vec<String>>, AppError> {
+    ensure_scenario_exists(store, preset_id)?;
+    let available: Vec<String> = tool_adapters::enabled_installed_adapters(store)
+        .into_iter()
+        .map(|adapter| adapter.key)
+        .collect();
+    let mut turned_off: HashMap<String, HashSet<String>> = HashMap::new();
+    for toggle in store
+        .get_scenario_tool_toggles(preset_id)
+        .map_err(AppError::db)?
+    {
+        if !toggle.enabled {
+            turned_off
+                .entry(toggle.skill_id)
+                .or_default()
+                .insert(toggle.tool);
+        }
+    }
+    let members = store
+        .get_skill_ids_for_scenario(preset_id)
+        .map_err(AppError::db)?;
+    Ok(members
+        .into_iter()
+        .map(|skill_id| {
+            let off = turned_off.get(&skill_id);
+            let tools = available
+                .iter()
+                .filter(|tool| !off.is_some_and(|off| off.contains(*tool)))
+                .cloned()
+                .collect();
+            (skill_id, tools)
+        })
+        .collect())
 }
 
 pub fn unsync_scenario_skills(store: &SkillStore, scenario_id: &str) -> Result<(), AppError> {
@@ -1014,10 +1154,10 @@ pub fn apply_scenario_to_default(
     ensure_scenario_exists(store, scenario_id)?;
     let desired_targets = collect_scenario_sync_targets(store, scenario_id)?;
 
+    // Re-applying the active preset cleans up too: an agent turned off or a
+    // skill taken out since the last apply is removed from disk here.
     if let Ok(Some(old_id)) = store.get_active_scenario_id() {
-        if old_id != scenario_id {
-            unsync_obsolete_scenario_targets(store, &old_id, &desired_targets)?;
-        }
+        unsync_obsolete_scenario_targets(store, &old_id, &desired_targets)?;
     }
 
     store.set_active_scenario(scenario_id).map_err(AppError::db)?;

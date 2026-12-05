@@ -1,4 +1,5 @@
-import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { useEffect } from "react";
+import { BrowserRouter, Routes, Route, useLocation, useNavigate } from "react-router-dom";
 import { Toaster } from "sonner";
 import { AppProvider } from "./context/AppContext";
 import { ThemeProvider, useThemeContext } from "./context/ThemeContext";
@@ -15,6 +16,19 @@ import { InstallSkills } from "./views/InstallSkills";
 import { Settings } from "./views/Settings";
 import { ProjectDetail } from "./views/ProjectDetail";
 import { Backup } from "./views/Backup";
+import { LIBRARY_PATH } from "./lib/skillRoutes";
+
+/** The app opens on the Library. The Dashboard stays one click away at "/". */
+function OpenOnLibrary() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  useEffect(() => {
+    if (location.pathname === "/") navigate(LIBRARY_PATH, { replace: true });
+    // Only the launch route is redirected, not later visits to the Dashboard.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return null;
+}
 
 function ThemedToaster() {
   const { resolvedTheme } = useThemeContext();
@@ -38,6 +52,7 @@ function App() {
     <ThemeProvider>
       <AppProvider>
         <BrowserRouter>
+          <OpenOnLibrary />
           <Routes>
             <Route element={<Layout />}>
               <Route path="/" element={<Dashboard />} />

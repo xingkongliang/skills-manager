@@ -343,7 +343,7 @@
     "agentToggleNotInstalled": "Not installed",
     "agentToggleDisabledGlobally": "Disabled in Settings",
     "agentTogglePendingSync": "Pending sync",
-    "agentTogglePendingSyncHint": "Enabled in this preset but not deployed to this agent yet. Click to deploy.",
+    "agentTogglePendingSyncHint": "On in this preset but not deployed to this agent yet. Apply the preset to deploy it.",
     "agentUnavailableCount": "{{count}} unavailable",
     "updateStatus": {
       "unknown": "Unknown",
@@ -502,7 +502,24 @@
       "clearFilters": "Clear filters",
       "outsideFilter": "Hidden by filters",
       "empty": "No skills match"
-    }
+    },
+    "applyPresetDone": "Applied {{preset}}",
+    "applyPresetHint": "Deploy {{preset}} to your agents. Skills and agents turned off since the last apply are removed.",
+    "allInFilter": "All ({{count}})",
+    "allInFilterHint": "Add every skill shown to {{preset}}, or remove them all",
+    "allInFilterConfirmTitle": "Change many skills?",
+    "allInFilterConfirmAdd": "Add {{count}} skills to {{preset}}?",
+    "allInFilterConfirmRemove": "Remove {{count}} skills from {{preset}}?",
+    "agentDot": {
+      "deployed": "deployed",
+      "chosen": "on in this preset",
+      "pending": "on, not deployed until you apply",
+      "off": "off in this preset",
+      "notInPreset": "skill is not in this preset",
+      "clickOn": "click to turn on",
+      "clickOff": "click to turn off"
+    },
+    "applyPresetUpToDate": "{{preset}} is applied. Turn a skill or agent on or off to apply again."
   },
   "install": {
     "title": "Install Skills",

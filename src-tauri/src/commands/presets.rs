@@ -320,6 +320,53 @@ pub async fn remove_skill_from_preset(
     result
 }
 
+/// Batch form of [`add_skill_to_preset`] / [`remove_skill_from_preset`]: one
+/// repo lock and one metadata write for the whole set.
+#[tauri::command]
+pub async fn set_preset_skills(
+    app: tauri::AppHandle,
+    preset_id: String,
+    skill_ids: Vec<String>,
+    enabled: bool,
+    store: State<'_, Arc<SkillStore>>,
+) -> Result<(), AppError> {
+    let store = store.inner().clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        set_preset_skills_internal(&store, &preset_id, &skill_ids, enabled)
+    })
+    .await?;
+    if result.is_ok() {
+        refresh_tray_menu_best_effort(&app);
+    }
+    result
+}
+
+/// For each member of the preset, the agents it is chosen for.
+#[tauri::command]
+pub async fn get_preset_skill_tools(
+    preset_id: String,
+    store: State<'_, Arc<SkillStore>>,
+) -> Result<std::collections::HashMap<String, Vec<String>>, AppError> {
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        scenario_service::preset_skill_enabled_tools(&store, &preset_id)
+    })
+    .await?
+}
+
+/// Whether Apply would change anything for this preset.
+#[tauri::command]
+pub async fn get_preset_needs_apply(
+    preset_id: String,
+    store: State<'_, Arc<SkillStore>>,
+) -> Result<bool, AppError> {
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        scenario_service::preset_needs_apply(&store, &preset_id)
+    })
+    .await?
+}
+
 /// Add or remove a pre-resolved set of skills from one preset under the repo
 /// lock. Membership edits are curation-only and deliberately do not deploy.
 pub fn set_preset_skills_internal(
@@ -754,5 +801,45 @@ mod tests {
         assert!(targets.iter().any(|target| {
             target.skill_id == "second" && target.target_path.ends_with("skill123-2")
         }));
+    }
+
+    /// The Library's switch and "All" switch add and remove many skills in
+    /// one call. Nothing deploys, and a skill taken out and put back keeps
+    /// the agents chosen for it.
+    #[test]
+    fn batch_membership_edits_keep_agent_choices_and_deploy_nothing() {
+        let repo = metadata_test_repo();
+        let agent_tmp = tempdir().unwrap();
+        let target_base = agent_tmp.path().join("agent-skills");
+        fs::create_dir_all(&target_base).unwrap();
+        configure_single_custom_tool(&repo.store, &target_base);
+        for id in ["a", "b", "c"] {
+            let dir = write_skill_dir(&crate::core::central_repo::skills_dir(), id);
+            repo.store.insert_skill(&sample_skill(id, id, &dir)).unwrap();
+        }
+        repo.store
+            .insert_scenario(&sample_scenario("p", "P"))
+            .unwrap();
+        repo.store.set_active_scenario("p").unwrap();
+        let ids = |list: &[&str]| list.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+
+        set_preset_skills_internal(&repo.store, "p", &ids(&["a", "b", "c"]), true).unwrap();
+        assert_eq!(repo.store.count_skills_for_scenario("p").unwrap(), 3);
+
+        repo.store
+            .set_scenario_skill_tool_enabled("p", "a", "test_agent", false)
+            .unwrap();
+        set_preset_skills_internal(&repo.store, "p", &ids(&["a", "b"]), false).unwrap();
+        assert_eq!(repo.store.get_skill_ids_for_scenario("p").unwrap(), ["c"]);
+
+        set_preset_skills_internal(&repo.store, "p", &ids(&["a"]), true).unwrap();
+        let tools = scenario_service::preset_skill_enabled_tools(&repo.store, "p").unwrap();
+        assert!(tools["a"].is_empty(), "a's agent choice was lost: {tools:?}");
+        assert_eq!(tools["c"], ["test_agent"]);
+
+        assert!(repo.store.get_all_targets().unwrap().is_empty());
+        assert!(fs::read_dir(&target_base).unwrap().next().is_none());
+
+        assert!(set_preset_skills_internal(&repo.store, "p", &ids(&["missing"]), true).is_err());
     }
 }

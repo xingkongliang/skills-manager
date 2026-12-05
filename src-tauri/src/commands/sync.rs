@@ -50,38 +50,6 @@ fn sync_skill_to_tool_internal(
     )
 }
 
-/// The disk-side half of turning a preset toggle off for one tool: the
-/// `skill_targets` record always goes, while whatever is at the recorded path
-/// is only removed when it still matches what we deployed (#435).
-fn unsync_skill_for_tool_in_preset(
-    store: &SkillStore,
-    skill_id: &str,
-    tool: &str,
-) -> Result<(), AppError> {
-    let targets = store
-        .get_targets_for_skill(skill_id)
-        .map_err(AppError::db)?;
-    if let Some(target) = targets.iter().find(|target| target.tool == tool) {
-        // Same survivor check as `unsync_skill_from_tool`: another tool
-        // sharing this skills directory keeps its deployment, under whatever
-        // spelling of the path it recorded.
-        let mut memo = std::collections::HashMap::new();
-        let key = scenario_service::ownership_key(Path::new(&target.target_path), &mut memo);
-        let still_referenced = targets.iter().any(|other| {
-            other.tool != tool
-                && scenario_service::ownership_key(Path::new(&other.target_path), &mut memo) == key
-        });
-        if still_referenced {
-            return store.delete_target(skill_id, tool).map_err(AppError::db);
-        }
-        sync_engine::remove_recorded_target_or_warn(
-            &PathBuf::from(&target.target_path),
-            &target.mode,
-        );
-    }
-    store.delete_target(skill_id, tool).map_err(AppError::db)
-}
-
 /// The one-pair case of [`scenario_service::set_active_preset_tool_toggles`].
 fn set_active_preset_tool_toggle(
     store: &SkillStore,
@@ -334,26 +302,13 @@ pub async fn set_skill_tool_toggle(
             }
         }
 
+        // Curation only, like preset membership: files move when the preset
+        // is applied.
         sync_metadata::with_repo_lock("set skill tool toggle", || {
             store.set_scenario_skill_tool_enabled(&preset_id, &skill_id, &tool, enabled)?;
             sync_metadata::write_all_from_db_unlocked(&store)
         })
-        .map_err(AppError::db)?;
-
-        let is_active = store
-            .get_active_scenario_id()
-            .map_err(AppError::db)?
-            .as_deref()
-            == Some(preset_id.as_str());
-        if is_active {
-            if enabled {
-                sync_skill_to_tool_internal(&store, &skill_id, &tool)?;
-            } else {
-                unsync_skill_for_tool_in_preset(&store, &skill_id, &tool)?;
-            }
-        }
-
-        Ok(())
+        .map_err(AppError::db)
     })
     .await?;
     if result.is_ok() {
@@ -366,6 +321,7 @@ pub async fn set_skill_tool_toggle(
 mod tests {
     use super::*;
     use crate::core::central_repo;
+    use crate::core::scenario_service::unsync_skill_for_tool_in_preset;
     use crate::core::skill_store::{ScenarioRecord, SkillRecord, SkillTargetRecord};
     use crate::core::tool_adapters::CustomToolDef;
     use std::fs;
@@ -1425,5 +1381,208 @@ mod tests {
             remove(&store, "s1", "agent_b").unwrap();
             assert!(fs::symlink_metadata(real.join("demo")).is_err(), "{name}");
         }
+    }
+
+    /// Re-applying the active preset removes what was taken out of it since
+    /// the last apply, and leaves skills deployed outside the preset alone.
+    #[test]
+    fn reapplying_the_active_preset_removes_turned_off_agents_and_removed_skills() {
+        let tmp = tempdir().unwrap();
+        let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
+        let dir_a = tmp.path().join("agent-a");
+        let dir_b = tmp.path().join("agent-b");
+        fs::create_dir_all(&dir_a).unwrap();
+        fs::create_dir_all(&dir_b).unwrap();
+        configure_custom_tools(&store, &[("agent_a", &dir_a), ("agent_b", &dir_b)]);
+        let central = tmp.path().join("central");
+        for id in ["kept", "turned-off", "removed", "outside"] {
+            let dir = write_skill_dir(&central, id, id);
+            store.insert_skill(&sample_skill(id, id, &dir)).unwrap();
+        }
+        add_active_preset(&store, &["kept", "turned-off", "removed"]);
+        let refusals = scenario_service::apply_scenario_to_default(&store, "p").unwrap();
+        assert!(refusals.is_empty(), "{refusals:?}");
+        sync_skill_to_tool_internal(&store, "outside", "agent_a").unwrap();
+
+        store
+            .set_scenario_skill_tool_enabled("p", "turned-off", "agent_a", false)
+            .unwrap();
+        store.remove_skill_from_scenario("p", "removed").unwrap();
+        let refusals = scenario_service::apply_scenario_to_default(&store, "p").unwrap();
+        assert!(refusals.is_empty(), "{refusals:?}");
+
+        assert_eq!(recorded_tools(&store, "kept"), ["agent_a", "agent_b"]);
+        assert!(dir_a.join("kept").exists());
+        assert!(dir_b.join("kept").exists());
+        assert_eq!(recorded_tools(&store, "turned-off"), ["agent_b"]);
+        assert!(!dir_a.join("turned-off").exists());
+        assert!(dir_b.join("turned-off").exists());
+        assert!(recorded_tools(&store, "removed").is_empty());
+        assert!(!dir_a.join("removed").exists());
+        assert!(!dir_b.join("removed").exists());
+        assert_eq!(recorded_tools(&store, "outside"), ["agent_a"]);
+        assert!(dir_a.join("outside").exists());
+    }
+
+    /// Turning one agent off must not delete the directory another agent of
+    /// the same skill still reads.
+    #[test]
+    fn reapplying_after_turning_off_one_agent_keeps_the_shared_directory() {
+        let (_tmp, store, target) = shared_dir_with_one_skill();
+        add_active_preset(&store, &["s1"]);
+        let refusals = scenario_service::apply_scenario_to_default(&store, "p").unwrap();
+        assert!(refusals.is_empty(), "{refusals:?}");
+        assert_eq!(recorded_tools(&store, "s1"), ["agent_a", "agent_b"]);
+
+        store
+            .set_scenario_skill_tool_enabled("p", "s1", "agent_a", false)
+            .unwrap();
+        let refusals = scenario_service::apply_scenario_to_default(&store, "p").unwrap();
+        assert!(refusals.is_empty(), "{refusals:?}");
+
+        assert_eq!(recorded_tools(&store, "s1"), ["agent_b"]);
+        assert_eq!(
+            fs::read_to_string(target.join("unique.txt")).unwrap(),
+            "library"
+        );
+    }
+
+    /// The Library reads every member's agent choices in one call. A missing
+    /// row reads as chosen, and reading writes no rows.
+    #[test]
+    fn preset_skill_tools_reads_choices_without_seeding() {
+        let tmp = tempdir().unwrap();
+        let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
+        let dir_a = tmp.path().join("agent-a");
+        let dir_b = tmp.path().join("agent-b");
+        fs::create_dir_all(&dir_a).unwrap();
+        fs::create_dir_all(&dir_b).unwrap();
+        configure_custom_tools(&store, &[("agent_a", &dir_a), ("agent_b", &dir_b)]);
+        let central = tmp.path().join("central");
+        for id in ["s1", "s2", "s3"] {
+            store
+                .insert_skill(&sample_skill(id, id, &central.join(id)))
+                .unwrap();
+        }
+        add_active_preset(&store, &["s1", "s2"]);
+        store
+            .set_scenario_skill_tool_enabled("p", "s1", "agent_b", false)
+            .unwrap();
+
+        let mut tools = scenario_service::preset_skill_enabled_tools(&store, "p").unwrap();
+        for list in tools.values_mut() {
+            list.sort();
+        }
+
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools["s1"], ["agent_a"]);
+        assert_eq!(tools["s2"], ["agent_a", "agent_b"]);
+        assert!(store
+            .get_scenario_skill_tool_toggles("p", "s2")
+            .unwrap()
+            .is_empty());
+        assert!(store.get_all_targets().unwrap().is_empty());
+    }
+
+    /// The agent switch in the Library is curation: it saves the choice and
+    /// leaves the deployment for the next apply.
+    #[test]
+    fn turning_an_agent_off_in_the_active_preset_waits_for_apply() {
+        let repo = deployed_active_preset_repo();
+
+        sync_metadata::with_repo_lock("test", || {
+            repo.store
+                .set_scenario_skill_tool_enabled("active", "s1", "test_agent", false)?;
+            sync_metadata::write_all_from_db_unlocked(&repo.store)
+        })
+        .unwrap();
+        assert!(repo.deployed.exists());
+
+        scenario_service::apply_scenario_to_default(&repo.store, "active").unwrap();
+        assert!(!repo.deployed.exists());
+        restart(&repo.store);
+        assert!(!repo.deployed.exists());
+    }
+
+    /// The Library's Apply button is off exactly when applying would change
+    /// nothing, through every edit the Library makes.
+    #[test]
+    fn apply_button_tracks_every_library_edit() {
+        let tmp = tempdir().unwrap();
+        let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
+        let dir_a = tmp.path().join("agent-a");
+        let dir_b = tmp.path().join("agent-b");
+        fs::create_dir_all(&dir_a).unwrap();
+        fs::create_dir_all(&dir_b).unwrap();
+        configure_custom_tools(&store, &[("agent_a", &dir_a), ("agent_b", &dir_b)]);
+        let central = tmp.path().join("central");
+        for id in ["s1", "s2", "outside"] {
+            let dir = write_skill_dir(&central, id, id);
+            store.insert_skill(&sample_skill(id, id, &dir)).unwrap();
+        }
+        for (id, name) in [("p", "P"), ("other", "Other")] {
+            store
+                .insert_scenario(&ScenarioRecord {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    description: None,
+                    icon: None,
+                    sort_order: 0,
+                    created_at: 1,
+                    updated_at: 1,
+                })
+                .unwrap();
+        }
+        store.add_skill_to_scenario("p", "s1").unwrap();
+        let needs_apply = |store: &SkillStore| scenario_service::preset_needs_apply(store, "p").unwrap();
+        let apply = |store: &SkillStore| {
+            let refusals = scenario_service::apply_scenario_to_default(store, "p").unwrap();
+            assert!(refusals.is_empty(), "{refusals:?}");
+        };
+
+        assert!(needs_apply(&store), "a preset that is not active needs applying");
+        apply(&store);
+        assert!(!needs_apply(&store));
+        assert!(dir_a.join("s1").exists());
+        assert!(dir_b.join("s1").exists());
+
+        // Deployed outside the preset: not the preset's business.
+        sync_skill_to_tool_internal(&store, "outside", "agent_a").unwrap();
+        assert!(!needs_apply(&store));
+
+        store.add_skill_to_scenario("p", "s2").unwrap();
+        assert!(needs_apply(&store), "an added skill waits for apply");
+        apply(&store);
+        assert!(!needs_apply(&store));
+        assert!(dir_a.join("s2").exists());
+
+        store
+            .set_scenario_skill_tool_enabled("p", "s1", "agent_b", false)
+            .unwrap();
+        assert!(needs_apply(&store), "an agent turned off waits for apply");
+        assert!(dir_b.join("s1").exists(), "nothing moves before apply");
+        apply(&store);
+        assert!(!needs_apply(&store));
+        assert!(!dir_b.join("s1").exists());
+        assert!(dir_a.join("s1").exists());
+
+        store
+            .set_scenario_skill_tool_enabled("p", "s1", "agent_b", true)
+            .unwrap();
+        assert!(needs_apply(&store), "an agent turned back on waits for apply");
+        apply(&store);
+        assert!(!needs_apply(&store));
+        assert!(dir_b.join("s1").exists());
+
+        store.remove_skill_from_scenario("p", "s2").unwrap();
+        assert!(needs_apply(&store), "a removed skill waits for apply");
+        apply(&store);
+        assert!(!needs_apply(&store));
+        assert!(!dir_a.join("s2").exists());
+        assert!(!dir_b.join("s2").exists());
+        assert!(dir_a.join("outside").exists());
+
+        store.set_active_scenario("other").unwrap();
+        assert!(needs_apply(&store), "switching away makes it applicable again");
     }
 }

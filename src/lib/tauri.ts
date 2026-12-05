@@ -796,6 +796,17 @@ export const addSkillToPreset = (skillId: string, presetId: string) =>
 export const removeSkillFromPreset = (skillId: string, presetId: string) =>
   invoke<void>("remove_skill_from_preset", { skillId, presetId });
 
+export const setPresetSkills = (presetId: string, skillIds: string[], enabled: boolean) =>
+  invoke<void>("set_preset_skills", { presetId, skillIds, enabled });
+
+/** For each member of the preset, the agent keys it is chosen for. */
+export const getPresetSkillTools = (presetId: string) =>
+  invoke<Record<string, string[]>>("get_preset_skill_tools", { presetId });
+
+/** Whether applying the preset would change anything on disk. */
+export const getPresetNeedsApply = (presetId: string) =>
+  invoke<boolean>("get_preset_needs_apply", { presetId });
+
 export const reorderPresets = (ids: string[]) =>
   invoke<void>("reorder_presets", { ids });
 

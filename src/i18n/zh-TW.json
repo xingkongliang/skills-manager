@@ -476,7 +476,25 @@
     "detail": {
       "notFound": "技能庫中沒有這個技能。",
       "saveBeforeLeaveFailed": "無法儲存 {{files}}。仍停留在此技能，編輯內容不會遺失。"
-    }
+    },
+    "applyPresetDone": "已套用 {{preset}}",
+    "applyPresetHint": "將 {{preset}} 部署到各 Agent。上次套用後關閉的技能和 Agent 會被移除。",
+    "allInFilter": "全部（{{count}}）",
+    "allInFilterHint": "把列表中的所有技能加入 {{preset}}，或全部移出",
+    "allInFilterConfirmTitle": "要批次變更技能嗎？",
+    "allInFilterConfirmAdd": "將 {{count}} 個技能加入 {{preset}}？",
+    "allInFilterConfirmRemove": "將 {{count}} 個技能移出 {{preset}}？",
+    "agentTogglePendingSyncHint": "已在此 Preset 中開啟，但還沒有部署到這個 Agent。套用 Preset 後才會部署。",
+    "agentDot": {
+      "deployed": "已部署",
+      "chosen": "在此 Preset 中開啟",
+      "pending": "已開啟，套用後才會部署",
+      "off": "在此 Preset 中關閉",
+      "notInPreset": "技能不在此 Preset 中",
+      "clickOn": "點擊開啟",
+      "clickOff": "點擊關閉"
+    },
+    "applyPresetUpToDate": "{{preset}} 已套用。開啟或關閉技能或 Agent 後可再次套用。"
   },
   "install": {
     "title": "安裝 Skills",

@@ -154,16 +154,12 @@ function AgentToggleRow({
           {item.badgeLabel}
         </span>
       ) : pending ? (
-        // The switch only flips intent; deploying a pending row is this pill's job.
-        <button
-          type="button"
-          onClick={() => onToggle(item.key, true)}
-          disabled={loading}
+        <span
           title={t("mySkills.agentTogglePendingSyncHint")}
-          className="shrink-0 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[12px] font-medium text-amber-600 transition-colors hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-400"
+          className="shrink-0 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[12px] font-medium text-amber-600 dark:text-amber-400"
         >
           {t("mySkills.agentTogglePendingSync")}
-        </button>
+        </span>
       ) : null}
       <ToggleSwitch
         checked={item.enabled}

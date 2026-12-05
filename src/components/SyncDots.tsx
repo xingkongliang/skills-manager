@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { ChevronUp, Loader2 } from "lucide-react";
+import { ChevronUp } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { ManagedSkill, ToolInfo } from "../lib/tauri";
 import { cn } from "../utils";
 import { AgentIcon } from "./AgentIcon";
 import { hasAgentIcon } from "../lib/agentIcons";
+import { agentToggleState } from "../lib/agentToggleState";
 
 function shortLabel(displayName: string, key: string): string {
   const words = displayName.trim().split(/\s+/).filter(Boolean);
@@ -15,7 +16,7 @@ function shortLabel(displayName: string, key: string): string {
   return word.slice(0, 2).toUpperCase();
 }
 
-type DotState = "synced" | "available" | "orphan";
+type DotState = "synced" | "available" | "orphan" | "chosen" | "pending" | "excluded";
 
 interface Dot {
   key: string;
@@ -40,8 +41,32 @@ interface Props {
    * skill from that agent. The handler receives the next desired state.
    */
   onToggle?: (toolKey: string, enabled: boolean) => void;
-  /** Tool key currently performing a sync/unsync operation; shows a loader on that dot. */
-  pendingKey?: string | null;
+  /**
+   * Preset mode: the dots show the viewed preset's agent choices for this
+   * skill, and `onToggle` edits a choice. `enabledTools` is null when the
+   * skill is not in the preset; its dots are then dimmed and inert.
+   */
+  presetChoice?: {
+    enabledTools: ReadonlySet<string> | null;
+    /** Only the active preset deploys, so only there is "chosen" pending. */
+    showPendingSync: boolean;
+  };
+}
+
+function presetDotState(
+  key: string,
+  deployed: boolean,
+  presetChoice: NonNullable<Props["presetChoice"]>
+): DotState {
+  if (!presetChoice.enabledTools) return "excluded";
+  const state = agentToggleState(
+    { enabled: presetChoice.enabledTools.has(key), deployed },
+    presetChoice.showPendingSync
+  );
+  if (state === "deployed") return "synced";
+  if (state === "pending") return "pending";
+  if (state === "enabled") return "chosen";
+  return "available";
 }
 
 export function SyncDots({
@@ -52,7 +77,7 @@ export function SyncDots({
   className,
   includeOrphan = false,
   onToggle,
-  pendingKey,
+  presetChoice,
 }: Props) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
@@ -63,7 +88,9 @@ export function SyncDots({
   const dots: Dot[] = activeTools.map((tool) => ({
     key: tool.key,
     displayName: tool.display_name,
-    state: syncedKeys.has(tool.key) ? "synced" : "available",
+    state: presetChoice
+      ? presetDotState(tool.key, syncedKeys.has(tool.key), presetChoice)
+      : syncedKeys.has(tool.key) ? "synced" : "available",
   }));
 
   if (includeOrphan) {
@@ -88,45 +115,71 @@ export function SyncDots({
 
   const iconStateClass: Record<DotState, string> = {
     synced: "bg-surface",
+    chosen: "bg-surface",
+    pending: "ring-1 ring-inset ring-amber-500/60 bg-surface",
     available: "bg-surface opacity-45",
+    excluded: "bg-surface opacity-20",
     orphan: "ring-1 ring-inset ring-amber-500/60 bg-surface",
   };
 
   const textStateClass: Record<DotState, string> = {
     synced: "border-transparent bg-[var(--color-text-primary)] text-[var(--color-bg)]",
+    chosen: "border-transparent bg-[var(--color-text-primary)] text-[var(--color-bg)]",
+    pending: "border border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400",
     available: "border border-border-subtle bg-surface-hover text-faint",
+    excluded: "border border-border-subtle bg-surface-hover text-faint opacity-50",
     orphan: "border border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400",
   };
 
-  const stateTitle: Record<DotState, string> = {
-    synced: " · synced",
-    available: "",
-    orphan: " · synced · agent unavailable",
-  };
+  const stateTitle: Record<DotState, string> = presetChoice
+    ? {
+        synced: ` · ${t("mySkills.agentDot.deployed")}`,
+        chosen: ` · ${t("mySkills.agentDot.chosen")}`,
+        pending: ` · ${t("mySkills.agentDot.pending")}`,
+        available: ` · ${t("mySkills.agentDot.off")}`,
+        excluded: ` · ${t("mySkills.agentDot.notInPreset")}`,
+        orphan: "",
+      }
+    : {
+        synced: " · synced",
+        chosen: "",
+        pending: "",
+        available: "",
+        excluded: "",
+        orphan: " · synced · agent unavailable",
+      };
 
-  const clickHint: Record<DotState, string> = {
-    synced: ` · ${t("mySkills.targetClickUninstall")}`,
-    available: ` · ${t("mySkills.targetClickInstall")}`,
-    orphan: ` · ${t("mySkills.targetClickUninstall")}`,
-  };
+  const clickHint: Record<DotState, string> = presetChoice
+    ? {
+        synced: ` · ${t("mySkills.agentDot.clickOff")}`,
+        chosen: ` · ${t("mySkills.agentDot.clickOff")}`,
+        pending: ` · ${t("mySkills.agentDot.clickOff")}`,
+        available: ` · ${t("mySkills.agentDot.clickOn")}`,
+        excluded: "",
+        orphan: "",
+      }
+    : {
+        synced: ` · ${t("mySkills.targetClickUninstall")}`,
+        chosen: "",
+        pending: "",
+        available: ` · ${t("mySkills.targetClickInstall")}`,
+        excluded: "",
+        orphan: ` · ${t("mySkills.targetClickUninstall")}`,
+      };
 
   return (
     <div className={cn("flex items-center gap-[2px]", onToggle && expanded && "max-w-[160px] flex-wrap", className)}>
       {visible.map((dot) => {
         const useIcon = hasAgentIcon(dot.key);
-        const isPending = pendingKey === dot.key;
-        const interactive = !!onToggle && !isPending;
-        const title = `${dot.displayName}${stateTitle[dot.state]}${onToggle ? clickHint[dot.state] : ""}`;
+        const clickable = !!onToggle && dot.state !== "excluded";
+        const title = `${dot.displayName}${stateTitle[dot.state]}${clickable ? clickHint[dot.state] : ""}`;
         const baseClass = cn(
           "inline-flex shrink-0 select-none items-center justify-center overflow-hidden rounded-[4px] transition-colors",
           dim,
           useIcon ? iconStateClass[dot.state] : cn("border font-mono font-medium tracking-tight", textStateClass[dot.state]),
-          interactive && "cursor-pointer hover:ring-1 hover:ring-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
-          isPending && "opacity-70",
+          clickable && "cursor-pointer hover:ring-1 hover:ring-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
         );
-        const content = isPending ? (
-          <Loader2 className="h-3 w-3 animate-spin text-muted" />
-        ) : useIcon ? (
+        const content = useIcon ? (
           <AgentIcon
             agentKey={dot.key}
             className="h-full w-full rounded-[4px] border-0 bg-transparent"
@@ -135,18 +188,17 @@ export function SyncDots({
           shortLabel(dot.displayName, dot.key)
         );
 
-        if (onToggle) {
+        if (clickable) {
           return (
             <button
               type="button"
               key={dot.key}
               title={title}
               aria-label={title}
-              disabled={isPending}
               onClick={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                onToggle(dot.key, dot.state === "available");
+                onToggle?.(dot.key, dot.state === "available");
               }}
               className={baseClass}
             >
