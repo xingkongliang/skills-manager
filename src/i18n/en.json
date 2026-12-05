@@ -3,6 +3,9 @@
     "name": "Skills Manager"
   },
   "sidebar": {
+    "resizeApp": "Resize app sidebar",
+    "resizeFiles": "Resize files pane",
+    "resizeDetails": "Resize details pane",
     "dashboard": "Dashboard",
     "mySkills": "Library",
     "globalWorkspace": "Global Workspace",
@@ -809,10 +812,6 @@
     "trayIconOffHint": "Tray icon is hidden, so closing the window will quit the app.",
     "editor": {
       "title": "Document editor",
-      "saveModeLabel": "Saving",
-      "saveModeDesc": "Autosave writes edits shortly after you stop typing; manual waits for Save or Ctrl+S",
-      "saveModeAuto": "Autosave",
-      "saveModeManual": "Manual",
       "viewModeLabel": "Open documents in",
       "viewModeDesc": "The view a skill document starts in"
     }
@@ -1225,13 +1224,11 @@
       "noneUnsaved": "No unsaved changes"
     },
     "save": {
-      "autosave": "Autosave",
       "saving": "Saving…",
-      "saved": "Saved",
       "unsaved": "Unsaved",
       "failed": "Save failed",
       "conflict": "Conflict",
-      "discard": "Discard unsaved changes",
+      "discard": "Discard changes",
       "shortcut": "Save (Ctrl+S)",
       "restoredDraft": "Restored the unsaved changes you left in this document.",
       "closedConflict": "A closed document changed on disk before your edits could be saved. Reopen it to resolve the conflict.",

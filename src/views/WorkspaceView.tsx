@@ -18,7 +18,6 @@ import {
   Unlink,
   Upload,
   CloudOff,
-  FolderOpen,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -29,10 +28,10 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { PresetBar } from "../components/PresetBar";
 import { AgentIcon } from "../components/AgentIcon";
 import { DetailSheet } from "../components/DetailSheet";
-import { DetailEmptyPaper } from "../components/DetailPaper";
-import { DocumentPanel } from "../components/markdown/DocumentPanel";
+import { DetailEmptyState } from "../components/DetailEmptyState";
 import { MarkdownWorkbench } from "../components/markdown/MarkdownWorkbench";
-import { DocumentUnavailablePaper } from "../components/markdown/DocumentUnavailablePaper";
+import { usePreloadMarkdownEditor } from "../components/markdown/markdownEditorModules";
+import { DocumentUnavailableState } from "../components/markdown/DocumentUnavailableState";
 import { documentLoadFailure, type DocumentLoadFailure } from "../components/markdown/documentLoadFailure";
 import { useDebouncedRefresh } from "../hooks/useDebouncedRefresh";
 import { useMarkdownPreferences } from "../hooks/useMarkdownPreferences";
@@ -245,6 +244,7 @@ function getLocalStatusMeta(t: (key: string) => string, status: ProjectSkill["sy
 }
 
 export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
+  usePreloadMarkdownEditor();
   const { agentKey } = useParams<{ agentKey?: string }>();
   const navigate = useNavigate();
   const { t } = useTranslation();
@@ -1238,15 +1238,13 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
       <DetailSheet
         open={!!localDetailSkill}
         title={localDetailSkill?.name ?? ""}
-        icon={<FolderOpen className="h-[18px] w-[18px]" />}
         subtitle={
           // The folder is usually named after the skill; repeating the title says nothing.
           localDetailSkill && localDetailSkill.relative_path !== localDetailSkill.name ? (
             <span className="font-mono">{localDetailSkill.relative_path}</span>
           ) : null
         }
-        description={localDetailSkill?.description}
-        meta={
+        actions={
           localDetailSkill ? (
             <span className={cn("inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium", getLocalStatusMeta(t, localDetailSkill.sync_status).className)}>
               {getLocalStatusMeta(t, localDetailSkill.sync_status).label}
@@ -1254,40 +1252,40 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
           ) : null
         }
         navigation={
-          localDetailSkill ? (
-            <DocumentPanel
-              collapsed={markdownPreferences.panelCollapsed}
-              onToggleCollapse={() => setMarkdownPreferences({ panelCollapsed: !markdownPreferences.panelCollapsed })}
-              copies={[
-                {
-                  id: "local",
-                  label: t("markdown.panel.thisCopy"),
-                  icon: "local",
-                  readOnly: localDocTarget?.readOnly ?? false,
-                  active: !localDetailSkill.center_skill_id || localSelectedCopy === "local",
-                  onSelect: () => setLocalSelectedCopy("local"),
-                },
-                ...(localDetailSkill.center_skill_id
-                  ? [
-                      {
-                        id: "center",
-                        label: t("markdown.panel.libraryCopy"),
-                        icon: "library" as const,
-                        disabled: localCenterDocLoading,
-                        active: localSelectedCopy === "center",
-                        onSelect: () => setLocalSelectedCopy("center"),
-                      },
-                    ]
-                  : []),
-              ]}
-            />
-          ) : undefined
+          localDetailSkill
+            ? {
+                collapsed: markdownPreferences.panelCollapsed,
+                onToggleCollapse: () => setMarkdownPreferences({ panelCollapsed: !markdownPreferences.panelCollapsed }),
+                copies: [
+                  {
+                    id: "local",
+                    label: t("markdown.panel.thisCopy"),
+                    icon: "local",
+                    readOnly: localDocTarget?.readOnly ?? false,
+                    active: !localDetailSkill.center_skill_id || localSelectedCopy === "local",
+                    onSelect: () => setLocalSelectedCopy("local"),
+                  },
+                  ...(localDetailSkill.center_skill_id
+                    ? [
+                        {
+                          id: "center",
+                          label: t("markdown.panel.libraryCopy"),
+                          icon: "library" as const,
+                          disabled: localCenterDocLoading,
+                          active: localSelectedCopy === "center",
+                          onSelect: () => setLocalSelectedCopy("center"),
+                        },
+                      ]
+                    : []),
+                ],
+              }
+            : undefined
         }
         onClose={() => setLocalDetailSkill(null)}
       >
         {localDetailSkill?.center_skill_id && localSelectedCopy === "center" ? (
           localCenterDocLoading ? (
-            <DetailEmptyPaper loading text={t("common.loading")} />
+            <DetailEmptyState text={t("common.loading")} />
           ) : localCenterDocContent !== null ? (
             <MarkdownWorkbench
               key={`center:${localDetailSkill.center_skill_id}`}
@@ -1315,17 +1313,17 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
                 loading: localDocLoading,
                 unavailable:
                   localDocFailure === "too_large"
-                    ? <DocumentUnavailablePaper failure={localDocFailure} />
+                    ? <DocumentUnavailableState failure={localDocFailure} />
                     : undefined,
               }}
             />
           ) : localCenterDocFailure === "too_large" ? (
-            <DocumentUnavailablePaper failure={localCenterDocFailure} />
+            <DocumentUnavailableState failure={localCenterDocFailure} />
           ) : (
-            <DetailEmptyPaper icon={CloudOff} text={t("mySkills.sourceDiffUnavailable")} />
+            <DetailEmptyState icon={CloudOff} text={t("mySkills.sourceDiffUnavailable")} />
           )
         ) : localDocLoading ? (
-          <DetailEmptyPaper loading text={t("common.loading")} />
+          <DetailEmptyState text={t("common.loading")} />
         ) : localDocContent !== null && localDetailSkill && currentTool ? (
           <MarkdownWorkbench
             key={`agent:${currentTool.key}:${localDetailSkill.relative_path}`}
@@ -1362,14 +1360,14 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
                     loading: localCenterDocLoading,
                     unavailable:
                       localCenterDocFailure === "too_large"
-                        ? <DocumentUnavailablePaper failure={localCenterDocFailure} />
+                      ? <DocumentUnavailableState failure={localCenterDocFailure} />
                         : undefined,
                   }
                 : undefined
             }
           />
         ) : (
-          <DocumentUnavailablePaper failure={localDocFailure} />
+          <DocumentUnavailableState failure={localDocFailure} />
         )}
       </DetailSheet>
 

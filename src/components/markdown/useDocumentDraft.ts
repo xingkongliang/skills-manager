@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import i18n from "i18next";
 import { toast } from "sonner";
-import type { MarkdownSaveMode } from "../../hooks/useMarkdownPreferences";
 import { decodeText, encodeText, type TextCodec } from "./markdownSource";
 
 export type DocumentSaveResult = { status: "saved"; contents: string } | { status: "conflict"; current: string };
@@ -10,8 +9,6 @@ export type DocumentSaveResult = { status: "saved"; contents: string } | { statu
 export type DocumentSaveFn = (expected: string, contents: string) => Promise<DocumentSaveResult>;
 
 export type DraftStatus = "idle" | "saving" | "saved" | "error" | "conflict";
-
-const AUTOSAVE_DELAY_MS = 800;
 
 interface StashedDraft {
   baselineRaw: string;
@@ -29,7 +26,6 @@ interface Options {
   /** Original file text, including its BOM and line endings. */
   content: string;
   save?: DocumentSaveFn;
-  saveMode: MarkdownSaveMode;
   onSaved?: (contents: string) => void;
 }
 
@@ -51,11 +47,10 @@ export interface DocumentDraft {
 }
 
 /** Tracks a document draft across saves, reloads, and conflicts. */
-export function useDocumentDraft({ documentKey, content, save, saveMode, onSaved }: Options): DocumentDraft {
+export function useDocumentDraft({ documentKey, content, save, onSaved }: Options): DocumentDraft {
   const [initial] = useState(() => {
     const decoded = decodeText(content);
     const stash = stashedDrafts.get(documentKey);
-    stashedDrafts.delete(documentKey);
     const restored = !!stash && !!save && stash.text !== decoded.text;
     const conflict = restored && stash.baselineRaw !== content ? content : null;
     return { decoded, restored, conflict, text: restored ? stash.text : decoded.text };
@@ -74,11 +69,11 @@ export function useDocumentDraft({ documentKey, content, save, saveMode, onSaved
   const savedTextRef = useRef(initial.decoded.text);
   const conflictRef = useRef<string | null>(initial.conflict);
   const savingRef = useRef(false);
-  const pendingRef = useRef(false);
+  const pendingRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
-  const latest = useRef({ save, onSaved, saveMode, documentKey });
+  const latest = useRef({ save, onSaved, documentKey });
   useLayoutEffect(() => {
-    latest.current = { save, onSaved, saveMode, documentKey };
+    latest.current = { save, onSaved, documentKey };
   });
 
   const setText = useCallback((next: string) => {
@@ -100,24 +95,18 @@ export function useDocumentDraft({ documentKey, content, save, saveMode, onSaved
     }
   }, []);
 
-  const runSave = useCallback(async () => {
+  const runSave = useCallback(async (draft = textRef.current) => {
     const saveFn = latest.current.save;
     if (!saveFn || conflictRef.current !== null) return;
     if (savingRef.current) {
-      pendingRef.current = true;
+      pendingRef.current = draft;
       return;
     }
-    const draft = textRef.current;
     if (draft === savedTextRef.current) return;
     savingRef.current = true;
     if (mountedRef.current) setStatus("saving");
     const key = latest.current.documentKey;
     const expected = baselineRawRef.current;
-    const keepClosedDraft = (message: string) => {
-      if (mountedRef.current) return;
-      stashedDrafts.set(key, { baselineRaw: expected, text: textRef.current });
-      toast.error(message);
-    };
     try {
       const result = await saveFn(expected, encodeText(draft, codecRef.current));
       if (result.status === "saved") {
@@ -135,22 +124,23 @@ export function useDocumentDraft({ documentKey, content, save, saveMode, onSaved
         if (mountedRef.current) {
           setConflict(result.current);
           setStatus("conflict");
+        } else {
+          toast.error(i18n.t("markdown.save.closedConflict"));
         }
-        keepClosedDraft(i18n.t("markdown.save.closedConflict"));
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String((err as { message?: string })?.message ?? err);
       if (mountedRef.current) {
         setStatus("error");
         setError(message);
+      } else {
+        toast.error(i18n.t("markdown.save.closedFailed", { error: message }));
       }
-      keepClosedDraft(i18n.t("markdown.save.closedFailed", { error: message }));
     } finally {
       savingRef.current = false;
-      if (pendingRef.current) {
-        pendingRef.current = false;
-        if (textRef.current !== savedTextRef.current) void runSave();
-      }
+      const pending = pendingRef.current;
+      pendingRef.current = null;
+      if (pending !== null) void runSave(pending);
     }
   }, [applyBaseline]);
 
@@ -174,28 +164,17 @@ export function useDocumentDraft({ documentKey, content, save, saveMode, onSaved
   }, [content, applyBaseline]);
 
   const dirty = text !== savedText;
-  const canSave = !!save;
-
-  // After a failed autosave, wait for the next edit before retrying.
-  useEffect(() => {
-    if (saveMode !== "auto" || !dirty || conflict !== null || !canSave || status === "error") return;
-    const timer = window.setTimeout(() => void runSave(), AUTOSAVE_DELAY_MS);
-    return () => window.clearTimeout(timer);
-  }, [text, dirty, saveMode, conflict, canSave, status, runSave]);
 
   useEffect(() => {
     mountedRef.current = true;
+    stashedDrafts.delete(latest.current.documentKey);
     return () => {
       mountedRef.current = false;
-      const { save: saveFn, saveMode: mode, documentKey: key } = latest.current;
-      if (!saveFn || textRef.current === savedTextRef.current) return;
-      if (mode === "auto" && conflictRef.current === null) {
-        void runSave();
-      } else {
-        stashedDrafts.set(key, { baselineRaw: baselineRawRef.current, text: textRef.current });
-      }
+      const { save: saveFn, documentKey: key } = latest.current;
+      if (!saveFn || (!savingRef.current && textRef.current === savedTextRef.current)) return;
+      stashedDrafts.set(key, { baselineRaw: baselineRawRef.current, text: textRef.current });
     };
-  }, [runSave]);
+  }, []);
 
   const discard = useCallback(() => {
     textRef.current = savedTextRef.current;

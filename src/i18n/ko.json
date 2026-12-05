@@ -3,6 +3,9 @@
     "name": "Skills Manager"
   },
   "sidebar": {
+    "resizeApp": "사이드바 너비 조절",
+    "resizeFiles": "파일 창 너비 조절",
+    "resizeDetails": "세부 정보 창 너비 조절",
     "dashboard": "대시보드",
     "mySkills": "라이브러리",
     "globalWorkspace": "전역 워크스페이스",

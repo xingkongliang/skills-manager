@@ -542,22 +542,16 @@ fn list_skill_files_in(dir: &Path) -> Vec<SkillFileDto> {
         .collect()
 }
 
-/// Reads only a file the content enumeration returned, looked up by exact
-/// `relative_path`. The requested string is never joined onto the directory,
-/// so `../`, absolute paths and symlinks out of the skill (the walk does not
-/// follow them) cannot be reached.
 fn read_skill_file_in(dir: &Path, relative_path: &str) -> Result<SkillFileContentDto, AppError> {
-    let entry = crate::core::content_hash::list_content_files(dir)
-        .into_iter()
-        .find(|entry| entry.relative_path == relative_path)
+    let path = crate::core::content_hash::find_content_file(dir, relative_path)
         .ok_or_else(|| AppError::not_found(format!("File not found in skill: {relative_path}")))?;
-    let too_large = std::fs::metadata(&entry.path)
+    let too_large = std::fs::metadata(&path)
         .map(|m| m.len() > file_edit::MAX_EDIT_BYTES as u64)
         .unwrap_or(false);
     let (kind, text) = if too_large {
         ("too_large", None)
     } else {
-        let bytes = std::fs::read(&entry.path)
+        let bytes = std::fs::read(&path)
             .map_err(|e| AppError::io(format!("Failed to read {relative_path}: {e}")))?;
         if bytes.len() > file_edit::MAX_EDIT_BYTES {
             ("too_large", None)
@@ -566,7 +560,7 @@ fn read_skill_file_in(dir: &Path, relative_path: &str) -> Result<SkillFileConten
         }
     };
     Ok(SkillFileContentDto {
-        relative_path: entry.relative_path,
+        relative_path: relative_path.to_string(),
         content_kind: kind.into(),
         text,
     })
@@ -631,17 +625,15 @@ pub fn write_skill_file_by_id(
 }
 
 fn editable_skill_file_in(dir: &Path, relative_path: &str) -> Result<PathBuf, AppError> {
-    let entry = crate::core::content_hash::list_content_files(dir)
-        .into_iter()
-        .find(|entry| entry.relative_path == relative_path)
+    let path = crate::core::content_hash::find_content_file(dir, relative_path)
         .ok_or_else(|| AppError::not_found(format!("File not found in skill: {relative_path}")))?;
-    let size = std::fs::metadata(&entry.path)?.len();
+    let size = std::fs::metadata(&path)?.len();
     if size > file_edit::MAX_EDIT_BYTES as u64 {
         return Err(AppError::too_large(format!(
             "File is too large to edit: {relative_path}"
         )));
     }
-    Ok(entry.path)
+    Ok(path)
 }
 
 /// Holds the repository lock through the save and copy refresh so overlapping saves cannot reorder the copies.
@@ -751,10 +743,9 @@ pub(crate) fn workspace_document_read_only_reason(
     allowed_roots: &[PathBuf],
 ) -> Result<Option<String>, AppError> {
     let canonical = std::fs::canonicalize(path)?;
-    Ok(match workspace_document_home(store, &canonical, allowed_roots)? {
-        WorkspaceDocumentHome::Outside => Some(OUTSIDE_WORKSPACE_MESSAGE.to_string()),
-        _ => None,
-    })
+    let writable = workspace_contains_document(&canonical, allowed_roots)
+        || library_skill_containing(store, &canonical)?.is_some();
+    Ok((!writable).then(|| OUTSIDE_WORKSPACE_MESSAGE.to_string()))
 }
 
 const OUTSIDE_WORKSPACE_MESSAGE: &str =
@@ -774,15 +765,18 @@ fn workspace_document_home(
     if let Some(skill) = library_skill_containing(store, canonical)? {
         return Ok(WorkspaceDocumentHome::Library(skill));
     }
-    let inside_allowed_root = allowed_roots.iter().any(|root| {
-        std::fs::canonicalize(root)
-            .map(|root| canonical.starts_with(root))
-            .unwrap_or(false)
-    });
-    Ok(if inside_allowed_root {
+    Ok(if workspace_contains_document(canonical, allowed_roots) {
         WorkspaceDocumentHome::Workspace
     } else {
         WorkspaceDocumentHome::Outside
+    })
+}
+
+fn workspace_contains_document(canonical: &Path, allowed_roots: &[PathBuf]) -> bool {
+    allowed_roots.iter().any(|root| {
+        std::fs::canonicalize(root)
+            .map(|root| canonical.starts_with(root))
+            .unwrap_or(false)
     })
 }
 
@@ -5907,6 +5901,8 @@ mod tests {
     #[test]
     fn read_skill_file_only_reads_listed_paths() {
         let (tmp, skill) = skill_files_fixture();
+        fs::create_dir_all(skill.join(".git")).unwrap();
+        fs::write(skill.join(".git/notes.md"), "ignored").unwrap();
         let outside = tmp.path().join("secret.txt");
         let absolute = outside.to_string_lossy().into_owned();
         for path in [
@@ -5914,6 +5910,9 @@ mod tests {
             "references/../../secret.txt",
             absolute.as_str(),
             "./SKILL.md",
+            "SKILL.MD",
+            "references//notes.md",
+            ".git/notes.md",
             "references",
             "missing.md",
         ] {
@@ -5934,6 +5933,24 @@ mod tests {
             .iter()
             .all(|f| f.relative_path != "link.txt"));
         assert!(read_skill_file_in(&skill, "link.txt").is_err());
+    }
+
+    #[test]
+    fn read_skill_file_uses_content_scope_for_directory_links() {
+        let (tmp, skill) = skill_files_fixture();
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("notes.md"), "outside").unwrap();
+        link_dir(&outside, &skill.join("linked-dir"));
+        let linked_root = tmp.path().join("linked-root");
+        link_dir(&skill, &linked_root);
+
+        assert!(list_skill_files_in(&skill)
+            .iter()
+            .all(|f| f.relative_path != "linked-dir/notes.md"));
+        assert!(read_skill_file_in(&skill, "linked-dir/notes.md").is_err());
+        let notes = read_skill_file_in(&linked_root, "references/notes.md").unwrap();
+        assert_eq!(notes.text.as_deref(), Some("notes"));
     }
 
     fn hash_of(dir: &Path) -> String {

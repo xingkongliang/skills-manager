@@ -45,7 +45,7 @@ function getSyncHealthIndicator(health: SyncHealth, skillCount: number): { color
   return null;
 }
 
-export function Sidebar() {
+export function Sidebar({ id, width }: { id: string; width: number }) {
   const { t } = useTranslation();
   const location = useLocation();
   const navigate = useNavigate();
@@ -382,7 +382,11 @@ export function Sidebar() {
 
   return (
     <>
-      <div className="w-[220px] flex-shrink-0 bg-bg-secondary border-r border-border-subtle h-full flex flex-col select-none relative z-10">
+      <div
+        id={id}
+        style={{ width }}
+        className="flex-shrink-0 bg-bg-secondary border-r border-border-subtle h-full flex flex-col select-none relative z-10"
+      >
         {/* Only macOS needs the extra 28px for overlaid window controls. */}
         <div className={cn("shrink-0", IS_MACOS ? "h-[38px]" : "h-2.5")} />
         {/* App logo — follows the platform's title-bar spacing. */}

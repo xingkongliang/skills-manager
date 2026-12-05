@@ -7,7 +7,6 @@ import {
   FileText,
   Folder,
   FolderOpen,
-  Loader2,
   Lock,
   PanelLeftClose,
   PanelLeftOpen,
@@ -39,6 +38,7 @@ export interface DocumentPanelFiles {
 }
 
 export interface DocumentPanelProps {
+  id?: string;
   collapsed: boolean;
   onToggleCollapse: () => void;
   files?: DocumentPanelFiles;
@@ -57,7 +57,7 @@ function CopyIcon({ icon, className }: { icon: DocumentPanelCopy["icon"]; classN
 }
 
 /** Collapsible left-hand navigator for a skill's files and copies inside DetailSheet. */
-export function DocumentPanel({ collapsed, onToggleCollapse, files, copies = [] }: DocumentPanelProps) {
+export function DocumentPanel({ id, collapsed, onToggleCollapse, files, copies = [] }: DocumentPanelProps) {
   const { t } = useTranslation();
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(() => new Set());
   const fileList = files?.files ?? null;
@@ -80,6 +80,7 @@ export function DocumentPanel({ collapsed, onToggleCollapse, files, copies = [] 
   if (collapsed) {
     return (
       <nav
+        id={id}
         aria-label={t("markdown.panel.title")}
         data-panel-collapsed="true"
         className="flex w-10 shrink-0 flex-col items-center gap-1 border-r border-border-subtle bg-surface py-2.5"
@@ -200,9 +201,10 @@ export function DocumentPanel({ collapsed, onToggleCollapse, files, copies = [] 
 
   return (
     <nav
+      id={id}
       aria-label={t("markdown.panel.title")}
       data-panel-collapsed="false"
-      className="flex w-[208px] shrink-0 flex-col border-r border-border-subtle bg-surface"
+      className="flex w-full min-w-0 flex-col border-r border-border-subtle bg-surface"
     >
       <div className="flex items-center justify-between gap-2 border-b border-border-faint px-3 py-2">
         <span className="truncate text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
@@ -263,10 +265,7 @@ export function DocumentPanel({ collapsed, onToggleCollapse, files, copies = [] 
                   <FileText className="h-3.5 w-3.5 shrink-0 text-muted" />
                   <span className="min-w-0 flex-1 truncate font-mono">{files.mainFilename}</span>
                 </button>
-                <div className="flex items-center gap-1.5 px-2 py-1 text-[11px] text-muted">
-                  <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
-                  <span>{t("common.loading")}</span>
-                </div>
+                <div className="px-2 py-1 text-[11px] text-muted">{t("common.loading")}</div>
               </div>
             ) : tree.length === 0 ? (
               <div className="flex items-center gap-1.5 px-2 py-1 text-[12px] text-muted">

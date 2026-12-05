@@ -3,6 +3,9 @@
     "name": "Skills Manager"
   },
   "sidebar": {
+    "resizeApp": "調整應用程式側欄寬度",
+    "resizeFiles": "調整檔案面板寬度",
+    "resizeDetails": "調整詳細資料面板寬度",
     "dashboard": "Dashboard",
     "mySkills": "技能庫",
     "globalWorkspace": "全域工作區",

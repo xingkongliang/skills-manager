@@ -1,12 +1,10 @@
 import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
-  Check,
   CloudOff,
   Code2,
   FileDiff,
   GitCompare,
-  Loader2,
   Lock,
   RotateCcw,
   Save,
@@ -14,15 +12,16 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../utils";
-import { DetailEmptyState } from "../DetailPaper";
+import { DetailEmptyState } from "../DetailEmptyState";
 import { useMarkdownPreferences, type MarkdownViewMode } from "../../hooks/useMarkdownPreferences";
 import { MarkdownDiffView } from "./MarkdownDiffView";
 import { FrontmatterCard } from "./FrontmatterCard";
+import { loadRichMarkdownEditor, loadSourceEditor } from "./markdownEditorModules";
 import { isMarkdownPath, parseEditableFrontmatter, splitFrontmatter } from "./markdownSource";
-import { useDocumentDraft, type DocumentSaveFn } from "./useDocumentDraft";
+import { useDocumentDraft, type DocumentSaveFn, type DraftStatus } from "./useDocumentDraft";
 
-const SourceEditor = lazy(() => import("./SourceEditor"));
-const RichMarkdownEditor = lazy(() => import("./RichMarkdownEditor"));
+const SourceEditor = lazy(loadSourceEditor);
+const RichMarkdownEditor = lazy(loadRichMarkdownEditor);
 
 export interface DocumentComparison {
   /** Tab label shown in the mode bar, e.g. "vs Library". */
@@ -78,7 +77,7 @@ export function MarkdownWorkbench({
   const [preferences, setPreferences] = useMarkdownPreferences();
   const markdown = isMarkdownPath(filename);
   const editable = !!save;
-  const draft = useDocumentDraft({ documentKey, content, save, saveMode: preferences.saveMode, onSaved });
+  const draft = useDocumentDraft({ documentKey, content, save, onSaved });
   const [changesBase, setChangesBase] = useState<"opened" | "saved">("opened");
 
   const hasComparison = !!comparison;
@@ -162,6 +161,8 @@ export function MarkdownWorkbench({
     }
   };
 
+  const canCommitOrDiscard = draft.dirty && !draft.saving && draft.conflict === null;
+
   let bodyContent: ReactNode;
   if (mode === "editor") {
     const lead = /^\n*/.exec(body)?.[0] ?? "";
@@ -176,7 +177,7 @@ export function MarkdownWorkbench({
             className="mx-4 mt-3 mb-2"
           />
         )}
-        <Suspense fallback={<DetailEmptyState loading text={t("common.loading")} />}>
+        <Suspense fallback={<DetailEmptyState text={t("common.loading")} />}>
           <RichMarkdownEditor
             value={body.slice(lead.length)}
             readOnly={!editable}
@@ -196,14 +197,14 @@ export function MarkdownWorkbench({
     );
   } else if (mode === "source") {
     bodyContent = (
-      <Suspense fallback={<DetailEmptyState loading text={t("common.loading")} />}>
+      <Suspense fallback={<DetailEmptyState text={t("common.loading")} />}>
         <SourceEditor
           value={draft.text}
           onChange={draft.setText}
           onSave={draft.saveNow}
           readOnly={!editable}
           filename={filename}
-          className="flex-1 rounded-b-xl"
+          className="flex-1"
         />
       </Suspense>
     );
@@ -211,22 +212,33 @@ export function MarkdownWorkbench({
     const base = changesBase === "opened" ? draft.openedText : draft.savedText;
     bodyContent = (
       <div className="flex-1 p-4">
-        <div role="tablist" className="app-segmented mb-3 w-fit">
-          {(["opened", "saved"] as const).map((key) => (
-            <button
-              key={key}
-              type="button"
-              role="tab"
-              aria-selected={changesBase === key}
-              onClick={() => setChangesBase(key)}
-              className={cn(
-                "app-segmented-button px-2.5 py-1 text-[12px]",
-                changesBase === key && "app-segmented-button-active"
-              )}
-            >
-              {t(key === "opened" ? "markdown.changes.sinceOpened" : "markdown.changes.unsaved")}
-            </button>
-          ))}
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div role="tablist" className="app-segmented w-fit">
+            {(["opened", "saved"] as const).map((key) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={changesBase === key}
+                onClick={() => setChangesBase(key)}
+                className={cn(
+                  "app-segmented-button px-2.5 py-1 text-[12px]",
+                  changesBase === key && "app-segmented-button-active"
+                )}
+              >
+                {t(key === "opened" ? "markdown.changes.sinceOpened" : "markdown.changes.unsaved")}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            disabled={!canCommitOrDiscard}
+            onClick={draft.discard}
+            className="app-button-secondary ml-auto h-7 gap-1.5 px-2.5 py-0 text-[12px]"
+          >
+            <RotateCcw aria-hidden="true" className="h-3.5 w-3.5" />
+            {t("markdown.save.discard")}
+          </button>
         </div>
         <MarkdownDiffView
           original={base}
@@ -242,7 +254,7 @@ export function MarkdownWorkbench({
     bodyContent = (
       <div className="flex-1 p-4">
         {comparison.loading ? (
-          <DetailEmptyState loading text={t("common.loading")} />
+          <DetailEmptyState text={t("common.loading")} />
         ) : comparison.content !== null ? (
           <MarkdownDiffView
             original={comparison.content}
@@ -258,11 +270,8 @@ export function MarkdownWorkbench({
     );
   }
 
-  const manualMode = preferences.saveMode === "manual";
-  const canCommitOrDiscard = draft.dirty && !draft.saving && draft.conflict === null;
-
   return (
-    <div className={cn("app-panel flex flex-1 flex-col shadow-card", className)} onKeyDown={onKeyDown}>
+    <div className={cn("flex flex-1 flex-col bg-surface", className)} onKeyDown={onKeyDown}>
       <div className="flex flex-wrap items-center gap-2 border-b border-border-faint px-3 py-2">
         <div role="tablist" className="app-segmented w-fit">
           {modes.map(({ key, icon: Icon, label, hint }) => (
@@ -291,16 +300,7 @@ export function MarkdownWorkbench({
           {editable ? (
             <>
               <SaveStatus status={draft.status} dirty={draft.dirty} error={draft.error} />
-              <label className="flex cursor-pointer select-none items-center gap-1.5 rounded-md px-1.5 py-1 text-[12px] text-muted hover:text-secondary">
-                <input
-                  type="checkbox"
-                  className="md-task-checkbox"
-                  checked={!manualMode}
-                  onChange={(e) => setPreferences({ saveMode: e.target.checked ? "auto" : "manual" })}
-                />
-                {t("markdown.save.autosave")}
-              </label>
-              {manualMode && (
+              {mode !== "changes" && (
                 <ToolbarIconButton
                   title={t("markdown.save.discard")}
                   disabled={!canCommitOrDiscard}
@@ -309,18 +309,16 @@ export function MarkdownWorkbench({
                   <RotateCcw className="h-3.5 w-3.5" />
                 </ToolbarIconButton>
               )}
-              {(manualMode || draft.status === "error") && (
-                <button
-                  type="button"
-                  disabled={!canCommitOrDiscard}
-                  onClick={draft.saveNow}
-                  title={t("markdown.save.shortcut")}
-                  className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-accent-border bg-accent-dark px-2.5 text-[12px] font-medium text-white transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <Save className="h-3.5 w-3.5" />
-                  {t("common.save")}
-                </button>
-              )}
+              <button
+                type="button"
+                disabled={!canCommitOrDiscard}
+                onClick={draft.saveNow}
+                title={t("markdown.save.shortcut")}
+                className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-accent-border bg-accent-dark px-2.5 text-[12px] font-medium text-white transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Save className="h-3.5 w-3.5" />
+                {t("common.save")}
+              </button>
             </>
           ) : (
             <span className="app-badge py-0.5 text-[11px]" title={readOnlyReason}>
@@ -408,43 +406,30 @@ function ToolbarIconButton({
   );
 }
 
-function SaveStatus({ status, dirty, error }: { status: string; dirty: boolean; error: string | null }) {
+function SaveStatus({ status, dirty, error }: { status: DraftStatus; dirty: boolean; error: string | null }) {
   const { t } = useTranslation();
-  let content: ReactNode = null;
+  const warning = status === "error" || status === "conflict";
+  let label: string | undefined;
   if (status === "saving") {
-    content = (
-      <span className="flex items-center gap-1 text-muted">
-        <Loader2 className="h-3 w-3 animate-spin" />
-        {t("markdown.save.saving")}
-      </span>
-    );
+    label = t("markdown.save.saving");
   } else if (status === "error") {
-    content = (
-      <span className="flex items-center gap-1 text-danger" title={error ?? undefined}>
-        <AlertTriangle className="h-3 w-3" />
-        {t("markdown.save.failed")}
-      </span>
-    );
+    label = t("markdown.save.failed");
   } else if (status === "conflict") {
-    content = <span className="text-danger">{t("markdown.save.conflict")}</span>;
+    label = t("markdown.save.conflict");
   } else if (dirty) {
-    content = (
-      <span className="flex items-center gap-1.5 text-muted">
-        <span className="h-1.5 w-1.5 rounded-full bg-accent-light" />
-        {t("markdown.save.unsaved")}
-      </span>
-    );
-  } else if (status === "saved") {
-    content = (
-      <span className="flex items-center gap-1 text-muted">
-        <Check className="h-3 w-3 text-accent-light" />
-        {t("markdown.save.saved")}
-      </span>
-    );
+    label = t("markdown.save.unsaved");
   }
   return (
-    <span className="inline-flex min-w-[76px] items-center justify-end whitespace-nowrap text-[12px]">
-      {content}
+    <span
+      role="status"
+      title={status === "error" ? error ?? undefined : undefined}
+      className={cn(
+        "inline-flex items-center gap-1 whitespace-nowrap text-[12px]",
+        warning ? "text-danger" : "text-muted"
+      )}
+    >
+      {status === "error" && <AlertTriangle aria-hidden="true" className="h-3 w-3" />}
+      {label && <span className={warning ? undefined : "sr-only"}>{label}</span>}
     </span>
   );
 }

@@ -17,20 +17,19 @@ describe("useMarkdownPreferences", () => {
   it.each(["preview", "inline", "rich"])("migrates stored %s viewMode to editor", (legacyMode) => {
     localStorage.setItem(
       STORAGE_KEY,
-      JSON.stringify({ saveMode: "manual", viewMode: legacyMode, outline: true })
+      JSON.stringify({ viewMode: legacyMode, outline: true })
     );
     const prefs = reloadMarkdownPreferences();
-    expect(prefs).toEqual({ saveMode: "manual", viewMode: "editor", panelCollapsed: false });
+    expect(prefs).toEqual({ viewMode: "editor", panelCollapsed: false });
     expect("outline" in prefs).toBe(false);
   });
 
-  it("keeps stored source viewMode and panelCollapsed", () => {
+  it("keeps the view and panel preferences when loading settings from earlier versions", () => {
     localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({ saveMode: "auto", viewMode: "source", panelCollapsed: true })
     );
     expect(reloadMarkdownPreferences()).toEqual({
-      saveMode: "auto",
       viewMode: "source",
       panelCollapsed: true,
     });
@@ -47,6 +46,6 @@ describe("useMarkdownPreferences", () => {
     setMarkdownPreferences({ viewMode: "diff" });
 
     const stored = JSON.parse(localStorage.getItem(STORAGE_KEY)!) as Record<string, unknown>;
-    expect(stored).toEqual({ saveMode: "auto", viewMode: "source", panelCollapsed: true });
+    expect(stored).toEqual({ viewMode: "source", panelCollapsed: true });
   });
 });

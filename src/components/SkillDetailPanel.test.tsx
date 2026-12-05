@@ -91,7 +91,7 @@ let onToggleTool: Mock<(tool: string, enabled: boolean) => void>;
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.clearAllMocks();
-  setMarkdownPreferences({ viewMode: "editor", saveMode: "manual", panelCollapsed: false });
+  setMarkdownPreferences({ viewMode: "editor", panelCollapsed: false });
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -138,6 +138,84 @@ function navButton(text: string): HTMLButtonElement {
   expect(button, text).toBeDefined();
   return button!;
 }
+
+describe("SkillDetailPanel sidebar widths", () => {
+  const widthKeys = ["skills-manager.sidebarWidth.files", "skills-manager.sidebarWidth.details"];
+
+  beforeEach(() => {
+    widthKeys.forEach((key) => localStorage.removeItem(key));
+    vi.stubGlobal("innerWidth", 1440);
+  });
+
+  afterEach(() => widthKeys.forEach((key) => localStorage.removeItem(key)));
+
+  function handle(name: "resizeFiles" | "resizeDetails") {
+    return document.body.querySelector<HTMLDivElement>(`[role="separator"][aria-label="sidebar.${name}"]`)!;
+  }
+
+  function pointer(type: string, clientX: number) {
+    return Object.assign(new MouseEvent(type, { bubbles: true, clientX }), { pointerId: 1 });
+  }
+
+  it("resizes both editor sidebars and remembers their widths when reopened", async () => {
+    await render(true);
+    const files = handle("resizeFiles");
+    const details = handle("resizeDetails");
+    files.setPointerCapture = vi.fn();
+    details.setPointerCapture = vi.fn();
+
+    await act(async () => {
+      files.dispatchEvent(pointer("pointerdown", 428));
+      files.dispatchEvent(pointer("pointermove", 478));
+    });
+    expect(files.setPointerCapture).toHaveBeenCalledWith(1);
+    expect(files.getAttribute("aria-valuenow")).toBe("258");
+
+    await act(async () => {
+      files.dispatchEvent(pointer("pointerup", 478));
+      details.dispatchEvent(pointer("pointerdown", 1140));
+      details.dispatchEvent(pointer("pointermove", 1100));
+    });
+    expect(details.getAttribute("aria-valuenow")).toBe("340");
+
+    await act(async () => {
+      details.dispatchEvent(pointer("pointerup", 1100));
+      root.render(null);
+    });
+    await render(true);
+    expect(handle("resizeFiles").getAttribute("aria-valuenow")).toBe("258");
+    expect(handle("resizeDetails").getAttribute("aria-valuenow")).toBe("340");
+  });
+
+  it("limits the displayed width as the window shrinks and keeps the saved width", async () => {
+    localStorage.setItem(widthKeys[0], "380");
+    await render(true);
+    const files = handle("resizeFiles");
+    expect(files.getAttribute("aria-valuenow")).toBe("380");
+
+    await act(async () => {
+      vi.stubGlobal("innerWidth", 1024);
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(files.getAttribute("aria-valuenow")).toBe(files.getAttribute("aria-valuemax"));
+    expect(localStorage.getItem(widthKeys[0])).toBe("380");
+
+    await act(async () => {
+      vi.stubGlobal("innerWidth", 1440);
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(files.getAttribute("aria-valuenow")).toBe("380");
+
+    await act(async () => {
+      vi.stubGlobal("innerWidth", 1024);
+      window.dispatchEvent(new Event("resize"));
+    });
+    await act(async () => {
+      files.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    });
+    expect(localStorage.getItem(widthKeys[0])).toBe("208");
+  });
+});
 
 describe("SkillDetailPanel agent toggles (#384)", () => {
   it("passes the deployed fact through to the rows and the synced count", async () => {

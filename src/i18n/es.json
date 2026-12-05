@@ -3,6 +3,9 @@
     "name": "Skills Manager"
   },
   "sidebar": {
+    "resizeApp": "Cambiar el ancho de la barra lateral",
+    "resizeFiles": "Cambiar el ancho del panel de archivos",
+    "resizeDetails": "Cambiar el ancho del panel de detalles",
     "dashboard": "Panel",
     "mySkills": "Biblioteca",
     "globalWorkspace": "Espacio de trabajo global",

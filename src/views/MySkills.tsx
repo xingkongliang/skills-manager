@@ -38,6 +38,7 @@ import { useMultiSelect } from "../hooks/useMultiSelect";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { TagRenameDialog } from "../components/TagRenameDialog";
 import { SkillDetailPanel } from "../components/SkillDetailPanel";
+import { usePreloadMarkdownEditor } from "../components/markdown/markdownEditorModules";
 import { MultiSelectToolbar } from "../components/MultiSelectToolbar";
 import { BatchTagDialog } from "../components/BatchTagDialog";
 import { BatchSyncAgentDialog } from "../components/BatchSyncAgentDialog";
@@ -150,6 +151,7 @@ function centralDirName(skill: ManagedSkill) {
 }
 
 export function MySkills() {
+  usePreloadMarkdownEditor();
   const { t } = useTranslation();
   const navigate = useNavigate();
   const {

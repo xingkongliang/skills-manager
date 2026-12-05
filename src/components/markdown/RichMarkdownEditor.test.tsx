@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Editor, type JSONContent } from "@tiptap/core";
+import { marked } from "marked";
 import { RichMarkdownEditor } from "./RichMarkdownEditor";
 import type { MarkdownManager } from "@tiptap/markdown";
 import { codeFence, createRichExtensions, encodeMarkdownEntities, tidyEntityEscaping } from "./richMarkdown";
@@ -409,6 +410,27 @@ describe("RichMarkdownEditor", () => {
     if (!dom?.editor) throw new Error("editor not mounted");
     return dom.editor;
   }
+
+  it("leaves the shared parser's tokenizers unchanged after opening several editors", () => {
+    const tokenizerCounts = () => {
+      const extensions = marked.defaults.extensions;
+      return [
+        extensions?.inline?.length,
+        extensions?.block?.length,
+        extensions?.startInline?.length,
+        extensions?.startBlock?.length,
+      ];
+    };
+    const initial = tokenizerCounts();
+
+    for (let index = 0; index < 3; index += 1) {
+      render({ value: "# Title\n\n- [x] Item", onChange: vi.fn() });
+      expect(container.querySelector("h1")?.textContent).toBe("Title");
+      act(() => root.render(null));
+    }
+
+    expect(tokenizerCounts()).toEqual(initial);
+  });
 
   it("does not emit on mount or when value changes from outside", () => {
     const onChange = vi.fn();

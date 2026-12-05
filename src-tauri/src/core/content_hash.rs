@@ -111,6 +111,43 @@ pub fn list_content_files_strict(dir: &Path) -> Result<Vec<ContentEntry>> {
     walk_content_files(dir, true, false)
 }
 
+/// Resolves an exact content path by matching on-disk directory entries.
+pub fn find_content_file(dir: &Path, relative_path: &str) -> Option<PathBuf> {
+    if relative_path.contains('\u{fffd}') {
+        return list_content_files(dir)
+            .into_iter()
+            .find(|entry| entry.relative_path == relative_path)
+            .map(|entry| entry.path);
+    }
+    if is_ignored(&dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy()) {
+        return None;
+    }
+
+    let mut directory = dir.to_path_buf();
+    let mut parts = relative_path.split('/').peekable();
+    while let Some(name) = parts.next() {
+        if is_ignored(name) {
+            return None;
+        }
+        let entry = std::fs::read_dir(&directory)
+            .ok()?
+            .filter_map(std::result::Result::ok)
+            .find(|entry| entry.file_name() == name)?;
+        let file_type = entry.file_type().ok()?;
+        if file_type.is_symlink() {
+            return None;
+        }
+        if parts.peek().is_none() {
+            return file_type.is_file().then(|| entry.path());
+        }
+        if !file_type.is_dir() {
+            return None;
+        }
+        directory = entry.path();
+    }
+    None
+}
+
 fn walk_content_files(dir: &Path, strict: bool, skip_deps: bool) -> Result<Vec<ContentEntry>> {
     let mut entries = Vec::new();
     for result in WalkDir::new(dir).into_iter().filter_entry(|e| {

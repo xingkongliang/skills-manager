@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { EditorView } from "@codemirror/view";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { MarkdownWorkbench } from "./MarkdownWorkbench";
 import { setMarkdownPreferences } from "../../hooks/useMarkdownPreferences";
@@ -26,7 +27,7 @@ let root: Root;
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  setMarkdownPreferences({ viewMode: "editor", saveMode: "manual", panelCollapsed: false });
+  setMarkdownPreferences({ viewMode: "editor", panelCollapsed: false });
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -158,7 +159,6 @@ describe("MarkdownWorkbench", () => {
   });
 
   it("never marks dirty or saves when opening reformattable Markdown in Editor mode", async () => {
-    setMarkdownPreferences({ viewMode: "editor", saveMode: "auto" });
     const save = vi.fn(async (_expected: string, contents: string) => ({ status: "saved" as const, contents }));
     await act(async () =>
       root.render(
@@ -183,21 +183,50 @@ describe("MarkdownWorkbench", () => {
     }
   });
 
-  it("omits Discard in Autosave mode and disables it in manual mode when clean", async () => {
+  it("shows Save and Discard controls and disables them when the document is clean", async () => {
     const save = vi.fn(async (_expected: string, contents: string) => ({ status: "saved" as const, contents }));
     await act(async () =>
       root.render(<MarkdownWorkbench documentKey="wb-discard" content={"---\nname: demo\n---\n\n# Title\n"} save={save} />)
     );
     await waitForSelector(".ProseMirror");
 
-    const discardBtn = () => container.querySelector<HTMLButtonElement>('button[aria-label="markdown.save.discard"]');
-    expect(discardBtn()).not.toBeNull();
-    expect(discardBtn()!.disabled).toBe(true);
+    const discardBtn = container.querySelector<HTMLButtonElement>('button[aria-label="markdown.save.discard"]');
+    const saveBtn = container.querySelector<HTMLButtonElement>('button[title="markdown.save.shortcut"]');
+    expect(discardBtn?.disabled).toBe(true);
+    expect(saveBtn?.disabled).toBe(true);
     expect(container.textContent).not.toContain("markdown.editor.reformatNote");
+    expect(container.querySelector('input[type="checkbox"]')).toBeNull();
+  });
 
-    const autosaveCheckbox = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-    await act(async () => autosaveCheckbox.click());
-    expect(discardBtn()).toBeNull();
+  it("discards unsaved edits from the Changes tab and keeps the last save", async () => {
+    const save = vi.fn(async (_expected: string, contents: string) => ({ status: "saved" as const, contents }));
+    await act(async () => root.render(
+      <MarkdownWorkbench documentKey="wb-changes-discard" filename="notes.txt" content="Original" save={save} />
+    ));
+    await waitForSelector(".cm-editor");
+    const source = () => EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!)!;
+    const edit = async (insert: string) => {
+      const view = source();
+      await act(async () => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert } }));
+    };
+
+    await edit("Saved edit");
+    const saveButton = container.querySelector<HTMLButtonElement>('button[title="markdown.save.shortcut"]')!;
+    await act(async () => saveButton.click());
+    await edit("Unsaved edit");
+    await clickTab("markdown.modes.changes");
+
+    const discard = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "markdown.save.discard"
+    )!;
+    expect(discard.disabled).toBe(false);
+    await act(async () => discard.click());
+    expect(discard.disabled).toBe(true);
+    expect(save).toHaveBeenCalledExactlyOnceWith("Original", "Saved edit");
+
+    await clickTab("markdown.modes.source");
+    await waitForSelector(".cm-editor");
+    expect(source().state.doc.toString()).toBe("Saved edit");
   });
 
   it("edits frontmatter properties through the draft and shows the name-changed warning", async () => {
@@ -231,5 +260,13 @@ describe("MarkdownWorkbench", () => {
     expect(container.textContent).toContain("markdown.nameChanged.renamed");
     const discardBtn = container.querySelector<HTMLButtonElement>('button[aria-label="markdown.save.discard"]')!;
     expect(discardBtn.disabled).toBe(false);
+    const saveBtn = container.querySelector<HTMLButtonElement>('button[title="markdown.save.shortcut"]')!;
+    expect(saveBtn.disabled).toBe(false);
+    expect(save).not.toHaveBeenCalled();
+    await act(async () => saveBtn.click());
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save.mock.calls[0][1]).toContain("name: renamed");
+    expect(saveBtn.disabled).toBe(true);
+    expect(container.querySelector('[role="status"]')?.textContent).toBe("");
   });
 });

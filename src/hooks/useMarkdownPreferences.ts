@@ -1,18 +1,15 @@
 import { useCallback, useSyncExternalStore } from "react";
 
-export type MarkdownSaveMode = "auto" | "manual";
 export type MarkdownViewMode = "editor" | "source" | "changes" | "diff";
 export type StoredMarkdownViewMode = "editor" | "source";
 
 export interface MarkdownPreferences {
-  saveMode: MarkdownSaveMode;
   viewMode: StoredMarkdownViewMode;
   panelCollapsed: boolean;
 }
 
 const STORAGE_KEY = "skills-manager.markdownEditor";
 export const DEFAULT_MARKDOWN_PREFERENCES: MarkdownPreferences = {
-  saveMode: "auto",
   viewMode: "editor",
   panelCollapsed: false,
 };
@@ -31,7 +28,6 @@ function read(): MarkdownPreferences {
     if (stored) {
       const parsed = JSON.parse(stored) as Record<string, unknown>;
       return {
-        saveMode: parsed.saveMode === "manual" ? "manual" : "auto",
         viewMode: normalizeViewMode(parsed.viewMode),
         panelCollapsed: parsed.panelCollapsed === true,
       };
@@ -45,7 +41,7 @@ function read(): MarkdownPreferences {
 let current: MarkdownPreferences | null = null;
 const listeners = new Set<() => void>();
 
-function snapshot(): MarkdownPreferences {
+export function getMarkdownPreferences(): MarkdownPreferences {
   if (!current) current = read();
   return current;
 }
@@ -66,7 +62,7 @@ export function setMarkdownPreferences(
 ) {
   const { viewMode, ...rest } = patch;
   current = {
-    ...snapshot(),
+    ...getMarkdownPreferences(),
     ...rest,
     ...(viewMode === "editor" || viewMode === "source" ? { viewMode } : {}),
   };
@@ -80,7 +76,7 @@ export function setMarkdownPreferences(
 
 /** Shares editor preferences across documents and Settings. */
 export function useMarkdownPreferences() {
-  const preferences = useSyncExternalStore(subscribe, snapshot, snapshot);
+  const preferences = useSyncExternalStore(subscribe, getMarkdownPreferences, getMarkdownPreferences);
   const update = useCallback(
     (patch: Partial<Omit<MarkdownPreferences, "viewMode"> & { viewMode: MarkdownViewMode }>) =>
       setMarkdownPreferences(patch),

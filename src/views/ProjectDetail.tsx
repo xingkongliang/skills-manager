@@ -34,13 +34,13 @@ import { MultiSelectToolbar } from "../components/MultiSelectToolbar";
 import { BatchTagDialog } from "../components/BatchTagDialog";
 import { DetailSheet } from "../components/DetailSheet";
 import { AgentToggleSection, type AgentToggleItem } from "../components/AgentToggleSection";
-import { DetailEmptyPaper } from "../components/DetailPaper";
+import { DetailEmptyState } from "../components/DetailEmptyState";
 import { ToggleSwitch } from "../components/ToggleSwitch";
 import { ProjectAgentDots } from "../components/ProjectAgentDots";
 import { PresetBar } from "../components/PresetBar";
-import { DocumentPanel } from "../components/markdown/DocumentPanel";
 import { MarkdownWorkbench } from "../components/markdown/MarkdownWorkbench";
-import { DocumentUnavailablePaper } from "../components/markdown/DocumentUnavailablePaper";
+import { usePreloadMarkdownEditor } from "../components/markdown/markdownEditorModules";
+import { DocumentUnavailableState } from "../components/markdown/DocumentUnavailableState";
 import { documentLoadFailure, type DocumentLoadFailure } from "../components/markdown/documentLoadFailure";
 import type { DocumentSaveFn } from "../components/markdown/useDocumentDraft";
 import { useMarkdownPreferences } from "../hooks/useMarkdownPreferences";
@@ -136,6 +136,7 @@ function getGroupStatus(variants: ProjectSkill[]): ProjectSkill["sync_status"] {
 }
 
 export function ProjectDetail() {
+  usePreloadMarkdownEditor();
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { t } = useTranslation();
@@ -1873,7 +1874,7 @@ function ProjectSkillDetailPanel({
             : null,
     };
   });
-  const meta = skill.tags.length > 0 ? (
+  const tags = skill.tags.length > 0 ? (
     <div className="flex flex-wrap items-center gap-1">
       {skill.tags.map((tag) => (
         <span
@@ -1893,62 +1894,65 @@ function ProjectSkillDetailPanel({
   );
 
   const aside = (
-    <section className="px-5 py-4">
-      <h3 className="app-section-title">{t("mySkills.detail.agents")}</h3>
-      <AgentToggleSection
-        className="mt-2"
-        items={toggleItems}
-        togglingKey={togglingAgent}
-        onToggle={onToggleAgent}
-        showPendingSync={false}
-      />
-    </section>
+    <div className="divide-y divide-border-faint">
+      <section className="px-5 py-4">
+        <h3 className="app-section-title">{t("mySkills.detail.agents")}</h3>
+        <AgentToggleSection
+          className="mt-2"
+          items={toggleItems}
+          togglingKey={togglingAgent}
+          onToggle={onToggleAgent}
+          showPendingSync={false}
+        />
+      </section>
+      {tags && (
+        <section className="px-5 py-4">
+          <h3 className="app-section-title mb-2">{t("mySkills.tags.filter")}</h3>
+          {tags}
+        </section>
+      )}
+    </div>
   );
 
-  const navigation = (
-    <DocumentPanel
-      collapsed={markdownPreferences.panelCollapsed}
-      onToggleCollapse={() => setMarkdownPreferences({ panelCollapsed: !markdownPreferences.panelCollapsed })}
-      copies={[
-        {
-          id: "local",
-          label: t("markdown.panel.thisCopy"),
-          icon: "local",
-          readOnly: docReadOnly,
-          active: activeCopy === "local",
-          onSelect: () => setSelectedCopy("local"),
-        },
-        ...(supportsCenterDiff
-          ? [
-              {
-                id: "center",
-                label: t("markdown.panel.libraryCopy"),
-                icon: "library" as const,
-                disabled: centerDocLoading,
-                active: activeCopy === "center",
-                onSelect: () => setSelectedCopy("center"),
-              },
-            ]
-          : []),
-      ]}
-    />
-  );
+  const navigation = {
+    collapsed: markdownPreferences.panelCollapsed,
+    onToggleCollapse: () => setMarkdownPreferences({ panelCollapsed: !markdownPreferences.panelCollapsed }),
+    copies: [
+      {
+        id: "local",
+        label: t("markdown.panel.thisCopy"),
+        icon: "local" as const,
+        readOnly: docReadOnly,
+        active: activeCopy === "local",
+        onSelect: () => setSelectedCopy("local"),
+      },
+      ...(supportsCenterDiff
+        ? [
+            {
+              id: "center",
+              label: t("markdown.panel.libraryCopy"),
+              icon: "library" as const,
+              disabled: centerDocLoading,
+              active: activeCopy === "center",
+              onSelect: () => setSelectedCopy("center"),
+            },
+          ]
+        : []),
+    ],
+  };
 
   return (
     <DetailSheet
       open={true}
       title={skill.name}
-      icon={<FolderOpen className="h-[18px] w-[18px]" />}
       subtitle={subtitle}
-      description={skill.description}
-      meta={meta}
       navigation={navigation}
       aside={aside}
       onClose={onClose}
     >
       {activeCopy === "center" ? (
         centerDocLoading ? (
-          <DetailEmptyPaper loading text={t("common.loading")} />
+          <DetailEmptyState text={t("common.loading")} />
         ) : centerDocContent !== null ? (
           <MarkdownWorkbench
             key={`center:${skill.id}`}
@@ -1965,17 +1969,17 @@ function ProjectSkillDetailPanel({
               loading: docLoading,
               unavailable:
                 docFailure === "too_large"
-                  ? <DocumentUnavailablePaper failure={docFailure} />
+                    ? <DocumentUnavailableState failure={docFailure} />
                   : undefined,
             }}
           />
         ) : centerDocFailure === "too_large" ? (
-          <DocumentUnavailablePaper failure={centerDocFailure} />
+          <DocumentUnavailableState failure={centerDocFailure} />
         ) : (
-          <DetailEmptyPaper icon={CloudOff} text={t("mySkills.sourceDiffUnavailable")} />
+          <DetailEmptyState icon={CloudOff} text={t("mySkills.sourceDiffUnavailable")} />
         )
       ) : docLoading ? (
-        <DetailEmptyPaper loading text={t("common.loading")} />
+        <DetailEmptyState text={t("common.loading")} />
       ) : docContent !== null ? (
         <MarkdownWorkbench
           key={`project:${skill.id}`}
@@ -1995,14 +1999,14 @@ function ProjectSkillDetailPanel({
                   loading: centerDocLoading,
                   unavailable:
                     centerDocFailure === "too_large"
-                      ? <DocumentUnavailablePaper failure={centerDocFailure} />
+                      ? <DocumentUnavailableState failure={centerDocFailure} />
                       : undefined,
                 }
               : undefined
           }
         />
       ) : (
-        <DocumentUnavailablePaper failure={docFailure} />
+        <DocumentUnavailableState failure={docFailure} />
       )}
     </DetailSheet>
   );

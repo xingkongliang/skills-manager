@@ -1740,35 +1740,7 @@ export function Settings() {
           <h2 className="app-section-title mb-3">
             {t("settings.editor.title")}
           </h2>
-          <div className="app-panel overflow-hidden divide-y divide-border-faint">
-            <div className="flex items-center justify-between gap-4 px-4 py-2.5">
-              <div className="min-w-0">
-                <h3 className="text-[14px] font-semibold text-primary">
-                  {t("settings.editor.saveModeLabel")}
-                </h3>
-                <p className="text-[12px] text-muted">
-                  {t("settings.editor.saveModeDesc")}
-                </p>
-              </div>
-              <div className="app-segmented flex-wrap bg-background">
-                {(["auto", "manual"] as const).map((value) => (
-                  <button
-                    key={value}
-                    type="button"
-                    aria-pressed={markdownPreferences.saveMode === value}
-                    onClick={() => setMarkdownPreferences({ saveMode: value })}
-                    className={cn(
-                      segmentedButtonClass,
-                      markdownPreferences.saveMode === value
-                        ? "bg-surface-active text-secondary"
-                        : "text-muted hover:text-tertiary"
-                    )}
-                  >
-                    {t(value === "auto" ? "settings.editor.saveModeAuto" : "settings.editor.saveModeManual")}
-                  </button>
-                ))}
-              </div>
-            </div>
+          <div className="app-panel overflow-hidden">
             <div className="flex items-center justify-between gap-4 px-4 py-2.5">
               <div className="min-w-0">
                 <h3 className="text-[14px] font-semibold text-primary">

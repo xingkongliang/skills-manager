@@ -8,9 +8,6 @@ import {
   FileWarning,
   FileX,
   FolderOpen,
-  Github,
-  Globe,
-  HardDrive,
   RefreshCw,
   RotateCcw,
 } from "lucide-react";
@@ -36,8 +33,8 @@ import {
 } from "../lib/tauri";
 import { DetailSheet } from "./DetailSheet";
 import { MarkdownWorkbench } from "./markdown/MarkdownWorkbench";
-import { DocumentPanel } from "./markdown/DocumentPanel";
-import { DocumentUnavailablePaper } from "./markdown/DocumentUnavailablePaper";
+import { preloadMarkdownEditor } from "./markdown/markdownEditorModules";
+import { DocumentUnavailableState } from "./markdown/DocumentUnavailableState";
 import { documentLoadFailure, type DocumentLoadFailure } from "./markdown/documentLoadFailure";
 import { AgentToggleSection, type AgentToggleItem } from "./AgentToggleSection";
 import { SkillProjectsSection } from "./SkillProjectsSection";
@@ -45,7 +42,7 @@ import { SyncDots } from "./SyncDots";
 import { CardActionMenu, type CardAction } from "./CardActionMenu";
 import { SkillTagEditor } from "./SkillTagEditor";
 import { resolveRelativePath } from "../lib/relativeLink";
-import { DetailEmptyPaper, DetailEmptyState, DetailPaper } from "./DetailPaper";
+import { DetailEmptyState } from "./DetailEmptyState";
 import { ToggleSwitch } from "./ToggleSwitch";
 import { useMarkdownPreferences } from "../hooks/useMarkdownPreferences";
 
@@ -207,6 +204,7 @@ function SkillDetailPanelContent({
   const mainFilename = activeDoc?.filename ?? "SKILL.md";
 
   const selectFile = (path: string) => {
+    preloadMarkdownEditor(path);
     if (path.toLowerCase() === mainFilename.toLowerCase()) {
       setSelection({ kind: "main" });
     } else {
@@ -285,7 +283,7 @@ function SkillDetailPanelContent({
     }
   };
 
-  const meta = onAddTag && onRemoveTag ? (
+  const tags = onAddTag && onRemoveTag ? (
     <SkillTagEditor
       tags={skill.tags}
       allTags={allTags ?? skill.tags}
@@ -356,6 +354,13 @@ function SkillDetailPanelContent({
         </section>
       )}
 
+      {tags && (
+        <section className="px-5 py-4">
+          <h3 className="app-section-title mb-2">{t("mySkills.tags.filter")}</h3>
+          {tags}
+        </section>
+      )}
+
       <section className="px-5 py-4">
         <h3 className="app-section-title">{t("mySkills.detail.source")}</h3>
         <SourceDetails
@@ -370,8 +375,6 @@ function SkillDetailPanelContent({
       </section>
     </div>
   );
-
-  const loadingPaper = <DetailEmptyPaper loading text={t("common.loading")} />;
 
   const syncSavedFileResult = (path: string, contents: string) => {
     const next = { path, content: { relative_path: path, content_kind: "text" as const, text: contents } };
@@ -408,7 +411,7 @@ function SkillDetailPanelContent({
       />
     );
   } else if (loading) {
-    body = loadingPaper;
+    body = <DetailEmptyState text={t("common.loading")} />;
   } else {
     body = activeDoc ? (
       <MarkdownWorkbench
@@ -426,56 +429,32 @@ function SkillDetailPanelContent({
         onRelativeLink={openRelativeLink(activeDoc.filename)}
       />
     ) : (
-      <DocumentUnavailablePaper failure={docFailure} />
+      <DocumentUnavailableState failure={docFailure} />
     );
   }
-
-  const navigation = (
-    <DocumentPanel
-      collapsed={markdownPreferences.panelCollapsed}
-      onToggleCollapse={() => setMarkdownPreferences({ panelCollapsed: !markdownPreferences.panelCollapsed })}
-      files={{
-        mainFilename,
-        files,
-        failed: filesFailed,
-        selectedPath: selection.kind === "main" ? mainFilename : selection.path,
-        onSelectFile: selectFile,
-      }}
-    />
-  );
-
-  const sourceType = sourceTypeLabel(skill.source_type);
-  const sourceShort = shortSourceRef(skill.source_ref);
 
   return (
     <DetailSheet
       open={true}
       title={skill.name}
-      icon={sourceIcon(skill.source_type, "h-[18px] w-[18px]")}
-      subtitle={sourceShort ? `${sourceType} · ${sourceShort}` : sourceType}
-      description={skill.description}
-      meta={meta}
       actions={actions}
-      navigation={navigation}
+      navigation={{
+        collapsed: markdownPreferences.panelCollapsed,
+        onToggleCollapse: () => setMarkdownPreferences({ panelCollapsed: !markdownPreferences.panelCollapsed }),
+        files: {
+          mainFilename,
+          files,
+          failed: filesFailed,
+          selectedPath: selection.kind === "main" ? mainFilename : selection.path,
+          onSelectFile: selectFile,
+        },
+      }}
       aside={aside}
       onClose={onClose}
     >
       {body}
     </DetailSheet>
   );
-}
-
-function sourceIcon(type: string, className = "h-3.5 w-3.5") {
-  const Icon = type === "git" || type === "skillssh"
-    ? Github
-    : type === "local" || type === "import"
-      ? HardDrive
-      : Globe;
-  return <Icon className={cn("shrink-0", className)} />;
-}
-
-function sourceTypeLabel(type: string) {
-  return type === "skillssh" ? "skills.sh" : type;
 }
 
 /** `owner/repo` for a web address, a `~`-shortened path otherwise. */
@@ -542,10 +521,9 @@ function SourceDetails({
     });
   };
 
-  // Label left, value right-aligned and truncated with the full value in its
-  // title. Only branch, subpath and revision are code, so only they are mono.
-  // The source type is in the header's summary line, so it is not repeated here.
-  const rows: { label: string; value: ReactNode; title?: string; mono?: boolean }[] = [];
+  const rows: { label: string; value: ReactNode; title?: string; mono?: boolean }[] = [
+    { label: t("mySkills.sourceType"), value: skill.source_type === "skillssh" ? "skills.sh" : skill.source_type },
+  ];
   if (ref) {
     rows.push({
       label: t("mySkills.detail.location"),
@@ -738,8 +716,8 @@ function SkillFileDocument({
 }) {
   const { t } = useTranslation();
 
-  if (filesFailed) return <DetailEmptyPaper icon={CloudOff} text={t("mySkills.detail.filesUnavailable")} />;
-  if (!files) return <DetailEmptyPaper loading text={t("common.loading")} />;
+  if (filesFailed) return <DetailEmptyState icon={CloudOff} text={t("mySkills.detail.filesUnavailable")} />;
+  if (!files) return <DetailEmptyState text={t("common.loading")} />;
 
   let content: ReactNode;
   if (!openFileListed) {
@@ -747,39 +725,33 @@ function SkillFileDocument({
   } else if (fileFailed) {
     content = <DetailEmptyState icon={CloudOff} text={t("mySkills.detail.filesUnavailable")} />;
   } else if (!fileContent) {
-    content = <DetailEmptyState loading text={t("common.loading")} />;
+    content = <DetailEmptyState text={t("common.loading")} />;
   } else if (fileContent.content_kind === "binary") {
     content = <DetailEmptyState icon={Binary} text={t("mySkills.detail.fileBinary")} />;
   } else if (fileContent.content_kind === "too_large") {
     content = <DetailEmptyState icon={FileWarning} text={t("mySkills.detail.fileTooLarge")} />;
   } else {
-    return (
-      <div className="flex flex-1 flex-col gap-2">
-        <div className="app-panel flex min-w-0 items-center gap-2 px-3 py-2 shadow-card">
-          <BackToMainButton mainFilename={mainFilename} onClick={onBack} />
-          <FilePath path={openFilePath} />
-        </div>
-        <MarkdownWorkbench
-          key={`file:${skillId}:${openFilePath}`}
-          documentKey={`library:${skillId}:${openFilePath}`}
-          content={fileContent.text ?? ""}
-          filename={openFilePath}
-          save={(expected, contents) => writeSkillFile(skillId, openFilePath, expected, contents)}
-          onSaved={(contents) => onSaved(openFilePath, contents)}
-          onRelativeLink={onRelativeLink(openFilePath)}
-        />
-      </div>
+    content = (
+      <MarkdownWorkbench
+        key={`file:${skillId}:${openFilePath}`}
+        documentKey={`library:${skillId}:${openFilePath}`}
+        content={fileContent.text ?? ""}
+        filename={openFilePath}
+        save={(expected, contents) => writeSkillFile(skillId, openFilePath, expected, contents)}
+        onSaved={(contents) => onSaved(openFilePath, contents)}
+        onRelativeLink={onRelativeLink(openFilePath)}
+      />
     );
   }
 
   return (
-    <DetailPaper className="p-0">
-      <div className="flex min-w-0 items-center gap-2 border-b border-border-faint px-3 py-2">
+    <div className="flex flex-1 flex-col">
+      <div className="flex min-w-0 items-center gap-2 border-b border-border-faint px-3 py-1.5">
         <BackToMainButton mainFilename={mainFilename} onClick={onBack} />
         <FilePath path={openFilePath} />
       </div>
-      <div className="px-8 py-7">{content}</div>
-    </DetailPaper>
+      {content}
+    </div>
   );
 }
 

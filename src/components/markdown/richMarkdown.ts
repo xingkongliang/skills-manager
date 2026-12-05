@@ -5,6 +5,7 @@ import { Markdown, type MarkdownManager } from "@tiptap/markdown";
 import { Table, TableKit } from "@tiptap/extension-table";
 import { ListItem, OrderedList, TaskItem, TaskList } from "@tiptap/extension-list";
 import Link from "@tiptap/extension-link";
+import { Marked, type marked } from "marked";
 
 export function codeFence(code: string): string {
   const longestRun = Math.max(0, ...(code.match(/`+/g) ?? []).map((run) => run.length));
@@ -233,6 +234,8 @@ const TightDocument = Node.create({
 
 const TightMarkdown = Markdown.extend({
   onBeforeCreate(props) {
+    // Tiptap declares the callable singleton type for the parser's instance methods.
+    this.options.marked = new Marked() as unknown as typeof marked;
     const rawContent =
       this.editor.options.contentType === "markdown" && typeof this.editor.options.content === "string"
         ? this.editor.options.content
