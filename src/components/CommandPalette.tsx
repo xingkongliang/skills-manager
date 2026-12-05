@@ -304,7 +304,7 @@ export function CommandPalette() {
     >
       <div
         role="dialog"
-        aria-label="Command palette"
+        aria-label={t("commandPalette.title")}
         className="w-[min(640px,92vw)] overflow-hidden rounded-xl border border-border-subtle bg-surface shadow-2xl"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
