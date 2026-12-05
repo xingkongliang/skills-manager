@@ -33,6 +33,7 @@ import {
 } from "../lib/tauri";
 import { DetailSheet } from "./DetailSheet";
 import { MarkdownWorkbench } from "./markdown/MarkdownWorkbench";
+import type { DocumentPanelFiles } from "./markdown/DocumentPanel";
 import { preloadMarkdownEditor } from "./markdown/markdownEditorModules";
 import { DocumentUnavailableState } from "./markdown/DocumentUnavailableState";
 import { documentLoadFailure, type DocumentLoadFailure } from "./markdown/documentLoadFailure";
@@ -42,7 +43,7 @@ import { SyncDots } from "./SyncDots";
 import { CardActionMenu, type CardAction } from "./CardActionMenu";
 import { SkillTagEditor } from "./SkillTagEditor";
 import { resolveRelativePath } from "../lib/relativeLink";
-import { DetailEmptyState } from "./DetailEmptyState";
+import { DetailEmptyState, DetailLoadingState } from "./DetailEmptyState";
 import { ToggleSwitch } from "./ToggleSwitch";
 import { useMarkdownPreferences } from "../hooks/useMarkdownPreferences";
 
@@ -83,6 +84,13 @@ interface Props {
   onAddTag?: (tag: string) => Promise<boolean>;
   onRemoveTag?: (tag: string) => void;
   onDocumentSaved?: () => void;
+  /** Shows the skill as a page with a back link instead of a modal sheet. */
+  backLabel?: string;
+  /** Replaces the files pane; receives the open skill's files to show under it. */
+  rail?: { collapsed: boolean; label: string; render: (files: DocumentPanelFiles) => ReactNode };
+  onStep?: (delta: -1 | 1) => void;
+  /** Saves pending edits when a document closes. */
+  saveOnClose?: boolean;
 }
 
 export function SkillDetailPanel(props: Props) {
@@ -116,6 +124,10 @@ function SkillDetailPanelContent({
   onAddTag,
   onRemoveTag,
   onDocumentSaved,
+  backLabel,
+  rail,
+  onStep,
+  saveOnClose,
 }: Props & { skill: ManagedSkill }) {
   const { t, i18n } = useTranslation();
   const [markdownPreferences, setMarkdownPreferences] = useMarkdownPreferences();
@@ -162,7 +174,8 @@ function SkillDetailPanelContent({
       });
   }, [skillId, localDocVersion]);
 
-  const needsFiles = !markdownPreferences.panelCollapsed || selection.kind === "file";
+  const filesShown = rail ? !rail.collapsed : !markdownPreferences.panelCollapsed;
+  const needsFiles = filesShown || selection.kind === "file";
   useEffect(() => {
     if (!needsFiles) return;
     if (filesRequestedRef.current === localDocVersion) return;
@@ -398,6 +411,7 @@ function SkillDetailPanelContent({
         openFileListed={openFileListed}
         fileContent={fileResult?.path === selection.path ? fileResult.content : null}
         fileFailed={fileResult?.path === selection.path && fileResult.content === null}
+        saveOnClose={saveOnClose}
         onBack={() => setSelection({ kind: "main" })}
         onRelativeLink={openRelativeLink}
         onSaved={(path, contents) => {
@@ -411,7 +425,7 @@ function SkillDetailPanelContent({
       />
     );
   } else if (loading) {
-    body = <DetailEmptyState text={t("common.loading")} />;
+    body = <DetailLoadingState />;
   } else {
     body = activeDoc ? (
       <MarkdownWorkbench
@@ -427,29 +441,35 @@ function SkillDetailPanelContent({
           onDocumentSaved?.();
         }}
         onRelativeLink={openRelativeLink(activeDoc.filename)}
+        saveOnClose={saveOnClose}
       />
     ) : (
       <DocumentUnavailableState failure={docFailure} />
     );
   }
 
+  const panelFiles: DocumentPanelFiles = {
+    mainFilename,
+    files,
+    failed: filesFailed,
+    selectedPath: selection.kind === "main" ? mainFilename : selection.path,
+    onSelectFile: selectFile,
+  };
+
   return (
     <DetailSheet
       open={true}
       title={skill.name}
       actions={actions}
-      navigation={{
+      navigation={rail ? undefined : {
         collapsed: markdownPreferences.panelCollapsed,
         onToggleCollapse: () => setMarkdownPreferences({ panelCollapsed: !markdownPreferences.panelCollapsed }),
-        files: {
-          mainFilename,
-          files,
-          failed: filesFailed,
-          selectedPath: selection.kind === "main" ? mainFilename : selection.path,
-          onSelectFile: selectFile,
-        },
+        files: panelFiles,
       }}
+      rail={rail ? { collapsed: rail.collapsed, label: rail.label, content: rail.render(panelFiles) } : undefined}
       aside={aside}
+      backLabel={backLabel}
+      onStep={onStep}
       onClose={onClose}
     >
       {body}
@@ -697,6 +717,7 @@ function SkillFileDocument({
   openFileListed,
   fileContent,
   fileFailed,
+  saveOnClose,
   onBack,
   onRelativeLink,
   onSaved,
@@ -709,6 +730,7 @@ function SkillFileDocument({
   openFileListed: boolean;
   fileContent: SkillFileContent | null;
   fileFailed: boolean;
+  saveOnClose?: boolean;
   onBack: () => void;
   /** Builds the link handler for a document at the given skill-relative path. */
   onRelativeLink: (fromFile: string) => (path: string) => void;
@@ -717,7 +739,7 @@ function SkillFileDocument({
   const { t } = useTranslation();
 
   if (filesFailed) return <DetailEmptyState icon={CloudOff} text={t("mySkills.detail.filesUnavailable")} />;
-  if (!files) return <DetailEmptyState text={t("common.loading")} />;
+  if (!files) return <DetailLoadingState />;
 
   let content: ReactNode;
   if (!openFileListed) {
@@ -725,7 +747,7 @@ function SkillFileDocument({
   } else if (fileFailed) {
     content = <DetailEmptyState icon={CloudOff} text={t("mySkills.detail.filesUnavailable")} />;
   } else if (!fileContent) {
-    content = <DetailEmptyState text={t("common.loading")} />;
+    content = <DetailLoadingState />;
   } else if (fileContent.content_kind === "binary") {
     content = <DetailEmptyState icon={Binary} text={t("mySkills.detail.fileBinary")} />;
   } else if (fileContent.content_kind === "too_large") {
@@ -740,6 +762,7 @@ function SkillFileDocument({
         save={(expected, contents) => writeSkillFile(skillId, openFilePath, expected, contents)}
         onSaved={(contents) => onSaved(openFilePath, contents)}
         onRelativeLink={onRelativeLink(openFilePath)}
+        saveOnClose={saveOnClose}
       />
     );
   }

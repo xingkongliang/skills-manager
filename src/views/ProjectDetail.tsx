@@ -34,7 +34,7 @@ import { MultiSelectToolbar } from "../components/MultiSelectToolbar";
 import { BatchTagDialog } from "../components/BatchTagDialog";
 import { DetailSheet } from "../components/DetailSheet";
 import { AgentToggleSection, type AgentToggleItem } from "../components/AgentToggleSection";
-import { DetailEmptyState } from "../components/DetailEmptyState";
+import { DetailEmptyState, DetailLoadingState } from "../components/DetailEmptyState";
 import { ToggleSwitch } from "../components/ToggleSwitch";
 import { ProjectAgentDots } from "../components/ProjectAgentDots";
 import { PresetBar } from "../components/PresetBar";
@@ -1927,7 +1927,7 @@ function ProjectSkillDetailPanel({
     >
       {activeCopy === "center" ? (
         centerDocLoading ? (
-          <DetailEmptyState text={t("common.loading")} />
+          <DetailLoadingState />
         ) : centerDocContent !== null ? (
           <MarkdownWorkbench
             key={`center:${skill.id}`}
@@ -1954,7 +1954,7 @@ function ProjectSkillDetailPanel({
           <DetailEmptyState icon={CloudOff} text={t("mySkills.sourceDiffUnavailable")} />
         )
       ) : docLoading ? (
-        <DetailEmptyState text={t("common.loading")} />
+        <DetailLoadingState />
       ) : docContent !== null ? (
         <MarkdownWorkbench
           key={`project:${skill.id}`}

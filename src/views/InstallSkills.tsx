@@ -27,6 +27,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { cn } from "../utils";
 import { useApp } from "../context/AppContext";
+import { skillPath } from "../lib/skillRoutes";
 import * as api from "../lib/tauri";
 import type { ScanResult, SkillsShSkill, BatchImportResult, GitPreviewResult } from "../lib/tauri";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -47,7 +48,7 @@ const SKILLS_SH_SITE_REF = /\/site\/([^/]+)\/([^/?#]+)\/?$/;
 
 export function InstallSkills() {
   const { t } = useTranslation();
-  const { refreshPresets, refreshManagedSkills, managedSkills, openSkillDetailById } = useApp();
+  const { refreshPresets, refreshManagedSkills, managedSkills } = useApp();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState<"market" | "local" | "git">("market");
@@ -107,11 +108,8 @@ export function InstallSkills() {
     const skill = skills.find(
       (s) => s.name === skillName || s.source_ref === skillName
     );
-    if (skill) {
-      openSkillDetailById(skill.id);
-    }
-    navigate("/my-skills");
-  }, [navigate, openSkillDetailById]);
+    navigate(skill ? skillPath(skill.id) : "/my-skills");
+  }, [navigate]);
 
   const pruneMarketSearchCache = useCallback(() => {
     const now = Date.now();
@@ -324,8 +322,7 @@ export function InstallSkills() {
       action: {
         label: t("install.toast.view"),
         onClick: () => {
-          openSkillDetailById(installed.skill_id);
-          navigate("/my-skills");
+          navigate(skillPath(installed.skill_id));
         },
       },
     });

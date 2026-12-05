@@ -12,6 +12,7 @@ import {
   ArrowRight,
 } from "lucide-react";
 import { useApp } from "../context/AppContext";
+import { skillPath } from "../lib/skillRoutes";
 import { getPresetIconOption } from "../lib/presetIcons";
 import { normalizeSkillSearch, skillSearchMatches } from "../lib/skillSearch";
 import { cn } from "../utils";
@@ -37,7 +38,6 @@ export function CommandPalette() {
     projects,
     viewedPreset,
     setViewedPresetId,
-    openSkillDetailById,
   } = useApp();
 
   const [open, setOpen] = useState(false);
@@ -95,8 +95,7 @@ export function CommandPalette() {
         sublabel: s.description || undefined,
         icon: <Layers className="h-3.5 w-3.5" />,
         run: () => {
-          navigate("/my-skills");
-          openSkillDetailById(s.id);
+          navigate(skillPath(s.id));
         },
       }));
 
@@ -116,7 +115,7 @@ export function CommandPalette() {
             if (viewedPreset?.id !== s.id) {
               setViewedPresetId(s.id);
             }
-            if (!window.location.pathname.endsWith("/my-skills")) {
+            if (window.location.pathname !== "/my-skills") {
               navigate("/my-skills");
             }
           },
@@ -188,7 +187,6 @@ export function CommandPalette() {
     projects,
     viewedPreset?.id,
     setViewedPresetId,
-    openSkillDetailById,
     navigate,
     t,
   ]);

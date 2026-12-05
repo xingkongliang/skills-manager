@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../utils";
-import { DetailEmptyState } from "../DetailEmptyState";
+import { DetailEmptyState, DetailLoadingState } from "../DetailEmptyState";
 import { useMarkdownPreferences, type MarkdownViewMode } from "../../hooks/useMarkdownPreferences";
 import { MarkdownDiffView } from "./MarkdownDiffView";
 import { FrontmatterCard } from "./FrontmatterCard";
@@ -47,6 +47,8 @@ export interface MarkdownWorkbenchProps {
   onRelativeLink?: (path: string) => void;
   readOnlyReason?: string;
   comparison?: DocumentComparison;
+  /** Saves pending edits when the workbench closes. */
+  saveOnClose?: boolean;
   className?: string;
 }
 
@@ -71,13 +73,14 @@ export function MarkdownWorkbench({
   onRelativeLink,
   readOnlyReason,
   comparison,
+  saveOnClose,
   className,
 }: MarkdownWorkbenchProps) {
   const { t } = useTranslation();
   const [preferences, setPreferences] = useMarkdownPreferences();
   const markdown = isMarkdownPath(filename);
   const editable = !!save;
-  const draft = useDocumentDraft({ documentKey, content, save, onSaved });
+  const draft = useDocumentDraft({ documentKey, content, save, onSaved, saveOnClose });
   const [changesBase, setChangesBase] = useState<"opened" | "saved">("opened");
 
   const hasComparison = !!comparison;
@@ -177,7 +180,7 @@ export function MarkdownWorkbench({
             className="mx-4 mt-3 mb-2"
           />
         )}
-        <Suspense fallback={<DetailEmptyState text={t("common.loading")} />}>
+        <Suspense fallback={<DetailLoadingState />}>
           <RichMarkdownEditor
             value={body.slice(lead.length)}
             readOnly={!editable}
@@ -197,7 +200,7 @@ export function MarkdownWorkbench({
     );
   } else if (mode === "source") {
     bodyContent = (
-      <Suspense fallback={<DetailEmptyState text={t("common.loading")} />}>
+      <Suspense fallback={<DetailLoadingState />}>
         <SourceEditor
           value={draft.text}
           onChange={draft.setText}
@@ -254,7 +257,7 @@ export function MarkdownWorkbench({
     bodyContent = (
       <div className="flex-1 p-4">
         {comparison.loading ? (
-          <DetailEmptyState text={t("common.loading")} />
+          <DetailLoadingState />
         ) : comparison.content !== null ? (
           <MarkdownDiffView
             original={comparison.content}

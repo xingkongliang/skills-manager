@@ -16,7 +16,8 @@
     "newPreset": "새 프리셋",
     "projects": "프로젝트 워크스페이스",
     "addProject": "프로젝트 연결",
-    "settings": "설정"
+    "settings": "설정",
+    "resizeRail": "스킬 목록 너비 조절"
   },
   "help": {
     "eyebrow": "가이드",
@@ -456,7 +457,23 @@
       "remove": "필터 제거: {{label}}"
     },
     "viewGrid": "그리드 보기",
-    "viewList": "목록 보기"
+    "viewList": "목록 보기",
+    "rail": {
+      "label": "스킬",
+      "search": "스킬 검색",
+      "collapse": "스킬 목록 숨기기",
+      "expand": "스킬 목록 보기",
+      "previous": "이전 스킬",
+      "next": "다음 스킬",
+      "filtered": "{{total}}개 중 {{shown}}개 표시",
+      "clearFilters": "필터 지우기",
+      "outsideFilter": "필터로 숨겨짐",
+      "empty": "일치하는 스킬 없음"
+    },
+    "detail": {
+      "notFound": "이 스킬은 라이브러리에 없습니다.",
+      "saveBeforeLeaveFailed": "{{files}}을(를) 저장하지 못했습니다. 이 스킬에 머물러 있으므로 편집 내용은 유지됩니다."
+    }
   },
   "install": {
     "title": "스킬 설치",

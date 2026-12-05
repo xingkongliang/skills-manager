@@ -3,12 +3,13 @@ import { useNavigate } from "react-router-dom";
 import { Plus, Download, AlertTriangle } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useApp } from "../context/AppContext";
+import { skillPath } from "../lib/skillRoutes";
 import { AgentControlSetupCard } from "../components/AgentControlSetupCard";
 
 export function Dashboard() {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const { tools, projects, managedSkills, openSkillDetailById } = useApp();
+  const { tools, projects, managedSkills } = useApp();
 
   const enabledAgents = useMemo(
     () => tools.filter((tool) => tool.installed && tool.enabled),
@@ -101,13 +102,11 @@ export function Dashboard() {
                 role="button"
                 tabIndex={0}
                 onClick={() => {
-                  openSkillDetailById(skill.id);
-                  navigate("/my-skills");
+                  navigate(skillPath(skill.id));
                 }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
-                    openSkillDetailById(skill.id);
-                    navigate("/my-skills");
+                    navigate(skillPath(skill.id));
                   }
                 }}
                 className="flex items-center justify-between px-4 py-3 hover:bg-surface-hover transition-colors cursor-pointer"

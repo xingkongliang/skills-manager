@@ -28,7 +28,7 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { PresetBar } from "../components/PresetBar";
 import { AgentIcon } from "../components/AgentIcon";
 import { DetailSheet } from "../components/DetailSheet";
-import { DetailEmptyState } from "../components/DetailEmptyState";
+import { DetailEmptyState, DetailLoadingState } from "../components/DetailEmptyState";
 import { MarkdownWorkbench } from "../components/markdown/MarkdownWorkbench";
 import { usePreloadMarkdownEditor } from "../components/markdown/markdownEditorModules";
 import { DocumentUnavailableState } from "../components/markdown/DocumentUnavailableState";
@@ -1271,7 +1271,7 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
       >
         {localDetailSkill?.center_skill_id && localSelectedCopy === "center" ? (
           localCenterDocLoading ? (
-            <DetailEmptyState text={t("common.loading")} />
+            <DetailLoadingState />
           ) : localCenterDocContent !== null ? (
             <MarkdownWorkbench
               key={`center:${localDetailSkill.center_skill_id}`}
@@ -1309,7 +1309,7 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
             <DetailEmptyState icon={CloudOff} text={t("mySkills.sourceDiffUnavailable")} />
           )
         ) : localDocLoading ? (
-          <DetailEmptyState text={t("common.loading")} />
+          <DetailLoadingState />
         ) : localDocContent !== null && localDetailSkill && currentTool ? (
           <MarkdownWorkbench
             key={`agent:${currentTool.key}:${localDetailSkill.relative_path}`}

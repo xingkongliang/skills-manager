@@ -16,7 +16,8 @@
     "newPreset": "New Preset",
     "projects": "Project Workspaces",
     "addProject": "Link Project",
-    "settings": "Settings"
+    "settings": "Settings",
+    "resizeRail": "Resize skills list"
   },
   "help": {
     "eyebrow": "Guide",
@@ -476,7 +477,9 @@
       "executable": "exec",
       "executableHint": "Executable file",
       "location": "Location",
-      "lastCheckedLabel": "Last checked"
+      "lastCheckedLabel": "Last checked",
+      "notFound": "This skill isn't in your library.",
+      "saveBeforeLeaveFailed": "Couldn't save {{files}}. You're still on this skill, so no edits are lost."
     },
     "filterMenu": {
       "search": "Search",
@@ -487,7 +490,19 @@
       "remove": "Remove filter: {{label}}"
     },
     "viewGrid": "Grid view",
-    "viewList": "List view"
+    "viewList": "List view",
+    "rail": {
+      "label": "Skills",
+      "search": "Search skills",
+      "collapse": "Hide skills list",
+      "expand": "Show skills list",
+      "previous": "Previous skill",
+      "next": "Next skill",
+      "filtered": "{{shown}} of {{total}} shown",
+      "clearFilters": "Clear filters",
+      "outsideFilter": "Hidden by filters",
+      "empty": "No skills match"
+    }
   },
   "install": {
     "title": "Install Skills",

@@ -16,7 +16,8 @@
     "newPreset": "新增 Preset",
     "projects": "專案工作區",
     "addProject": "關聯專案",
-    "settings": "設定"
+    "settings": "設定",
+    "resizeRail": "調整技能列表寬度"
   },
   "help": {
     "eyebrow": "操作指南",
@@ -459,7 +460,23 @@
       "remove": "移除篩選：{{label}}"
     },
     "viewGrid": "格狀檢視",
-    "viewList": "清單檢視"
+    "viewList": "清單檢視",
+    "rail": {
+      "label": "技能",
+      "search": "搜尋技能",
+      "collapse": "隱藏技能列表",
+      "expand": "顯示技能列表",
+      "previous": "上一個技能",
+      "next": "下一個技能",
+      "filtered": "顯示 {{shown}} / {{total}}",
+      "clearFilters": "清除篩選",
+      "outsideFilter": "已被篩選隱藏",
+      "empty": "沒有符合的技能"
+    },
+    "detail": {
+      "notFound": "技能庫中沒有這個技能。",
+      "saveBeforeLeaveFailed": "無法儲存 {{files}}。仍停留在此技能，編輯內容不會遺失。"
+    }
   },
   "install": {
     "title": "安裝 Skills",

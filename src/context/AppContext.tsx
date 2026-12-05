@@ -19,7 +19,6 @@ interface AppState {
   loading: boolean;
   appError: string | null;
   helpOpen: boolean;
-  detailSkillId: string | null;
   /** Result of the last app-version check. Notification only: installing an
    *  update is always started by the user from Settings. */
   appUpdate: AppUpdateInfo | null;
@@ -34,8 +33,6 @@ interface AppState {
   clearAppError: () => void;
   openHelp: () => void;
   closeHelp: () => void;
-  openSkillDetailById: (skillId: string) => void;
-  closeSkillDetail: () => void;
 }
 
 const VIEWED_PRESET_LS_KEY = "skills-manager.viewedPresetId";
@@ -61,7 +58,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [appError, setAppError] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
-  const [detailSkillId, setDetailSkillId] = useState<string | null>(null);
   const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null);
   const autoCheckInFlightRef = useRef(false);
   const appUpdateCheckedRef = useRef(false);
@@ -207,8 +203,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const unlistenPromise = listen("tray-open-updates", () => {
-      setDetailSkillId(null);
-      if (!window.location.pathname.endsWith("/my-skills")) {
+      if (window.location.pathname !== "/my-skills") {
         window.history.pushState(null, "", "/my-skills");
         window.dispatchEvent(new PopStateEvent("popstate"));
       }
@@ -274,8 +269,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         action: {
           label: i18n.t("mySkills.viewUpdates"),
           onClick: () => {
-            setDetailSkillId(null);
-            if (!window.location.pathname.endsWith("/my-skills")) {
+            if (window.location.pathname !== "/my-skills") {
               window.history.pushState(null, "", "/my-skills");
               window.dispatchEvent(new PopStateEvent("popstate"));
             }
@@ -448,7 +442,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
         loading,
         appError,
         helpOpen,
-        detailSkillId,
         appUpdate,
         refreshAppUpdate,
         refreshAppData,
@@ -461,8 +454,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
         clearAppError: () => setAppError(null),
         openHelp: () => setHelpOpen(true),
         closeHelp: () => setHelpOpen(false),
-        openSkillDetailById: (skillId: string) => setDetailSkillId(skillId),
-        closeSkillDetail: () => setDetailSkillId(null),
       }}
     >
       {children}

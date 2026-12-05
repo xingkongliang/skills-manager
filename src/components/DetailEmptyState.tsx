@@ -14,3 +14,8 @@ export function DetailEmptyState({
     </div>
   );
 }
+
+/** Blank space held while a document loads, so it appears without a flash of text. */
+export function DetailLoadingState() {
+  return <div aria-busy="true" className="flex-1" />;
+}

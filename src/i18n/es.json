@@ -16,7 +16,8 @@
     "newPreset": "Nuevo preset",
     "projects": "Espacios de trabajo de proyecto",
     "addProject": "Vincular proyecto",
-    "settings": "Ajustes"
+    "settings": "Ajustes",
+    "resizeRail": "Cambiar el ancho de la lista de skills"
   },
   "help": {
     "eyebrow": "Guía",
@@ -456,7 +457,23 @@
       "remove": "Quitar filtro: {{label}}"
     },
     "viewGrid": "Vista de cuadrícula",
-    "viewList": "Vista de lista"
+    "viewList": "Vista de lista",
+    "rail": {
+      "label": "Skills",
+      "search": "Buscar skills",
+      "collapse": "Ocultar la lista de skills",
+      "expand": "Mostrar la lista de skills",
+      "previous": "Skill anterior",
+      "next": "Skill siguiente",
+      "filtered": "{{shown}} de {{total}} visibles",
+      "clearFilters": "Quitar filtros",
+      "outsideFilter": "Oculta por los filtros",
+      "empty": "Ninguna skill coincide"
+    },
+    "detail": {
+      "notFound": "Esta skill no está en tu biblioteca.",
+      "saveBeforeLeaveFailed": "No se pudo guardar {{files}}. Sigues en esta skill, así que no se pierde ninguna edición."
+    }
   },
   "install": {
     "all": "Histórico",

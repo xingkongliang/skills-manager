@@ -56,12 +56,12 @@ function CopyIcon({ icon, className }: { icon: DocumentPanelCopy["icon"]; classN
   return <FileText className={className} />;
 }
 
-/** Collapsible left-hand navigator for a skill's files and copies inside DetailSheet. */
-export function DocumentPanel({ id, collapsed, onToggleCollapse, files, copies = [] }: DocumentPanelProps) {
+/** A skill's files as a tree, with the main document pinned first. */
+export function DocumentFileList({ files }: { files: DocumentPanelFiles }) {
   const { t } = useTranslation();
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(() => new Set());
-  const fileList = files?.files ?? null;
-  const mainFilename = files?.mainFilename ?? "";
+  const fileList = files.files;
+  const mainFilename = files.mainFilename;
 
   const tree = useMemo(
     () => (fileList ? buildFileTree(fileList, mainFilename) : []),
@@ -76,6 +76,117 @@ export function DocumentPanel({ id, collapsed, onToggleCollapse, files, copies =
       return next;
     });
   };
+
+  const renderNodes = (nodes: FileTreeNode[], depth: number) =>
+    nodes.map((node) => {
+      const paddingLeft = 8 + depth * 12;
+      if (node.kind === "dir") {
+        const open = !collapsedDirs.has(node.path);
+        return (
+          <div key={`dir:${node.path}`}>
+            <button
+              type="button"
+              onClick={() => toggleDir(node.path)}
+              aria-expanded={open}
+              style={{ paddingLeft }}
+              className="flex w-full min-w-0 items-center gap-1.5 rounded-md py-1 pr-2 text-left text-[12px] text-muted transition-colors hover:bg-surface-hover hover:text-secondary"
+            >
+              <ChevronRight className={cn("h-3 w-3 shrink-0 transition-transform", open && "rotate-90")} />
+              {open ? (
+                <FolderOpen className="h-3.5 w-3.5 shrink-0 text-muted" />
+              ) : (
+                <Folder className="h-3.5 w-3.5 shrink-0 text-muted" />
+              )}
+              <span className="min-w-0 flex-1 truncate" title={node.path}>
+                {node.name}
+              </span>
+            </button>
+            {open && <div>{renderNodes(node.children, depth + 1)}</div>}
+          </div>
+        );
+      }
+
+      const active = files.selectedPath === node.file.relative_path;
+      const Icon = node.file.executable ? SquareTerminal : FileText;
+      return (
+        <button
+          key={`file:${node.file.relative_path}`}
+          type="button"
+          onClick={() => files.onSelectFile(node.file.relative_path)}
+          aria-current={active ? "page" : undefined}
+          style={{ paddingLeft }}
+          title={`${node.file.relative_path} (${formatSize(node.file.size)})`}
+          className={cn(
+            "flex w-full min-w-0 items-center gap-1.5 rounded-md py-1.5 pr-2 text-left text-[12px] transition-colors",
+            active
+              ? "bg-surface-active font-medium text-primary"
+              : "text-secondary hover:bg-surface-hover"
+          )}
+        >
+          <Icon className={cn("h-3.5 w-3.5 shrink-0", active ? "text-primary" : "text-muted")} />
+          <span className="min-w-0 flex-1 truncate font-mono">{node.name}</span>
+          {node.file.executable && (
+            <span
+              className="shrink-0 rounded-md bg-surface-hover px-1.5 py-0.5 text-[12px] font-medium text-muted"
+              title={t("mySkills.detail.executableHint")}
+            >
+              {t("mySkills.detail.executable")}
+            </span>
+          )}
+        </button>
+      );
+    });
+
+  const mainButton = (
+    <button
+      type="button"
+      onClick={() => files.onSelectFile(files.mainFilename)}
+      aria-current={files.selectedPath === files.mainFilename ? "page" : undefined}
+      className={cn(
+        "flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors",
+        files.selectedPath === files.mainFilename
+          ? "bg-surface-active font-medium text-primary"
+          : "text-secondary hover:bg-surface-hover"
+      )}
+    >
+      <FileText className="h-3.5 w-3.5 shrink-0 text-muted" />
+      <span className="min-w-0 flex-1 truncate font-mono">{files.mainFilename}</span>
+    </button>
+  );
+
+  if (files.failed) {
+    return (
+      <div className="space-y-1">
+        {mainButton}
+        <div className="flex items-center gap-1.5 px-2 py-1 text-[12px] text-muted">
+          <CloudOff className="h-3 w-3 shrink-0" />
+          <span className="truncate">{t("mySkills.detail.filesUnavailable")}</span>
+        </div>
+      </div>
+    );
+  }
+  if (files.files === null) {
+    return (
+      <div className="space-y-1">
+        {mainButton}
+        <div className="px-2 py-1 text-[12px] text-muted">{t("common.loading")}</div>
+      </div>
+    );
+  }
+  if (tree.length === 0) {
+    return (
+      <div className="flex items-center gap-1.5 px-2 py-1 text-[12px] text-muted">
+        <FileQuestion className="h-3.5 w-3.5 shrink-0" />
+        <span>{t("mySkills.detail.noFiles")}</span>
+      </div>
+    );
+  }
+  return <div className="space-y-0.5">{renderNodes(tree, 0)}</div>;
+}
+
+/** Collapsible left-hand navigator for a skill's files and copies inside DetailSheet. */
+export function DocumentPanel({ id, collapsed, onToggleCollapse, files, copies = [] }: DocumentPanelProps) {
+  const { t } = useTranslation();
 
   if (collapsed) {
     return (
@@ -139,66 +250,6 @@ export function DocumentPanel({ id, collapsed, onToggleCollapse, files, copies =
     );
   }
 
-  const renderNodes = (nodes: FileTreeNode[], depth: number) =>
-    nodes.map((node) => {
-      const paddingLeft = 8 + depth * 12;
-      if (node.kind === "dir") {
-        const open = !collapsedDirs.has(node.path);
-        return (
-          <div key={`dir:${node.path}`}>
-            <button
-              type="button"
-              onClick={() => toggleDir(node.path)}
-              aria-expanded={open}
-              style={{ paddingLeft }}
-              className="flex w-full min-w-0 items-center gap-1.5 rounded-md py-1 pr-2 text-left text-[12px] text-muted transition-colors hover:bg-surface-hover hover:text-secondary"
-            >
-              <ChevronRight className={cn("h-3 w-3 shrink-0 transition-transform", open && "rotate-90")} />
-              {open ? (
-                <FolderOpen className="h-3.5 w-3.5 shrink-0 text-muted" />
-              ) : (
-                <Folder className="h-3.5 w-3.5 shrink-0 text-muted" />
-              )}
-              <span className="min-w-0 flex-1 truncate" title={node.path}>
-                {node.name}
-              </span>
-            </button>
-            {open && <div>{renderNodes(node.children, depth + 1)}</div>}
-          </div>
-        );
-      }
-
-      const active = files?.selectedPath === node.file.relative_path;
-      const Icon = node.file.executable ? SquareTerminal : FileText;
-      return (
-        <button
-          key={`file:${node.file.relative_path}`}
-          type="button"
-          onClick={() => files?.onSelectFile(node.file.relative_path)}
-          aria-current={active ? "page" : undefined}
-          style={{ paddingLeft }}
-          title={`${node.file.relative_path} (${formatSize(node.file.size)})`}
-          className={cn(
-            "flex w-full min-w-0 items-center gap-1.5 rounded-md py-1.5 pr-2 text-left text-[12px] transition-colors",
-            active
-              ? "bg-surface-active font-medium text-primary"
-              : "text-secondary hover:bg-surface-hover"
-          )}
-        >
-          <Icon className={cn("h-3.5 w-3.5 shrink-0", active ? "text-primary" : "text-muted")} />
-          <span className="min-w-0 flex-1 truncate font-mono">{node.name}</span>
-          {node.file.executable && (
-            <span
-              className="shrink-0 rounded-md bg-surface-hover px-1.5 py-0.5 text-[12px] font-medium text-muted"
-              title={t("mySkills.detail.executableHint")}
-            >
-              {t("mySkills.detail.executable")}
-            </span>
-          )}
-        </button>
-      );
-    });
-
   return (
     <nav
       id={id}
@@ -228,53 +279,7 @@ export function DocumentPanel({ id, collapsed, onToggleCollapse, files, copies =
             <div className="mb-1 px-2 text-[12px] font-medium text-muted">
               {t("markdown.panel.files")}
             </div>
-            {files.failed ? (
-              <div className="space-y-1">
-                <button
-                  type="button"
-                  onClick={() => files.onSelectFile(files.mainFilename)}
-                  aria-current={files.selectedPath === files.mainFilename ? "page" : undefined}
-                  className={cn(
-                    "flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors",
-                    files.selectedPath === files.mainFilename
-                      ? "bg-surface-active font-medium text-primary"
-                      : "text-secondary hover:bg-surface-hover"
-                  )}
-                >
-                  <FileText className="h-3.5 w-3.5 shrink-0 text-muted" />
-                  <span className="min-w-0 flex-1 truncate font-mono">{files.mainFilename}</span>
-                </button>
-                <div className="flex items-center gap-1.5 px-2 py-1 text-[12px] text-muted">
-                  <CloudOff className="h-3 w-3 shrink-0" />
-                  <span className="truncate">{t("mySkills.detail.filesUnavailable")}</span>
-                </div>
-              </div>
-            ) : files.files === null ? (
-              <div className="space-y-1">
-                <button
-                  type="button"
-                  onClick={() => files.onSelectFile(files.mainFilename)}
-                  aria-current={files.selectedPath === files.mainFilename ? "page" : undefined}
-                  className={cn(
-                    "flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors",
-                    files.selectedPath === files.mainFilename
-                      ? "bg-surface-active font-medium text-primary"
-                      : "text-secondary hover:bg-surface-hover"
-                  )}
-                >
-                  <FileText className="h-3.5 w-3.5 shrink-0 text-muted" />
-                  <span className="min-w-0 flex-1 truncate font-mono">{files.mainFilename}</span>
-                </button>
-                <div className="px-2 py-1 text-[12px] text-muted">{t("common.loading")}</div>
-              </div>
-            ) : tree.length === 0 ? (
-              <div className="flex items-center gap-1.5 px-2 py-1 text-[12px] text-muted">
-                <FileQuestion className="h-3.5 w-3.5 shrink-0" />
-                <span>{t("mySkills.detail.noFiles")}</span>
-              </div>
-            ) : (
-              <div className="space-y-0.5">{renderNodes(tree, 0)}</div>
-            )}
+            <DocumentFileList files={files} />
           </section>
         )}
 

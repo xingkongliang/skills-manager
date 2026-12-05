@@ -28,16 +28,22 @@ import {
   Trash2,
 } from "lucide-react";
 import { open as dialogOpen } from "@tauri-apps/plugin-dialog";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { cn } from "../utils";
 import { useApp } from "../context/AppContext";
 import { useSkillViewMode } from "../hooks/useSkillViewMode";
+import { useSaveThenNavigate } from "../hooks/useSaveThenNavigate";
 import { useMultiSelect } from "../hooks/useMultiSelect";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { TagRenameDialog } from "../components/TagRenameDialog";
 import { SkillDetailPanel } from "../components/SkillDetailPanel";
+import { SkillRail } from "../components/SkillRail";
+import { DetailSheet } from "../components/DetailSheet";
+import { DetailEmptyState, DetailLoadingState } from "../components/DetailEmptyState";
+import { saveDrafts } from "../components/markdown/useDocumentDraft";
+import { LIBRARY_PATH, skillPath, type SkillRouteState } from "../lib/skillRoutes";
 import { usePreloadMarkdownEditor } from "../components/markdown/markdownEditorModules";
 import { MultiSelectToolbar } from "../components/MultiSelectToolbar";
 import { BatchTagDialog } from "../components/BatchTagDialog";
@@ -155,6 +161,11 @@ export function MySkills() {
   usePreloadMarkdownEditor();
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const location = useLocation();
+  const { skillId: routeSkillId } = useParams<{ skillId?: string }>();
+  const openedFromLibrary = (location.state as SkillRouteState | null)?.fromLibrary === true;
+  const [railCollapsed, setRailCollapsed] = useState(readRailCollapsed);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const {
     viewedPreset,
     activePreset,
@@ -163,9 +174,7 @@ export function MySkills() {
     refreshPresets,
     refreshManagedSkills,
     refreshTools,
-    detailSkillId,
-    openSkillDetailById,
-    closeSkillDetail,
+    loading: appLoading,
     projects,
     refreshProjects,
   } = useApp();
@@ -483,9 +492,107 @@ export function MySkills() {
   const hiddenTexts = hiddenSelectionTexts(t, selectedIds.size, hiddenSelectedCount);
 
   const selectedSkill = useMemo(
-    () => skills.find((skill) => skill.id === detailSkillId) || null,
-    [detailSkillId, skills]
+    () => (routeSkillId ? skills.find((skill) => skill.id === routeSkillId) ?? null : null),
+    [routeSkillId, skills]
   );
+
+  // The open skill comes from the URL. Leaving it, by Escape, the back link,
+  // the rail or J/K, saves its edits first and stays put if a save fails.
+  // Back/forward and links elsewhere in the app cannot wait for a save; for
+  // those the editor saves on close and keeps the draft if that fails.
+  const routeSkillIdRef = useRef(routeSkillId);
+  routeSkillIdRef.current = routeSkillId;
+
+  const openSkill = useCallback((skillId: string) => {
+    navigate(skillPath(skillId), { state: { fromLibrary: true } satisfies SkillRouteState });
+  }, [navigate]);
+
+  /** Back to the grid without saving: the skill is gone, or its edits are saved. */
+  const exitToLibrary = useCallback(() => {
+    if (openedFromLibrary) navigate(-1);
+    else navigate(LIBRARY_PATH, { replace: true });
+  }, [navigate, openedFromLibrary]);
+
+  const saveOpenSkill = useCallback(async (): Promise<boolean> => {
+    const skillId = routeSkillIdRef.current;
+    if (!skillId) return true;
+    const prefix = `library:${skillId}:`;
+    const failed = await saveDrafts(prefix);
+    if (failed.length === 0) return true;
+    toast.error(
+      t("mySkills.detail.saveBeforeLeaveFailed", {
+        files: failed.map((key) => key.slice(prefix.length)).join(", "),
+      })
+    );
+    return false;
+  }, [t]);
+
+  /** Runs `then` once the open skill's edits are saved, unless the user moved on meanwhile. */
+  const afterSaving = useSaveThenNavigate(saveOpenSkill);
+
+  const closeSkillPage = useCallback(() => {
+    void afterSaving(exitToLibrary);
+  }, [afterSaving, exitToLibrary]);
+
+  const goToSkill = useCallback((skillId: string) => {
+    if (skillId === routeSkillIdRef.current) return;
+    void afterSaving(() => navigate(skillPath(skillId), { replace: true, state: location.state }));
+  }, [afterSaving, navigate, location.state]);
+
+  // The rail and J/K follow the grid's order, Source groups included.
+  const railSkills = useMemo(
+    () => (sourceGroups ? sourceGroups.flatMap((group) => group.skills) : filtered),
+    [sourceGroups, filtered]
+  );
+
+  const stepSkill = useCallback((delta: -1 | 1) => {
+    if (railSkills.length === 0) return;
+    const index = railSkills.findIndex((skill) => skill.id === routeSkillIdRef.current);
+    const next = index === -1
+      ? railSkills[delta > 0 ? 0 : railSkills.length - 1]
+      : railSkills[index + delta];
+    if (next) goToSkill(next.id);
+  }, [railSkills, goToSkill]);
+
+  // A skill that was open and then left the library (deleted here, or by a
+  // sync) closes its page. One never seen may still be on its way in, as
+  // right after an install, so it gets a not-found page instead.
+  const seenSkillIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (selectedSkill) {
+      seenSkillIdRef.current = selectedSkill.id;
+    } else if (routeSkillId && seenSkillIdRef.current === routeSkillId) {
+      seenSkillIdRef.current = null;
+      exitToLibrary();
+    }
+  }, [selectedSkill, routeSkillId, exitToLibrary]);
+
+  // Back on the grid, focus the card of the skill that was open last.
+  const lastViewedIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (routeSkillId) {
+      lastViewedIdRef.current = routeSkillId;
+      return;
+    }
+    const skillId = lastViewedIdRef.current;
+    lastViewedIdRef.current = null;
+    if (!skillId) return;
+    const card = document.querySelector<HTMLElement>(`[data-skill-card="${window.CSS.escape(skillId)}"]`);
+    if (!card) {
+      // A search from the rail can hide the card; the search box is where to pick up.
+      searchInputRef.current?.focus();
+      return;
+    }
+    card.focus({ preventScroll: true });
+    card.scrollIntoView({ block: "nearest" });
+  }, [routeSkillId]);
+
+  const toggleRail = () => {
+    setRailCollapsed((prev) => {
+      writeRailCollapsed(!prev);
+      return !prev;
+    });
+  };
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
@@ -683,7 +790,6 @@ export function MySkills() {
       void (async () => {
         try {
           await api.deleteManagedSkill(skill.id);
-          if (selectedSkill?.id === skill.id) closeSkillDetail();
           toast.success(`${skill.name} ${t("mySkills.deleted")}`);
         } catch (error: unknown) {
           toast.error(getErrorMessage(error, t("common.error")));
@@ -698,16 +804,14 @@ export function MySkills() {
         }
       })();
     },
-    [selectedSkill, closeSkillDetail, t, scheduleRefreshAfterDelete]
+    [t, scheduleRefreshAfterDelete]
   );
 
   const handleBatchDelete = async () => {
     const ids = Array.from(selectedIds);
     try {
       const result = await api.deleteManagedSkills(ids);
-      if (selectedSkill && ids.includes(selectedSkill.id) && !result.failed.includes(selectedSkill.id)) {
-        closeSkillDetail();
-      }
+
       if (result.deleted > 0) {
         toast.success(t("mySkills.batchDeleted", { count: result.deleted }));
       }
@@ -1277,6 +1381,9 @@ export function MySkills() {
 
   return (
     <div className="app-page">
+      {/* The grid stays mounted under an open skill, keeping its filters and
+          scroll position, but out of reach of Tab and the screen reader. */}
+      <div inert={!!routeSkillId} className="contents">
       <div className="app-page-header flex flex-wrap items-center justify-between gap-3 pb-4">
         <h1 className="app-page-title flex items-center gap-2">
           {t("mySkills.title")}
@@ -1339,6 +1446,7 @@ export function MySkills() {
               <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
               <input
                 type="text"
+                ref={searchInputRef}
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={t("mySkills.searchPlaceholder")}
@@ -1617,13 +1725,21 @@ export function MySkills() {
                 >
                 {(dragHandle) => (
                 <div
+                  data-skill-card={skill.id}
+                  tabIndex={0}
                   className={cn(
-                    "app-panel group relative flex h-full cursor-pointer flex-col shadow-card transition-[border-color,box-shadow] hover:border-border hover:shadow-card-hover",
+                    "app-panel group relative flex h-full cursor-pointer flex-col shadow-card outline-none transition-[border-color,box-shadow] hover:border-border hover:shadow-card-hover focus-visible:border-accent-border",
                     isMultiSelect && selectedIds.has(skill.id) && "ring-1 ring-accent border-accent-border"
                   )}
                   onClick={() =>
-                    isMultiSelect ? toggleSelect(skill.id) : openSkillDetailById(skill.id)
+                    isMultiSelect ? toggleSelect(skill.id) : openSkill(skill.id)
                   }
+                  onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
+                    e.preventDefault();
+                    if (isMultiSelect) toggleSelect(skill.id);
+                    else openSkill(skill.id);
+                  }}
                 >
                   {deletingIds.has(skill.id) && (
                     <div className="absolute inset-0 z-20 flex items-center justify-center rounded-xl bg-white/70 dark:bg-black/70">
@@ -1788,13 +1904,21 @@ export function MySkills() {
               >
               {(dragHandle) => (
               <div
+                data-skill-card={skill.id}
+                tabIndex={0}
                 className={cn(
-                  "app-panel group relative flex cursor-pointer items-center gap-3.5 rounded-xl border-transparent px-3.5 py-3 transition-all hover:border-border hover:bg-surface-hover",
+                  "app-panel group relative flex cursor-pointer items-center gap-3.5 rounded-xl border-transparent px-3.5 py-3 outline-none transition-all hover:border-border hover:bg-surface-hover focus-visible:border-accent-border",
                   isMultiSelect && selectedIds.has(skill.id) && "ring-1 ring-accent border-accent-border"
                 )}
                 onClick={() =>
-                  isMultiSelect ? toggleSelect(skill.id) : openSkillDetailById(skill.id)
+                  isMultiSelect ? toggleSelect(skill.id) : openSkill(skill.id)
                 }
+                onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
+                  e.preventDefault();
+                  if (isMultiSelect) toggleSelect(skill.id);
+                  else openSkill(skill.id);
+                }}
               >
                 {deletingIds.has(skill.id) && (
                   <div className="absolute inset-0 z-20 flex items-center justify-center rounded-xl bg-white/70 dark:bg-black/70">
@@ -1940,11 +2064,44 @@ export function MySkills() {
           </SortableContext>
         </DndContext>
       )}
+      </div>
+
+      {routeSkillId && !selectedSkill && (
+        <DetailSheet
+          open={true}
+          title=""
+          backLabel={t("sidebar.mySkills")}
+          onClose={exitToLibrary}
+        >
+          {appLoading ? <DetailLoadingState /> : <DetailEmptyState text={t("mySkills.detail.notFound")} />}
+        </DetailSheet>
+      )}
 
       <SkillDetailPanel
         key={selectedSkill?.id ?? "skill-detail-empty"}
         skill={selectedSkill}
-        onClose={closeSkillDetail}
+        onClose={closeSkillPage}
+        backLabel={t("sidebar.mySkills")}
+        saveOnClose
+        onStep={stepSkill}
+        rail={selectedSkill ? {
+          collapsed: railCollapsed,
+          label: t("mySkills.rail.label"),
+          render: (files) => (
+            <SkillRail
+              items={railSkills.map((skill) => ({ id: skill.id, name: skillDisplayNames.get(skill.id) || skill.name }))}
+              active={{ id: selectedSkill.id, name: skillDisplayNames.get(selectedSkill.id) || selectedSkill.name }}
+              files={files}
+              search={search}
+              onSearchChange={setSearch}
+              filterSummary={hasActiveFilters ? { shown: filtered.length, total: skills.length, onClear: clearFilters } : null}
+              collapsed={railCollapsed}
+              onToggleCollapse={toggleRail}
+              onSelect={goToSkill}
+              onStep={stepSkill}
+            />
+          ),
+        } : undefined}
         tools={tools}
         toolToggles={toolToggles}
         togglingTool={togglingToolKey}
@@ -2082,4 +2239,22 @@ export function MySkills() {
       />
     </div>
   );
+}
+
+const RAIL_COLLAPSED_KEY = "skills-manager.skillRail.collapsed";
+
+function readRailCollapsed(): boolean {
+  try {
+    return localStorage.getItem(RAIL_COLLAPSED_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function writeRailCollapsed(collapsed: boolean) {
+  try {
+    localStorage.setItem(RAIL_COLLAPSED_KEY, String(collapsed));
+  } catch {
+    return;
+  }
 }

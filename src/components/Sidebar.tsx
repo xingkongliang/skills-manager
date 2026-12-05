@@ -21,6 +21,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { cn } from "../utils";
 import { useApp } from "../context/AppContext";
+import { isLibraryPath } from "../lib/skillRoutes";
 import { CreatePresetDialog } from "./CreatePresetDialog";
 import { RenamePresetDialog } from "./RenamePresetDialog";
 import { AddProjectDialog } from "./AddProjectDialog";
@@ -49,7 +50,7 @@ export function Sidebar({ id, width }: { id: string; width: number }) {
   const { t } = useTranslation();
   const location = useLocation();
   const navigate = useNavigate();
-  const { presets, viewedPreset, setViewedPresetId, closeSkillDetail, refreshPresets, refreshManagedSkills, projects, refreshProjects, tools, managedSkills, appUpdate } = useApp();
+  const { presets, viewedPreset, setViewedPresetId, refreshPresets, refreshManagedSkills, projects, refreshProjects, tools, managedSkills, appUpdate } = useApp();
   const [showCreate, setShowCreate] = useState(false);
   const [showAddProject, setShowAddProject] = useState(false);
   const [renameTarget, setRenameTarget] = useState<{ id: string; name: string; icon?: string | null; description?: string | null } | null>(null);
@@ -173,7 +174,6 @@ export function Sidebar({ id, width }: { id: string; width: number }) {
   ];
 
   const handleSwitchPreset = (id: string) => {
-    closeSkillDetail();
     setViewedPresetId(id);
     if (location.pathname !== "/my-skills") {
       navigate("/my-skills");
@@ -405,7 +405,7 @@ export function Sidebar({ id, width }: { id: string; width: number }) {
         <div className="px-2.5 space-y-0.5 shrink-0">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
-            const isActive = location.pathname === item.path;
+            const isActive = item.path === "/my-skills" ? isLibraryPath(location.pathname) : location.pathname === item.path;
             return (
               <Link
                 key={item.path}
