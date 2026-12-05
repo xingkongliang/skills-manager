@@ -485,6 +485,34 @@ describe("RichMarkdownEditor", () => {
     expect(editor.getText()).toBe("Hello");
   });
 
+  function appendText(editor: Editor, text: string, suffix: string) {
+    let end = -1;
+    editor.state.doc.descendants((node, pos) => {
+      if (node.isText && node.text === text) end = pos + node.nodeSize;
+    });
+    act(() => {
+      editor.commands.insertContentAt(end, suffix);
+    });
+  }
+
+  it("keeps the source text of blocks that were not edited", () => {
+    const onChange = vi.fn();
+    const source = "Title\n=====\n\n* one\n* two\n\nSome __bold__ text.\n\n|a|b|\n|-|:-:|\n|1|2|\n";
+    render({ value: source, onChange });
+    appendText(editorOf(), "Some ", "more ");
+    expect(onChange).toHaveBeenCalledTimes(1);
+    // The edited paragraph is rewritten; everything else is byte for byte.
+    expect(onChange.mock.calls[0][0]).toBe(source.replace("Some __bold__", "Some more **bold**"));
+  });
+
+  it("maps a value set from outside before the next edit", () => {
+    const onChange = vi.fn();
+    render({ value: "First\n", onChange });
+    render({ value: "Other\n-----\n\n* kept\n\nEdit me\n", onChange });
+    appendText(editorOf(), "Edit me", "!");
+    expect(onChange.mock.calls[0][0]).toBe("Other\n-----\n\n* kept\n\nEdit me!\n");
+  });
+
   it("emits a body that starts with a table without a leading newline", () => {
     const onChange = vi.fn();
     render({ value: "| A | B |\n| --- | --- |\n| 1 | 2 |\n", onChange });

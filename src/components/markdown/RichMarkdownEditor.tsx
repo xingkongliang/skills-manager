@@ -29,6 +29,7 @@ import {
 import { cn } from "../../utils";
 import { relativeLinkPath } from "../../lib/relativeLink";
 import { createRichExtensions, setRichShortcutHandlers } from "./richMarkdown";
+import { mapSource, serializePreservingSource, type SourceMap } from "./sourcePreservation";
 import "./richEditor.css";
 
 export interface RichMarkdownEditorProps {
@@ -60,6 +61,12 @@ const EMPTY_STATE = {
   canUndo: false,
   canRedo: false,
 };
+
+/** The body as Markdown, keeping the source text of blocks that were not edited. */
+function serializeBody(editor: Editor, sourceMap: SourceMap | null) {
+  const markdown = sourceMap ? serializePreservingSource(editor, sourceMap) : editor.getMarkdown();
+  return markdown.replace(/^\n+/, "");
+}
 
 function sameBody(a: string, b: string) {
   return trimOuterNewlines(a) === trimOuterNewlines(b);
@@ -106,6 +113,7 @@ export function RichMarkdownEditor({
   const readOnlyRef = useRef(readOnly);
   const lastMarkdownRef = useRef(value);
   const lastSerializedRef = useRef(value);
+  const sourceMapRef = useRef<SourceMap | null>(null);
   const [linkOpen, setLinkOpen] = useState(false);
 
   useLayoutEffect(() => {
@@ -132,19 +140,23 @@ export function RichMarkdownEditor({
         auxclick: preventLinkNavigation,
       },
     },
-    onCreate: ({ editor: current }) => {
-      lastSerializedRef.current = current.getMarkdown().replace(/^\n+/, "");
-    },
     onUpdate: ({ editor: current, transaction }) => {
       // ProseMirror can append a document change to a selection-only transaction.
       if (!transaction.docChanged) return;
-      const markdown = current.getMarkdown().replace(/^\n+/, "");
+      const markdown = serializeBody(current, sourceMapRef.current);
       if (sameBody(markdown, lastSerializedRef.current) || sameBody(markdown, lastMarkdownRef.current)) return;
       lastSerializedRef.current = markdown;
       lastMarkdownRef.current = markdown;
       onChangeRef.current(markdown);
     },
   });
+
+  // Tiptap fires onCreate a tick late, so map the source before any edit can land.
+  useLayoutEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    sourceMapRef.current = mapSource(editor, lastMarkdownRef.current);
+    lastSerializedRef.current = serializeBody(editor, sourceMapRef.current);
+  }, [editor]);
 
   useEffect(() => {
     if (!editor) return;
@@ -167,7 +179,8 @@ export function RichMarkdownEditor({
     if (!editor || editor.isDestroyed || sameBody(value, lastMarkdownRef.current)) return;
     lastMarkdownRef.current = value;
     applyExternalValue(editor, value);
-    lastSerializedRef.current = editor.getMarkdown().replace(/^\n+/, "");
+    sourceMapRef.current = mapSource(editor, value);
+    lastSerializedRef.current = serializeBody(editor, sourceMapRef.current);
   }, [editor, value]);
 
   useEffect(() => {
