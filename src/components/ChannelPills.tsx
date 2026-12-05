@@ -33,7 +33,7 @@ export function ChannelPills({ channels, selected, onToggle, className }: Props)
             className={cn(
               "rounded-md px-2.5 py-0.5 text-[12px] font-medium transition-colors",
               active
-                ? "bg-accent text-on-accent"
+                ? "bg-surface-active text-primary ring-1 ring-inset ring-border-strong"
                 : "bg-surface-hover text-muted hover:text-secondary"
             )}
           >

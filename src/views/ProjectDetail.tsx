@@ -1066,7 +1066,7 @@ export function ProjectDetail() {
                 onClick={() => void revealProjectFolder(project.id)}
                 className="flex cursor-pointer items-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-border"
               >
-                <FolderOpen className="h-5 w-5 text-accent" />
+                <FolderOpen className="h-5 w-5 text-muted" />
               </button>
               {project.name}
               <span className="app-badge">{groupedSkills.length}</span>
@@ -1184,7 +1184,7 @@ export function ProjectDetail() {
               className={cn(
                 "rounded-md px-2.5 py-0.5 text-[12px] font-medium transition-colors",
                 tagFilters.size === 0
-                  ? "bg-accent text-on-accent"
+                  ? "bg-surface-active text-primary ring-1 ring-inset ring-border-strong"
                   : "bg-surface-hover text-muted hover:text-secondary"
               )}
             >
@@ -1381,7 +1381,7 @@ export function ProjectDetail() {
                 <div
                   key={skillKey}
                   className={cn(
-                    "app-panel group relative flex h-full cursor-pointer flex-col overflow-hidden transition-colors hover:border-border-strong",
+                    "app-panel group relative flex h-full cursor-pointer flex-col overflow-hidden shadow-card transition-[border-color,box-shadow] hover:border-border hover:shadow-card-hover",
                     isMultiSelect && isSelected && "ring-1 ring-accent border-accent-border"
                   )}
                   onClick={() =>

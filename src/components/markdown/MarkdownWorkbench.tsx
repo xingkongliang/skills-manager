@@ -371,7 +371,7 @@ export function MarkdownWorkbench({
       )}
 
       {draft.restoredFromStash && draft.dirty && (
-        <div className="border-b border-border-faint bg-accent-bg px-4 py-1.5 text-[12px] text-secondary">
+        <div className="border-b border-border-faint bg-bg-secondary px-4 py-1.5 text-[12px] text-secondary">
           {t("markdown.save.restoredDraft")}
         </div>
       )}

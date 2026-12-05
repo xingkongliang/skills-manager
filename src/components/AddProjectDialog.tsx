@@ -223,7 +223,7 @@ export function AddProjectDialog({ open, onClose, onAdded }: Props) {
                           : new Set(scanResults)
                       )
                     }
-                    className="text-[12px] text-accent hover:underline outline-none"
+                    className="text-[12px] text-primary underline decoration-border-strong underline-offset-2 hover:decoration-current outline-none"
                   >
                     {selected.size === scanResults.length
                       ? t("project.deselectAll")

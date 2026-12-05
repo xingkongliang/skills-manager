@@ -1029,7 +1029,7 @@ export function Settings() {
             />
             <button
               onClick={() => handleBrowsePath(setEditingPathValue)}
-              className="shrink-0 p-1 text-muted hover:text-accent outline-none"
+              className="shrink-0 p-1 text-muted hover:text-primary outline-none"
               title={t("settings.selectFolder")}
             >
               <FolderOpen className="h-3 w-3" />
@@ -1058,7 +1058,7 @@ export function Settings() {
             <button
               type="button"
               onClick={() => startEditPath(agent.key, agent.skills_dir)}
-              className="shrink-0 p-0.5 text-muted hover:text-accent outline-none opacity-0 transition-opacity group-hover:opacity-100"
+              className="shrink-0 p-0.5 text-muted hover:text-primary outline-none opacity-0 transition-opacity group-hover:opacity-100"
               title={t("settings.editPath")}
             >
               <Pencil className="h-3 w-3" />
@@ -1126,7 +1126,7 @@ export function Settings() {
                 onClick={() =>
                   startEditProjectPath(agent.key, agent.project_relative_skills_dir)
                 }
-                className="shrink-0 p-0.5 text-muted hover:text-accent outline-none opacity-0 transition-opacity group-hover:opacity-100"
+                className="shrink-0 p-0.5 text-muted hover:text-primary outline-none opacity-0 transition-opacity group-hover:opacity-100"
                 title={t("settings.editPath")}
               >
                 <Pencil className="h-3 w-3" />
@@ -1151,7 +1151,7 @@ export function Settings() {
     <div className="app-page app-page-narrow">
       <div className="app-page-header">
         <h1 className="app-page-title flex items-center gap-2">
-          <Settings2 className="w-4 h-4 text-accent" />
+          <Settings2 className="w-4 h-4 text-muted" />
           {t("settings.title")}
         </h1>
       </div>
@@ -1435,8 +1435,8 @@ export function Settings() {
                   disabled={openingRepo}
                   className={cn(
                     actionButtonClass,
-                    "border-accent-border bg-accent-bg text-accent",
-                    "hover:border-accent hover:bg-accent-bg",
+                    "border-border bg-surface text-secondary",
+                    "hover:bg-surface-hover hover:text-primary",
                     openingRepo && "cursor-wait opacity-70"
                   )}
                 >
@@ -1908,7 +1908,7 @@ export function Settings() {
           <div className="app-panel flex flex-wrap items-start justify-between gap-3 p-4">
             <div className="flex min-w-0 flex-1 items-center gap-3">
               <div className="w-8 h-8 rounded-lg bg-surface-hover border border-border flex items-center justify-center">
-                <Settings2 className="w-4 h-4 text-accent" />
+                <Settings2 className="w-4 h-4 text-muted" />
               </div>
               <div>
                 <h3 className="text-[13px] font-medium text-primary">

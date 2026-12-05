@@ -497,7 +497,7 @@ function AddSkillsSheetBody({ onClose, target, managedSkills, onInstalled }: Pro
                       className={cn(
                         "inline-flex items-center gap-1.5 rounded-full border py-1 pl-1 pr-2.5 text-[12px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
                         active
-                          ? "border-accent-border bg-accent-bg text-accent-light"
+                          ? "border-border-strong bg-surface-active text-primary"
                           : "border-border-subtle bg-surface text-muted hover:bg-surface-hover hover:text-secondary",
                       )}
                     >

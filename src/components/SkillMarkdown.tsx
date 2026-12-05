@@ -109,7 +109,7 @@ function withClass<P extends { node?: unknown; className?: string }>(props: P, .
 }
 
 function buildComponents(onRelativeLink?: (path: string) => void): Components {
-  const linkClass = "text-accent-light underline decoration-accent-border underline-offset-4";
+  const linkClass = "text-primary underline decoration-border-strong underline-offset-4 hover:decoration-current";
   return {
     h1: (props) => <h1 {...withClass(props, "mb-4 scroll-mt-4 text-[20px] font-medium leading-tight text-primary")} />,
     h2: (props) => (
@@ -217,7 +217,7 @@ function buildComponents(onRelativeLink?: (path: string) => void): Components {
       <img {...withClass(rest, "my-2 max-w-full rounded-lg border border-border-subtle")} alt={alt ?? ""} />
     ),
     code: (props) => (
-      <code {...withClass(props, "rounded bg-surface-hover px-1.5 py-0.5 font-mono text-[12px] text-accent-light")} />
+      <code {...withClass(props, "rounded bg-surface-hover px-1.5 py-0.5 font-mono text-[12px] text-secondary")} />
     ),
     pre: ({ node }) => {
       const { code, language } = codeText(node);

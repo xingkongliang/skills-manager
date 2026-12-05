@@ -25,7 +25,7 @@ export function pruneStaleTagFilters(
 
 const TAG_COLOR_CLASSES = ["border border-border-subtle bg-bg-secondary text-secondary"];
 
-const TAG_ACTIVE_CLASSES = ["border border-accent bg-accent text-on-accent"];
+const TAG_ACTIVE_CLASSES = ["border border-border-strong bg-surface-active text-primary"];
 
 function resolveColorIndex(tag: string, allTags: string[]) {
   const idx = allTags.indexOf(tag);

@@ -53,7 +53,7 @@ export function SourcePicker({ candidates, selected, onChange, className }: Prop
         className={cn(
           "inline-flex items-center gap-1 rounded-md px-2.5 py-0.5 text-[12px] font-medium transition-colors disabled:opacity-40",
           selected.size > 0
-            ? "bg-accent text-on-accent"
+            ? "bg-surface-active text-primary ring-1 ring-inset ring-border-strong"
             : "bg-surface-hover text-muted hover:text-secondary"
         )}
       >

@@ -104,7 +104,7 @@ export function BatchTagDialog({ open, skills, allTags, note, onClose, onApply }
       <div className="relative bg-surface border border-border rounded-xl w-full max-w-[440px] p-5 shadow-overlay">
         <div className="flex items-center justify-between mb-4">
           <h2 className="text-[13px] font-medium text-primary flex items-center gap-2">
-            <Tag className="w-4 h-4 text-accent-light" />
+            <Tag className="w-4 h-4 text-muted" />
             {t("mySkills.batchTagDialog.title", { count: skills.length })}
           </h2>
           <button
@@ -140,7 +140,7 @@ export function BatchTagDialog({ open, skills, allTags, note, onClose, onApply }
                         "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[12px] font-medium transition-colors",
                         marked
                           ? "bg-red-500/15 text-red-500 line-through"
-                          : "bg-accent-bg text-accent-light hover:bg-red-500/10 hover:text-red-500"
+                          : "bg-surface-active text-primary hover:bg-red-500/10 hover:text-red-500"
                       )}
                       title={
                         marked

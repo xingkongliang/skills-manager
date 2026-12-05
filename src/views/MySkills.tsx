@@ -1327,7 +1327,7 @@ export function MySkills() {
             <button
               onClick={handleUpdateAvailableSkills}
               disabled={batchUpdating || availableUpdateCount === 0}
-              className="mr-2 inline-flex items-center gap-1 rounded-md px-3 py-2 text-[13px] font-medium text-accent-light transition-colors hover:bg-accent-bg disabled:opacity-50"
+              className="mr-2 inline-flex items-center gap-1 rounded-md px-3 py-2 text-[13px] font-medium text-secondary transition-colors hover:bg-surface-hover disabled:opacity-50"
             >
               <RotateCcw className={cn("h-3.5 w-3.5", batchUpdating && "animate-spin")} />
               {t("mySkills.updateActions.updateAvailable", { count: availableUpdateCount })}
@@ -1585,7 +1585,7 @@ export function MySkills() {
                 {(dragHandle) => (
                 <div
                   className={cn(
-                    "app-panel group relative flex h-full cursor-pointer flex-col transition-colors hover:border-border-strong",
+                    "app-panel group relative flex h-full cursor-pointer flex-col shadow-card transition-[border-color,box-shadow] hover:border-border hover:shadow-card-hover",
                     isMultiSelect && selectedIds.has(skill.id) && "ring-1 ring-accent border-accent-border"
                   )}
                   onClick={() =>
@@ -1622,7 +1622,7 @@ export function MySkills() {
                       )}
                     </div>
                     <h3
-                      className="flex-1 truncate text-[14px] font-medium text-primary group-hover:text-accent-light"
+                      className="flex-1 truncate text-[14px] font-medium text-primary group-hover:text-secondary"
                       title={displayName}
                     >
                       {displayName}

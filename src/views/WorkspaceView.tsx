@@ -161,7 +161,7 @@ function WorkspaceSkillCard({
   return (
     <div
       className={cn(
-        "app-panel group relative flex h-full cursor-pointer flex-col overflow-hidden transition-colors hover:border-border-strong",
+        "app-panel group relative flex h-full cursor-pointer flex-col overflow-hidden shadow-card transition-[border-color,box-shadow] hover:border-border hover:shadow-card-hover",
         selectable && selected && "ring-1 ring-accent border-accent-border"
       )}
       onClick={onClick}
@@ -171,7 +171,7 @@ function WorkspaceSkillCard({
           {leadingSlot}
         </div>
         <h3
-          className="flex-1 truncate text-[14px] font-medium text-primary group-hover:text-accent-light"
+          className="flex-1 truncate text-[14px] font-medium text-primary group-hover:text-secondary"
           title={title}
         >
           {title}
@@ -903,7 +903,7 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0 flex-1">
               <h1 className="app-page-title flex items-center gap-2.5">
-                <Globe className="h-5 w-5 text-accent" />
+                <Globe className="h-5 w-5 text-muted" />
                 {t(config.i18nKeys.title)}
                 <span className="app-badge">{installedTools.length}</span>
               </h1>
@@ -1053,7 +1053,7 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
               className={cn(
                 "rounded-md px-2.5 py-0.5 text-[12px] font-medium transition-colors",
                 tagFilters.size === 0
-                  ? "bg-accent text-on-accent"
+                  ? "bg-surface-active text-primary ring-1 ring-inset ring-border-strong"
                   : "bg-surface-hover text-muted hover:text-secondary"
               )}
             >

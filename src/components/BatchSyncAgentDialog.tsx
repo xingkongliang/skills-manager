@@ -86,7 +86,7 @@ export function BatchSyncAgentDialog({ open, skills, tools, onClose, onApply }: 
       <div className="relative w-full max-w-[440px] rounded-xl border border-border bg-surface p-5 shadow-overlay">
         <div className="mb-4 flex items-center justify-between">
           <h2 className="flex items-center gap-2 text-[13px] font-medium text-primary">
-            <Share2 className="h-4 w-4 text-accent-light" />
+            <Share2 className="h-4 w-4 text-muted" />
             {t("mySkills.batchSyncDialog.title", { count: skills.length })}
           </h2>
           <button

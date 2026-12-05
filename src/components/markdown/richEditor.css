@@ -58,9 +58,9 @@
 }
 
 .md-rich .md-rich-content a {
-  color: var(--color-accent-light);
+  color: var(--color-text-primary);
   text-decoration: underline;
-  text-decoration-color: var(--color-accent-border);
+  text-decoration-color: var(--color-border-strong);
   text-underline-offset: 4px;
   cursor: text;
 }
@@ -173,7 +173,7 @@
   background: var(--color-surface-hover);
   font-family: "Geist Mono Variable", "SF Mono", "Fira Code", "JetBrains Mono", Menlo, Monaco, monospace;
   font-size: 13px;
-  color: var(--color-accent-light);
+  color: var(--color-text-secondary);
 }
 
 .md-rich .md-rich-content pre {

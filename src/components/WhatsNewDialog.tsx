@@ -27,7 +27,7 @@ function MarkdownLink({ href, children }: { href?: string; children?: ReactNode 
         event.preventDefault();
         if (href) openUrl(href).catch(() => {});
       }}
-      className="text-accent underline-offset-2 hover:underline"
+      className="text-primary underline decoration-border-strong underline-offset-2 hover:decoration-current"
     >
       {children}
     </a>
@@ -87,7 +87,7 @@ export function WhatsNewDialog({ entries, onClose }: Props) {
       >
         <div className="flex items-center justify-between px-5 pb-3 pt-5">
           <h2 id="whats-new-title" className="flex items-center gap-2 text-[14px] font-medium text-primary">
-            <Sparkles className="h-4 w-4 text-accent" />
+            <Sparkles className="h-4 w-4 text-muted" />
             {t("whatsNew.title")}
           </h2>
           <button

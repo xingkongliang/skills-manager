@@ -290,7 +290,7 @@ export function Sidebar({ id, width }: { id: string; width: number }) {
                   <span className={cn(
                     "flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[4px] border",
                     isActive
-                      ? "border-accent-border bg-accent-bg text-accent"
+                      ? "border-border-strong bg-surface text-primary"
                       : "border-border bg-surface text-muted"
                   )}>
                     <Globe className="h-3 w-3" />
@@ -337,7 +337,7 @@ export function Sidebar({ id, width }: { id: string; width: number }) {
                                     displayName={tool.display_name}
                                     className={cn(
                                       "h-[20px] w-[20px] rounded-[4px] border transition-colors",
-                                      isActive ? "border-accent-border bg-accent-bg" : "group-hover:border-border"
+                                      isActive ? "border-border-strong bg-surface" : "group-hover:border-border"
                                     )}
                                   />
                                   <span className="flex-1 truncate">{tool.display_name}</span>
@@ -417,7 +417,7 @@ export function Sidebar({ id, width }: { id: string; width: number }) {
                     : "text-tertiary hover:text-secondary hover:bg-surface-hover"
                 )}
               >
-                <Icon className={cn("w-4 h-4 shrink-0", isActive ? "text-accent" : "text-muted")} />
+                <Icon className={cn("w-4 h-4 shrink-0", isActive ? "text-primary" : "text-muted")} />
                 {item.name}
               </Link>
             );
@@ -728,7 +728,7 @@ export function Sidebar({ id, width }: { id: string; width: number }) {
             <Settings
               className={cn(
                 "w-4 h-4 shrink-0",
-                location.pathname === "/settings" ? "text-accent" : "text-muted"
+                location.pathname === "/settings" ? "text-primary" : "text-muted"
               )}
             />
             {t("sidebar.settings")}

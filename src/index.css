@@ -3,33 +3,33 @@
 @tailwind utilities;
 
 @layer base {
-  /* Light theme (default). Neutral palette; colour is reserved for state. */
+  /* Light theme (default) */
   :root {
     --app-scale: 1;
-    --color-bg: #FFFFFF;
-    --color-bg-secondary: #FAFAFA;
+    --color-bg: #FAFAFA;
+    --color-bg-secondary: #F4F4F5;
     --color-surface: #FFFFFF;
-    --color-surface-hover: #F5F5F5;
-    --color-surface-active: #EBEBEB;
-    --color-border-strong: #C2C2C2;
-    --color-border: #E0E0E0;
-    --color-border-subtle: #EAEAEA;
-    --color-border-faint: #F2F2F2;
-    --shadow-card: none;
-    --shadow-card-hover: none;
-    --shadow-overlay: 0 0 0 1px rgba(0, 0, 0, 0.04), 0 8px 24px -4px rgba(0, 0, 0, 0.10);
-    --color-text-primary: #171717;
-    --color-text-secondary: #262626;
-    --color-text-tertiary: #4D4D4D;
-    --color-text-muted: #666666;
-    --color-text-faint: #6B6B6B;
-    --color-accent: #171717;
-    --color-accent-light: #171717;
-    --color-accent-dark: #171717;
-    --color-accent-hover: #383838;
+    --color-surface-hover: #F4F4F5;
+    --color-surface-active: #E4E4E7;
+    --color-border-strong: #A1A1AA;
+    --color-border: #D4D4D8;
+    --color-border-subtle: #E4E4E7;
+    --color-border-faint: #EEEEF0;
+    --shadow-card: 0 1px 2px rgba(24, 24, 27, 0.04);
+    --shadow-card-hover: 0 4px 12px rgba(24, 24, 27, 0.07);
+    --shadow-overlay: 0 0 0 1px rgba(24, 24, 27, 0.04), 0 8px 24px -4px rgba(24, 24, 27, 0.10);
+    --color-text-primary: #18181B;
+    --color-text-secondary: #27272A;
+    --color-text-tertiary: #52525B;
+    --color-text-muted: #71717A;
+    --color-text-faint: #7A7A83;
+    --color-accent: #047857;
+    --color-accent-light: #059669;
+    --color-accent-dark: #047857;
+    --color-accent-hover: #059669;
     --color-accent-fg: #FFFFFF;
-    --color-accent-bg: rgba(0, 0, 0, 0.05);
-    --color-accent-border: rgba(0, 0, 0, 0.24);
+    --color-accent-bg: rgba(5,150,105,0.08);
+    --color-accent-border: rgba(5,150,105,0.25);
     --color-danger: #DC2626;
     --color-danger-bg: rgba(220,38,38,0.08);
     --color-diff-add: rgba(16,185,129,0.10);
@@ -48,30 +48,30 @@
 
   /* Dark theme */
   .dark {
-    --color-bg: #000000;
-    --color-bg-secondary: #0A0A0A;
-    --color-surface: #111111;
-    --color-surface-hover: #1C1C1C;
-    --color-surface-active: #262626;
-    --color-border-strong: #4D4D4D;
-    --color-border: #333333;
-    --color-border-subtle: #2A2A2A;
-    --color-border-faint: #1F1F1F;
-    --shadow-card: none;
-    --shadow-card-hover: none;
-    --shadow-overlay: 0 0 0 1px rgba(255, 255, 255, 0.06), 0 8px 24px -4px rgba(0, 0, 0, 0.6);
-    --color-text-primary: #EDEDED;
-    --color-text-secondary: #DEDEDE;
-    --color-text-tertiary: #A1A1A1;
-    --color-text-muted: #969696;
-    --color-text-faint: #878787;
-    --color-accent: #EDEDED;
-    --color-accent-light: #EDEDED;
-    --color-accent-dark: #EDEDED;
-    --color-accent-hover: #CCCCCC;
-    --color-accent-fg: #0A0A0A;
-    --color-accent-bg: rgba(255, 255, 255, 0.07);
-    --color-accent-border: rgba(255, 255, 255, 0.28);
+    --color-bg: #0C0C0F;
+    --color-bg-secondary: #0F0F13;
+    --color-surface: #131317;
+    --color-surface-hover: #17171E;
+    --color-surface-active: #1E1E28;
+    --color-border-strong: #3F3F46;
+    --color-border: #222229;
+    --color-border-subtle: #1C1C22;
+    --color-border-faint: #18181E;
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3);
+    --shadow-card-hover: 0 4px 14px rgba(0, 0, 0, 0.45);
+    --shadow-overlay: 0 0 0 1px rgba(255, 255, 255, 0.05), 0 8px 24px -4px rgba(0, 0, 0, 0.55);
+    --color-text-primary: #F4F4F5;
+    --color-text-secondary: #D4D4D8;
+    --color-text-tertiary: #A1A1AA;
+    --color-text-muted: #8E8E96;
+    --color-text-faint: #7E7E88;
+    --color-accent: #059669;
+    --color-accent-light: #3DBF8E;
+    --color-accent-dark: #059669;
+    --color-accent-hover: #10B981;
+    --color-accent-fg: #FFFFFF;
+    --color-accent-bg: rgba(16,185,129,0.08);
+    --color-accent-border: rgba(16,185,129,0.25);
     --color-danger: #EF4444;
     --color-danger-bg: rgba(239,68,68,0.08);
     --color-diff-add: rgba(16,185,129,0.11);
@@ -108,11 +108,11 @@
   }
 
   ::selection {
-    background: rgba(0, 0, 0, 0.14);
+    background: rgba(5, 150, 105, 0.16);
   }
 
   .dark ::selection {
-    background: rgba(255, 255, 255, 0.18);
+    background: rgba(16, 185, 129, 0.25);
   }
 
   :focus-visible {

@@ -744,8 +744,8 @@ export function InstallSkills() {
                 className={cn(
                   "mr-4 flex items-center gap-1.5 border-b-2 px-1 pb-1.5 text-[13px] font-medium transition-colors outline-none",
                   isActive
-                    ? "border-accent text-accent"
-                    : "border-transparent text-muted hover:text-tertiary"
+                    ? "border-current text-primary"
+                    : "border-transparent text-muted hover:text-secondary"
                 )}
               >
                 <Icon className="h-3.5 w-3.5" />
@@ -849,7 +849,7 @@ export function InstallSkills() {
                         className={cn(
                           "rounded-md border px-2.5 py-1 text-[13px] font-medium whitespace-nowrap transition-colors",
                           marketSourceFilter === "all"
-                            ? "border-accent-border bg-accent-bg text-accent-light"
+                            ? "border-border-strong bg-surface-active text-primary"
                             : "border-border-subtle bg-background text-muted hover:text-secondary"
                         )}
                       >
@@ -863,7 +863,7 @@ export function InstallSkills() {
                           className={cn(
                             "rounded-md border px-2.5 py-1 text-[13px] font-medium whitespace-nowrap transition-colors",
                             marketSourceFilter === source
-                              ? "border-accent-border bg-accent-bg text-accent-light"
+                              ? "border-border-strong bg-surface-active text-primary"
                               : "border-border-subtle bg-background text-muted hover:text-secondary"
                           )}
                         >
@@ -891,7 +891,7 @@ export function InstallSkills() {
                             className={cn(
                               "flex items-center rounded-md border px-2 py-1 text-[13px] font-medium transition-colors",
                               sourceOverflowOpen
-                                ? "border-accent-border bg-accent-bg text-accent-light"
+                                ? "border-border-strong bg-surface-active text-primary"
                                 : "border-border-subtle bg-background text-muted hover:text-secondary"
                             )}
                             title={`${sourceOptions.length - visibleSourceCount} more`}
@@ -967,7 +967,7 @@ export function InstallSkills() {
                                       idx === sourceFocusedIndex
                                         ? "bg-surface-hover text-primary"
                                         : marketSourceFilter === source
-                                          ? "bg-accent-bg text-accent-light"
+                                          ? "bg-surface-active text-primary"
                                           : "text-secondary hover:bg-surface-hover"
                                     )}
                                   >
@@ -1066,14 +1066,7 @@ export function InstallSkills() {
                             >
                               <ExternalLink className="h-3.5 w-3.5" />
                             </button>
-                            {isInstalled ? (
-                              <span
-                                className="rounded-md border border-emerald-500/20 bg-emerald-500/10 p-1 text-emerald-600 dark:text-emerald-400"
-                                title={t("install.installed")}
-                              >
-                                <Check className="h-3.5 w-3.5" />
-                              </span>
-                            ) : installing === skill.id ? (
+                            {isInstalled ? null : installing === skill.id ? (
                               <button
                                 onClick={() => handleCancelInstall(`${skill.source}/${skill.skill_id}`)}
                                 className="inline-flex items-center gap-1 rounded-md border border-red-500/30 bg-red-500/10 px-1.5 py-1 text-red-600 dark:text-red-400 transition-colors hover:bg-red-500/20"
@@ -1089,7 +1082,7 @@ export function InstallSkills() {
                               <button
                                 onClick={() => handleInstallSkillssh(skill)}
                                 disabled={installing !== null}
-                                className="rounded-md border border-accent bg-accent p-1 text-on-accent transition-colors hover:bg-accent-hover disabled:opacity-50"
+                                className="rounded-md border border-border bg-surface p-1 text-secondary transition-colors hover:border-accent hover:bg-accent hover:text-on-accent disabled:opacity-50"
                                 title={t("install.oneClickInstall")}
                               >
                                 <Plus className="h-3.5 w-3.5" />
@@ -1105,10 +1098,10 @@ export function InstallSkills() {
                             disabled={marketSourceFilter === skill.source}
                             title={t("install.onlyThisContributor")}
                             className={cn(
-                              "rounded-md bg-accent-bg px-1.5 py-0.5 text-[13px] leading-4 font-medium text-accent-light transition-colors",
+                              "rounded-md px-1.5 py-0.5 text-[13px] leading-4 text-tertiary transition-colors",
                               marketSourceFilter === skill.source
                                 ? "cursor-default opacity-90"
-                                : "hover:bg-surface-hover"
+                                : "hover:bg-surface-hover hover:text-primary"
                             )}
                           >
                             @{skill.source}
@@ -1158,7 +1151,7 @@ export function InstallSkills() {
                               className={cn(
                                 "min-w-8 rounded-lg border px-2.5 py-1.5 text-[13px] font-medium transition-colors",
                                 page === currentMarketPage
-                                  ? "border-accent bg-accent text-on-accent"
+                                  ? "border-border-strong bg-surface-active text-primary"
                                   : "border-border-subtle bg-surface text-secondary hover:bg-surface-hover"
                               )}
                             >
@@ -1212,7 +1205,7 @@ export function InstallSkills() {
               <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
                 <div className="max-w-xl">
                   <div className="mb-2 flex flex-wrap items-center gap-2 text-[13px] text-muted">
-                    <span className="inline-flex items-center gap-1.5 rounded-md border border-accent-border bg-accent-bg px-2 py-1 font-medium text-accent-light">
+                    <span className="inline-flex items-center gap-1.5 rounded-md border border-border-subtle bg-bg-secondary px-2 py-1 font-medium text-secondary">
                       <FolderUp className="h-3.5 w-3.5" />
                       {t("install.local.title")}
                     </span>
