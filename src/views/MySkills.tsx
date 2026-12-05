@@ -59,9 +59,10 @@ import { normalizeSkillSearch, skillSearchMatches } from "../lib/skillSearch";
 import { countHiddenSelected, hiddenSelectionTexts } from "../lib/selectionVisibility";
 import { buildSkillRows, renderedSkillIds, type SkillListRow } from "../lib/skillRows";
 import { channelsForSkills } from "../lib/skillChannels";
-import { ChannelPills } from "../components/ChannelPills";
 import { SourcePicker } from "../components/SourcePicker";
-import { TagFilterPills } from "../components/TagFilterPills";
+import { TagFilterMenu } from "../components/TagFilterMenu";
+import { ActiveFilterChips } from "../components/ActiveFilterChips";
+import { activeFilterList, countTags } from "../lib/activeFilters";
 import {
   buildSourceGroups,
   getSkillSourceInfo,
@@ -282,6 +283,31 @@ export function MySkills() {
 
   // Whether the untagged pill has anything to filter: an empty pill would lie.
   const hasUntaggedSkill = useMemo(() => skills.some((s) => s.tags.length === 0), [skills]);
+  const tagCounts = useMemo(() => countTags(skills), [skills]);
+
+  // Names for the active-filter chips, from the whole library: a picked
+  // location can drop out of the Source menu once a Type filter excludes it.
+  const sourceLabels = useMemo(
+    () => new Map(sourceCandidates(skills).map((candidate) => [candidate.key, candidate.label])),
+    [skills]
+  );
+  const activeFilters = activeFilterList({
+    t,
+    channels: channelFilters,
+    onRemoveChannel: (channel) => setChannelFilters(toggleFilter(channelFilters, channel)),
+    sources: sourceSelection,
+    sourceLabels,
+    onRemoveSource: (key) => setSourceSelection(toggleFilter(sourceSelection, key)),
+    tags: tagFilters,
+    onRemoveTag: (tag) => setTagFilters(toggleFilter(tagFilters, tag)),
+  });
+  // The chips' "Clear all" clears what the chips show; search and the
+  // Enabled/Available switch have their own visible state.
+  const clearMenuFilters = () => {
+    setChannelFilters(new Set());
+    setSourceSelection(new Set());
+    setTagFilters(new Set());
+  };
 
   // One definition of "a search is in progress": the same normalization that
   // decides which skills match, so a query of `-` or `_` cannot open every
@@ -1251,7 +1277,7 @@ export function MySkills() {
 
   return (
     <div className="app-page">
-      <div className="app-page-header pr-2 pb-1 flex items-center justify-between gap-3">
+      <div className="app-page-header flex flex-wrap items-center justify-between gap-3 pb-4">
         <h1 className="app-page-title flex items-center gap-2">
           {t("mySkills.title")}
           <span className="app-badge">
@@ -1259,146 +1285,102 @@ export function MySkills() {
           </span>
         </h1>
 
-      </div>
-
-      <div className="app-toolbar">
-        <div className="flex flex-1 items-center gap-3">
-          <div className="relative w-full min-w-[200px] max-w-[280px]">
-            <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={t("mySkills.searchPlaceholder")}
-              className="app-input w-full pl-9 font-medium"
-              autoCapitalize="none"
-              autoCorrect="off"
-              spellCheck={false}
-            />
-          </div>
-
-          <div className="app-segmented app-toolbar-segmented shrink-0">
-            {(["all", "enabled", "available"] as const).map((mode) => (
+        {/* Page-wide commands live with the title; the toolbar below only
+            shapes the list. */}
+        <div className="flex flex-wrap items-center gap-2">
+          {(() => {
+            const meta = getGitStatusMeta(getGitToolbarMode());
+            const Icon = meta.icon;
+            return (
               <button
-                key={mode}
-                onClick={() => setFilterMode(mode)}
+                type="button"
+                onClick={() => navigate("/backup")}
                 className={cn(
-                  "app-segmented-button",
-                  filterMode === mode && "app-segmented-button-active"
+                  "inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium transition-colors hover:bg-surface-hover",
+                  meta.className
                 )}
+                title={t("sidebar.backup")}
               >
-                {t(`mySkills.filters.${mode}`)}
+                <Icon className={cn("h-3.5 w-3.5", meta.iconClassName)} />
+                {meta.label}
               </button>
-            ))}
-          </div>
-
-        </div>
-
-        {/* Keep all library actions in one toolbar so they wrap together. */}
-        <div className="flex items-center gap-3">
-          <div className="app-segmented app-toolbar-segmented shrink-0">
-            {(() => {
-              const mode = getGitToolbarMode();
-              const meta = getGitStatusMeta(mode);
-              const Icon = meta.icon;
-              return (
-                <button
-                  type="button"
-                  onClick={() => navigate("/backup")}
-                  className={cn(
-                    "inline-flex items-center gap-1 rounded-md px-3 py-2 text-[13px] font-medium transition-colors hover:bg-surface-hover hover:text-secondary",
-                    meta.className
-                  )}
-                  title={t("sidebar.backup")}
-                >
-                  <Icon className={cn("h-3.5 w-3.5", meta.iconClassName)} />
-                  {meta.label}
-                </button>
-              );
-            })()}
+            );
+          })()}
+          <span aria-hidden="true" className="h-5 w-px bg-border-subtle" />
+          <button
+            type="button"
+            onClick={handleCheckAllUpdates}
+            disabled={checkingAll}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-[13px] font-medium text-secondary transition-colors hover:bg-surface-hover hover:text-primary disabled:opacity-50"
+          >
+            <RefreshCw className={cn("h-3.5 w-3.5", checkingAll && "animate-spin")} />
+            {t("mySkills.updateActions.checkAll")}
+          </button>
+          {/* Stays up while the batch runs, or it would vanish mid-spin as
+              the count reaches zero. */}
+          {(availableUpdateCount > 0 || batchUpdating) && (
             <button
-              onClick={handleCheckAllUpdates}
-              disabled={checkingAll}
-              className="ml-2 mr-2 inline-flex items-center gap-1 rounded-md border-l border-border-subtle pl-4 pr-3 py-2 text-[13px] font-medium text-muted transition-colors hover:bg-surface-hover hover:text-secondary disabled:opacity-50"
-            >
-              <RefreshCw className={cn("h-3.5 w-3.5", checkingAll && "animate-spin")} />
-              {t("mySkills.updateActions.checkAll")}
-            </button>
-            <button
+              type="button"
               onClick={handleUpdateAvailableSkills}
-              disabled={batchUpdating || availableUpdateCount === 0}
-              className="mr-2 inline-flex items-center gap-1 rounded-md px-3 py-2 text-[13px] font-medium text-secondary transition-colors hover:bg-surface-hover disabled:opacity-50"
+              disabled={batchUpdating}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-accent bg-accent px-3 text-[13px] font-medium text-on-accent transition-colors hover:border-accent-hover hover:bg-accent-hover disabled:opacity-50"
             >
               <RotateCcw className={cn("h-3.5 w-3.5", batchUpdating && "animate-spin")} />
               {t("mySkills.updateActions.updateAvailable", { count: availableUpdateCount })}
             </button>
-            <span aria-hidden="true" className="mx-1 h-5 w-px shrink-0 self-center bg-border-subtle" />
-            <button
-              onClick={() => setViewMode("grid")}
-              className={cn(
-                "rounded-md p-2 transition-colors outline-none",
-                viewMode === "grid" ? "bg-surface-active text-secondary" : "text-muted hover:text-tertiary"
-              )}
-            >
-              <LayoutGrid className="h-4 w-4" />
-            </button>
-            <button
-              onClick={() => setViewMode("list")}
-              className={cn(
-                "rounded-md p-2 transition-colors outline-none",
-                viewMode === "list" ? "bg-surface-active text-secondary" : "text-muted hover:text-tertiary"
-              )}
-            >
-              <List className="h-4 w-4" />
-            </button>
-            <button
-              onClick={() => setGroupBySource(!groupBySource)}
-              aria-pressed={groupBySource}
-              className={cn(
-                "rounded-md p-2 transition-colors outline-none",
-                groupBySource ? "bg-surface-active text-secondary" : "text-muted hover:text-tertiary"
-              )}
-              title={t("mySkills.groupBySource")}
-              aria-label={t("mySkills.groupBySource")}
-            >
-              <FolderTree className="h-4 w-4" />
-            </button>
-
-            {/* Selection can stay active in either view. */}
-            <span aria-hidden="true" className="mx-1 h-5 w-px shrink-0 self-center bg-border-subtle" />
-            <button
-              type="button"
-              aria-pressed={isMultiSelect}
-              onClick={() => isMultiSelect ? exitMultiSelect() : setIsMultiSelect(true)}
-              className={cn(
-                "app-segmented-button inline-flex items-center gap-1.5 hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-border",
-                isMultiSelect && "app-segmented-button-active hover:bg-surface-active hover:text-secondary"
-              )}
-            >
-              <SquareCheck className="h-4 w-4" />
-              {isMultiSelect ? t("mySkills.cancelSelect") : t("mySkills.selectMode")}
-            </button>
-          </div>
+          )}
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-1 px-1 -mt-2 -mb-3">
-        <ChannelPills
-          channels={channels}
-          selected={channelFilters}
-          onToggle={(channel) => setChannelFilters(toggleFilter(channelFilters, channel))}
-          className="gap-1"
-        />
-        <SourcePicker
-          candidates={sourceOptions}
-          selected={sourceSelection}
-          onChange={setSourceSelection}
-        />
-        {(allTags.length > 0 || hasUntaggedSkill) && (
-          <>
-            <span className="mx-0.5 h-3 w-px bg-border-subtle" />
-            <TagFilterPills
+      <div className="flex flex-col gap-3">
+        <div className="app-toolbar">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            <div className="relative min-w-[200px] max-w-[320px] flex-1">
+              <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={t("mySkills.searchPlaceholder")}
+                className="app-input w-full pl-9"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+              />
+            </div>
+
+            <div className="app-segmented app-toolbar-segmented shrink-0">
+              {(["all", "enabled", "available"] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={filterMode === mode}
+                  onClick={() => setFilterMode(mode)}
+                  className={cn(
+                    "app-segmented-button",
+                    filterMode === mode && "app-segmented-button-active"
+                  )}
+                >
+                  {t(`mySkills.filters.${mode}`)}
+                </button>
+              ))}
+            </div>
+
+            <SourcePicker
+              channels={channels}
+              selectedChannels={channelFilters}
+              onToggleChannel={(channel) => setChannelFilters(toggleFilter(channelFilters, channel))}
+              candidates={sourceOptions}
+              selected={sourceSelection}
+              onChange={setSourceSelection}
+              onClear={() => {
+                setChannelFilters(new Set());
+                setSourceSelection(new Set());
+              }}
+            />
+            <TagFilterMenu
               tags={allTags}
+              counts={tagCounts}
               selected={tagFilters}
               onToggle={(tag) => setTagFilters(toggleFilter(tagFilters, tag))}
               onClear={() => setTagFilters(new Set())}
@@ -1410,10 +1392,61 @@ export function MySkills() {
                   y: Math.min(event.clientY, window.innerHeight - 90),
                 })
               }
-              className="gap-1"
             />
-          </>
-        )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            <div className="app-segmented app-toolbar-segmented shrink-0">
+              {([
+                ["grid", LayoutGrid, t("mySkills.viewGrid")],
+                ["list", List, t("mySkills.viewList")],
+              ] as const).map(([mode, Icon, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setViewMode(mode)}
+                  aria-pressed={viewMode === mode}
+                  aria-label={label}
+                  title={label}
+                  className={cn(
+                    "app-segmented-button px-2.5",
+                    viewMode === mode && "app-segmented-button-active"
+                  )}
+                >
+                  <Icon className="h-4 w-4" />
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setGroupBySource(!groupBySource)}
+              aria-pressed={groupBySource}
+              className={cn(
+                "app-toolbar-button app-toolbar-button-secondary w-10 justify-center px-0",
+                groupBySource && "border-border-strong bg-surface-active text-primary hover:bg-surface-active"
+              )}
+              title={t("mySkills.groupBySource")}
+              aria-label={t("mySkills.groupBySource")}
+            >
+              <FolderTree className="h-4 w-4" />
+            </button>
+            {/* Selection can stay active in either view. */}
+            <button
+              type="button"
+              aria-pressed={isMultiSelect}
+              onClick={() => isMultiSelect ? exitMultiSelect() : setIsMultiSelect(true)}
+              className={cn(
+                "app-toolbar-button app-toolbar-button-secondary",
+                isMultiSelect && "border-border-strong bg-surface-active text-primary hover:bg-surface-active"
+              )}
+            >
+              <SquareCheck className="h-4 w-4" />
+              {isMultiSelect ? t("mySkills.cancelSelect") : t("mySkills.selectMode")}
+            </button>
+          </div>
+        </div>
+
+        <ActiveFilterChips filters={activeFilters} onClearAll={clearMenuFilters} />
       </div>
 
       {isMultiSelect && (

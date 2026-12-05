@@ -391,7 +391,9 @@
     "sourcePicker": {
       "label": "来源",
       "clear": "清除来源筛选",
-      "unknownSource": "未分类"
+      "unknownSource": "未分类",
+      "type": "类型",
+      "location": "位置"
     },
     "tags": {
       "filter": "标签",
@@ -404,14 +406,12 @@
       "renameTag": "重命名标签",
       "deleteTag": "删除标签",
       "tagName": "标签名称",
-      "showAll": "展开全部 {{count}} 个",
-      "showFewer": "收起",
-      "foldedSelected": "（其中 {{count}} 个已选）",
       "manageHint": "右键重命名或删除",
       "tagRenamed": "标签已重命名",
       "tagDeleted": "标签已删除",
       "deleteConfirm": "确定从所有技能中移除标签「{{tag}}」吗？",
-      "addTagShort": "添加标签"
+      "addTagShort": "添加标签",
+      "clear": "清除标签筛选"
     },
     "selectMode": "多选",
     "selectedCount": "已选 {{count}} 个",
@@ -477,7 +477,17 @@
       "executableHint": "可执行文件",
       "location": "位置",
       "lastCheckedLabel": "上次检查"
-    }
+    },
+    "filterMenu": {
+      "search": "搜索",
+      "noMatches": "无匹配项"
+    },
+    "activeFilters": {
+      "clearAll": "全部清除",
+      "remove": "移除筛选：{{label}}"
+    },
+    "viewGrid": "网格视图",
+    "viewList": "列表视图"
   },
   "install": {
     "title": "安装 Skills",

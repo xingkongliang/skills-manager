@@ -400,7 +400,8 @@
       "tagName": "Nombre de etiqueta",
       "tagRenamed": "Etiqueta renombrada",
       "tagsUpdated": "Etiquetas actualizadas",
-      "untagged": "Sin etiquetas"
+      "untagged": "Sin etiquetas",
+      "clear": "Borrar filtro de etiquetas"
     },
     "targetClickInstall": "Haz clic para instalar",
     "targetClickUninstall": "Haz clic para desinstalar",
@@ -441,7 +442,21 @@
       "updating": "Actualizando"
     },
     "viewDoc": "Ver documentos",
-    "viewUpdates": "Ver"
+    "viewUpdates": "Ver",
+    "sourcePicker": {
+      "type": "Tipo",
+      "location": "Ubicación"
+    },
+    "filterMenu": {
+      "search": "Buscar",
+      "noMatches": "Sin coincidencias"
+    },
+    "activeFilters": {
+      "clearAll": "Borrar todo",
+      "remove": "Quitar filtro: {{label}}"
+    },
+    "viewGrid": "Vista de cuadrícula",
+    "viewList": "Vista de lista"
   },
   "install": {
     "all": "Histórico",

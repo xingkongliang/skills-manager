@@ -391,7 +391,9 @@
     "sourcePicker": {
       "label": "Source",
       "clear": "Clear source filter",
-      "unknownSource": "Unclassified"
+      "unknownSource": "Unclassified",
+      "type": "Type",
+      "location": "Location"
     },
     "tags": {
       "filter": "Tags",
@@ -404,14 +406,12 @@
       "renameTag": "Rename tag",
       "deleteTag": "Delete tag",
       "tagName": "Tag name",
-      "showAll": "Show all {{count}}",
-      "showFewer": "Show fewer",
-      "foldedSelected": "({{count}} selected)",
       "manageHint": "Right-click to rename or delete",
       "tagRenamed": "Tag renamed",
       "tagDeleted": "Tag deleted",
       "deleteConfirm": "Remove the tag \"{{tag}}\" from all skills?",
-      "addTagShort": "Add tag"
+      "addTagShort": "Add tag",
+      "clear": "Clear tag filter"
     },
     "selectMode": "Select",
     "selectedCount": "{{count}} selected",
@@ -477,7 +477,17 @@
       "executableHint": "Executable file",
       "location": "Location",
       "lastCheckedLabel": "Last checked"
-    }
+    },
+    "filterMenu": {
+      "search": "Search",
+      "noMatches": "No matches"
+    },
+    "activeFilters": {
+      "clearAll": "Clear all",
+      "remove": "Remove filter: {{label}}"
+    },
+    "viewGrid": "Grid view",
+    "viewList": "List view"
   },
   "install": {
     "title": "Install Skills",

@@ -397,7 +397,8 @@
       "manageHint": "오른쪽 버튼을 눌러 이름을 바꾸거나 삭제하세요",
       "tagRenamed": "태그 이름을 바꿨습니다",
       "tagDeleted": "태그를 삭제했습니다",
-      "deleteConfirm": "모든 스킬에서 \"{{tag}}\" 태그를 뺄까요?"
+      "deleteConfirm": "모든 스킬에서 \"{{tag}}\" 태그를 뺄까요?",
+      "clear": "태그 필터 지우기"
     },
     "selectMode": "선택",
     "selectedCount": "{{count}}개 선택됨",
@@ -441,7 +442,21 @@
       "apply": "{{count}}개 동기화",
       "noAgents": "설치되어 있고 사용 중인 에이전트가 없습니다.",
       "allSynced": "선택한 스킬이 모두 이 에이전트에 이미 있습니다"
-    }
+    },
+    "sourcePicker": {
+      "type": "유형",
+      "location": "위치"
+    },
+    "filterMenu": {
+      "search": "검색",
+      "noMatches": "일치하는 항목 없음"
+    },
+    "activeFilters": {
+      "clearAll": "모두 지우기",
+      "remove": "필터 제거: {{label}}"
+    },
+    "viewGrid": "그리드 보기",
+    "viewList": "목록 보기"
   },
   "install": {
     "title": "스킬 설치",

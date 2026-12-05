@@ -27,9 +27,10 @@ import {
 } from "../lib/skillTags";
 import { AgentIcon } from "./AgentIcon";
 import { SkillPickerRow } from "./SkillPickerRow";
-import { ChannelPills } from "./ChannelPills";
 import { SourcePicker } from "./SourcePicker";
-import { TagFilterPills } from "./TagFilterPills";
+import { TagFilterMenu } from "./TagFilterMenu";
+import { ActiveFilterChips } from "./ActiveFilterChips";
+import { activeFilterList, countTags } from "../lib/activeFilters";
 import { channelLabel, channelsForSkills } from "../lib/skillChannels";
 import { getSkillSourceInfo, sourceCandidates } from "../lib/skillSource";
 
@@ -240,6 +241,11 @@ function AddSkillsSheetBody({ onClose, target, managedSkills, onInstalled }: Pro
     () => managedSkills.some((s) => s.tags.length === 0),
     [managedSkills],
   );
+  const tagCounts = useMemo(() => countTags(managedSkills), [managedSkills]);
+  const sourceLabels = useMemo(
+    () => new Map(sourceCandidates(managedSkills).map((candidate) => [candidate.key, candidate.label])),
+    [managedSkills],
+  );
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) => {
@@ -296,6 +302,22 @@ function AddSkillsSheetBody({ onClose, target, managedSkills, onInstalled }: Pro
       return next;
     });
   };
+
+  const activeFilters = activeFilterList({
+    t,
+    channels: channelFilters,
+    onRemoveChannel: toggleChannelFilter,
+    sources: sourceSelection,
+    sourceLabels,
+    onRemoveSource: (key) =>
+      setSourceSelection((prev) => {
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      }),
+    tags: tagFilters,
+    onRemoveTag: toggleTagFilter,
+  });
 
   const toggleAgent = (key: string) => {
     setSelectedAgents((prev) => {
@@ -607,33 +629,39 @@ function AddSkillsSheetBody({ onClose, target, managedSkills, onInstalled }: Pro
             />
           </div>
 
-          {/* Channels before tags, as My Skills lays them out: the two rows
-              never reorder between the page and the drawer. */}
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            <ChannelPills
-              channels={channels}
-              selected={channelFilters}
-              onToggle={toggleChannelFilter}
-              className="gap-1.5"
-            />
+          {/* Same menus, same order as My Skills: Source, then Tags. */}
+          <div className="mt-2 flex flex-wrap items-center gap-2">
             <SourcePicker
+              channels={channels}
+              selectedChannels={channelFilters}
+              onToggleChannel={toggleChannelFilter}
               candidates={sourceOptions}
               selected={sourceSelection}
               onChange={setSourceSelection}
+              onClear={() => {
+                setChannelFilters(new Set());
+                setSourceSelection(new Set());
+              }}
             />
-          </div>
-
-          {(allTags.length > 0 || skillsHaveUntagged) && (
-            <TagFilterPills
+            <TagFilterMenu
               tags={allTags}
+              counts={tagCounts}
               selected={tagFilters}
               onToggle={toggleTagFilter}
               onClear={() => setTagFilters(new Set())}
               hasUntagged={skillsHaveUntagged}
-              label={t("mySkills.tags.filter")}
-              className="mt-2"
             />
-          )}
+          </div>
+
+          <ActiveFilterChips
+            filters={activeFilters}
+            onClearAll={() => {
+              setChannelFilters(new Set());
+              setSourceSelection(new Set());
+              setTagFilters(new Set());
+            }}
+            className="mt-2"
+          />
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto scrollbar-hide">

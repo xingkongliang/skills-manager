@@ -395,13 +395,11 @@
       "renameTag": "重新命名標籤",
       "deleteTag": "刪除標籤",
       "tagName": "標籤名稱",
-      "showAll": "展開全部 {{count}} 個",
-      "showFewer": "收合",
-      "foldedSelected": "（其中 {{count}} 個已選）",
       "manageHint": "右鍵重新命名或刪除",
       "tagRenamed": "標籤已重新命名",
       "tagDeleted": "標籤已刪除",
-      "deleteConfirm": "確定從所有技能中移除標籤「{{tag}}」嗎？"
+      "deleteConfirm": "確定從所有技能中移除標籤「{{tag}}」嗎？",
+      "clear": "清除標籤篩選"
     },
     "selectMode": "多選",
     "selectedCount": "已選 {{count}} 個",
@@ -447,7 +445,21 @@
       "apply": "同步 {{count}} 項",
       "noAgents": "沒有已安裝並啟用的 Agent。",
       "allSynced": "選取的 Skill 都已同步到這個 Agent"
-    }
+    },
+    "sourcePicker": {
+      "type": "類型",
+      "location": "位置"
+    },
+    "filterMenu": {
+      "search": "搜尋",
+      "noMatches": "沒有符合的項目"
+    },
+    "activeFilters": {
+      "clearAll": "全部清除",
+      "remove": "移除篩選：{{label}}"
+    },
+    "viewGrid": "格狀檢視",
+    "viewList": "清單檢視"
   },
   "install": {
     "title": "安裝 Skills",
