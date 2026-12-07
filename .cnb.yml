@@ -73,8 +73,9 @@
         # GIT_CONFIG_NOSYSTEM：CNB 的系统 git 配置会尝试签名提交，测试环境没有密钥。
         - name: Linux 测试
           script: |
-            mkdir -p src-tauri/target
-            # tauri-build writes ACL manifests into src-tauri/gen; a fresh checkout owns them as root.
+            mkdir -p src-tauri/target src-tauri/gen/schemas
+            # tauri-build writes ACL manifests into the ignored src-tauri/gen directory;
+            # a fresh checkout does not have it and src-tauri itself is root-owned.
             chown -R tester:tester src-tauri/target src-tauri/gen
             su tester -s /bin/sh -c '
               cd "$CNB_BUILD_WORKSPACE"
