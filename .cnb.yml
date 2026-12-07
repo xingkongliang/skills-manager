@@ -189,42 +189,17 @@
             # daemon.relay.enabled 必须为 true：CNB 每次启动的开发环境 URL 都不同，
             # 只有 relay 地址（serverId + 密钥）能跨环境保持稳定。
             # hostnames: true 是因为 CNB 预览域名每次不同，无法预先写死。
-            cat > "$PASEO_HOME/config.json" <<'JSON'
-            {
-              "$schema": "https://paseo.sh/schemas/paseo.config.v1.json",
-              "version": 1,
-              "daemon": {
-                "listen": "0.0.0.0:6768",
-                "hostnames": true,
-                "cors": {
-                  "allowedOrigins": [
-                    "https://app.paseo.sh"
-                  ]
-                },
-                "relay": {
-                  "enabled": true
-                }
-              },
-              "app": {
-                "baseUrl": "https://app.paseo.sh"
-              },
-              "agents": {
-                "providers": {
-                  "codebuddy-code": {
-                    "extends": "acp",
-                    "label": "Codebuddy Code",
-                    "description": "Tencent Cloud's official intelligent coding tool",
-                    "command": [
-                      "codebuddy",
-                      "--acp"
-                    ],
-                    "env": {},
-                    "enabled": true
-                  }
-                }
-              }
-            }
-            JSON
+            #
+            # 配置内容在仓库的 paseo/config.json，不内联在这里：改配置只改那个文件，
+            # 不必碰 .cnb.yml。它不进 docker.build.by —— by 只决定镜像构建上下文，
+            # stage 脚本仍然在完整的仓库工作区（工作目录即仓库根）里执行，
+            # 所以改它既不会重建 warm 镜像，也不会让这里的 cp 找不到文件。
+            CONFIG_SRC=paseo/config.json
+            if [ ! -f "$CONFIG_SRC" ]; then
+              echo "ERROR: 缺少 $CONFIG_SRC（stage 的工作目录应为仓库根）" >&2
+              exit 1
+            fi
+            cp "$CONFIG_SRC" "$PASEO_HOME/config.json"
             chmod 600 "$PASEO_HOME/config.json"
 
             paseo daemon start --home "$PASEO_HOME" --timeout 120
