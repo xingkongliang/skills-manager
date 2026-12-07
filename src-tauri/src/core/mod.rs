@@ -36,3 +36,4 @@ pub mod timing;
 pub mod tool_adapters;
 pub mod tool_service;
 pub mod well_known;
+pub mod workspace_ops;
