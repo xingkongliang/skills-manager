@@ -90,9 +90,9 @@ M2 之后 sk-tui 会调用 `app_state::initialize_cli_store()`（`src-tauri/src/
 
 ## Q5 Windows 和 macOS 能否构建
 
-**本机只验证了 Linux。macOS / Windows 需要 PR 上的 CI 结果，目前尚未推送，因此这一项在本地无法标为通过。**
+**本机只验证了 Linux。macOS / Windows 需要 PR 上的 CI 结果。M0 的 PR（#3）已推送到 `feat/sk-tui` 并合并，这一项以 PR 上三个平台的 CI 结果为准；按维护者决定，M0 验收中的“三个平台的 CI 全部通过”暂不勾选，不影响进入 M1。**
 
-已经能确认的是：sk-tui 使用 clap + anyhow + 可选的 ratatui，没有 `cfg(windows)` 代码，也没有加 `windows_subsystem` 属性；`test.yml` 的 `cargo test --manifest-path src-tauri/Cargo.toml` 会在 macOS、Windows、Linux 三个 job 里编译包内所有二进制。等 PR 跑到 `feat/sk-tui` 后，以三个平台的 CI 为准。
+已经能确认的是：sk-tui 使用 clap + anyhow + 可选的 ratatui，没有 `cfg(windows)` 代码，也没有加 `windows_subsystem` 属性；`test.yml` 的 `cargo test --manifest-path src-tauri/Cargo.toml` 会在 macOS、Windows、Linux 三个 job 里编译包内所有二进制。三个平台的 CI 结果以该 PR 的 GitHub Actions 为准。
 
 ## 本地验收记录
 

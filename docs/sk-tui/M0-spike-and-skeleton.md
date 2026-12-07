@@ -99,10 +99,10 @@ fn main() -> anyhow::Result<()> {
 
 ## 验收标准
 
-- [ ] `cargo test --manifest-path src-tauri/Cargo.toml` 全部通过，原有测试数量不变。
-- [ ] `cargo run --manifest-path src-tauri/Cargo.toml --bin sk-tui -- --version` 输出 `sk-tui 1.45.0`，即 app 当前的版本。
-- [ ] `npm run tauri dev` 仍然启动桌面端，而不是 sk-tui。`default-run = "skills-manager"` 已经保证了这一点，这里只需实测确认。
-- [ ] Q1–Q5 的结论都写进 findings，Q1 中明确写出 sk-tui 在安装包中的路径。
+- [x] `cargo test --manifest-path src-tauri/Cargo.toml` 全部通过，原有测试数量不变。
+- [x] `cargo run --manifest-path src-tauri/Cargo.toml --bin sk-tui -- --version` 输出 `sk-tui 1.45.0`，即 app 当前的版本。
+- [x] `npm run tauri dev` 仍然启动桌面端，而不是 sk-tui。`default-run = "skills-manager"` 已经保证了这一点，这里只需实测确认。
+- [x] Q1–Q5 的结论都写进 findings，Q1 中明确写出 sk-tui 在安装包中的路径。
 - [ ] 三个平台的 CI 全部通过。
 
 ## 不做
