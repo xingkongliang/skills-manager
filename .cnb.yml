@@ -1,8 +1,9 @@
-# 云原生开发环境配置 + 缓存预热流水线。
+# 云原生开发环境 + 缓存预热 + Linux 测试流水线。
 #
 # 用法：仓库分支页面右上角「云原生开发」按钮（触发 vscode 事件）。
 # 用途：把 Rust 侧编译搬到云端——本机 4 核 / 可用内存 2.5 GB / 磁盘剩 6.8 GB，
 #       起不来 729 个 crate 的 tauri + vendored openssl + bundled sqlite 冷编译。
+#       push 事件还会跑一遍 Linux cargo test，作为 M0–M7 开发期的快速反馈。
 #
 # 边界：这里只有 Linux。cfg(windows) 与 cfg(target_os = "macos") 的代码不编译也不测试，
 #       合并判定仍然只看 GitHub Actions 上三个平台的结果。
@@ -13,8 +14,8 @@
 #   只写 $: vscode: 的话，加了 "**": push: 就会让 vscode 事件永远不触发。
 
 "**":
-  # ── 缓存预热流水线 ────────────────────────────────────────────────────────
-  # 在 push 时把 .ide/Dockerfile 的 warm 阶段构建并推送到制品库。
+  # ── Linux 测试 + 缓存预热流水线 ─────────────────────────────────────────
+  # 在 push 时把 .ide/Dockerfile 的 warm 阶段构建并推送到制品库，然后跑 Linux 测试。
   # docker.build 的版本哈希是 sha1(Dockerfile + versionBy + buildArgs + target + arch)，
   # 远端已有该镜像时直接复用（docs.cnb.cool/zh/build/build-env.md）。
   # 所以下面 vscode 事件用完全相同的 build 参数，就能命中这里产出的镜像。
@@ -26,12 +27,16 @@
   # 替代方案是 versionBy——Cargo.lock / package-lock.json 没变时哈希不变，
   # 平台直接复用镜像，这个流水线几秒就结束。
   push:
-    - name: 预热开发环境镜像
+    - name: Linux 测试与开发环境预热
       runner:
         tags: cnb:arch:amd64
         # 预热只跑 cargo fetch + npm ci（实测 26 秒 + 1 分 41 秒），不需要 16 核。
+        # 测试从零编译约 1.5 分钟（8 核），也在可接受范围内。
         cpus: 8
       docker:
+        # 与 vscode 事件共享同一份 target 缓存；只在当前节点内有效。
+        volumes:
+          - ./src-tauri/target
         build:
           dockerfile: .ide/Dockerfile
           target: warm
@@ -51,7 +56,6 @@
           sync: true
       stages:
         - name: 确认工具链可用
-          # 镜像里没有源码（by 只有清单文件），所以这里只能验证工具链，不能 cargo test。
           script: |
             rustc --version
             cargo --version
@@ -59,7 +63,26 @@
             node --version
             npm --version
             code-server --version
+            git --version
             echo "registry 体积：$(du -sh /root/.cargo/registry | cut -f1)"
+
+        # Linux 快速反馈。权威结论仍然是 GitHub Actions 的三平台矩阵；
+        # 这里只覆盖 cfg(unix) + cfg(linux)，用于 push 后尽早发现 Linux 编译/测试回归。
+        #
+        # 以 tester 运行：cli_bridge 的 chmod 0500 测试在 root 下失效。
+        # GIT_CONFIG_NOSYSTEM：CNB 的系统 git 配置会尝试签名提交，测试环境没有密钥。
+        - name: Linux 测试
+          script: |
+            mkdir -p src-tauri/target
+            chown -R tester:tester src-tauri/target
+            su tester -s /bin/sh -c '
+              cd "$CNB_BUILD_WORKSPACE"
+              export GIT_CONFIG_NOSYSTEM=1
+              export CARGO_HOME=/root/.cargo
+              export RUSTUP_HOME=/root/.rustup
+              export PATH=/root/.cargo/bin:$PATH
+              cargo test --locked --manifest-path src-tauri/Cargo.toml
+            '
 
   # ── 云原生开发环境 ────────────────────────────────────────────────────────
   vscode:
@@ -114,8 +137,7 @@
           # 两者不互通（任务间只共享 CNB_BUILD_WORKSPACE 和 volumes 声明的目录）。
           script: npm ci
 
-        # 下面这些不在这里跑，原因见文件头"边界"：
-        #   cargo test / cargo clippy  →  三平台结论以 GitHub Actions 为准，
-        #   云端只用于本地迭代时快速反馈。
+        # 这里（vscode 事件）不跑 cargo test；push 事件的「Linux 测试」stage 才是快速反馈。
+        # 三平台结论仍以 GitHub Actions 为准。
         #
         # registry 已烤在镜像里，不需要再 cargo fetch。

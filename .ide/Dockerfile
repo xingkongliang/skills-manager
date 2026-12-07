@@ -22,7 +22,11 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 #    刻意不加 --no-install-recommends：实测会少装 83 个包（gstreamer 插件、libgtk-3-bin、
 #    gnupg 等）。编译期头文件都来自 -dev 包的 Depends，理论上不受影响，但这个镜像的
 #    目的就是与 CI 的 Linux leg 对齐，少一层差异比省镜像体积重要。
+#    git 2.34（Ubuntu 22.04 自带）与 GitHub runner 的行为不一致：
+#    git_fetcher 的 partial-clone 测试会因此失败。装 git-core PPA，
+#    与 GitHub Actions 的 Linux leg 对齐。
 RUN apt-get update && apt-get install -y \
+      software-properties-common \
       libwebkit2gtk-4.1-dev \
       libappindicator3-dev \
       librsvg2-dev \
@@ -32,9 +36,11 @@ RUN apt-get update && apt-get install -y \
       libssl-dev \
       ca-certificates \
       curl \
-      git \
       openssh-server \
       unzip \
+    && add-apt-repository -y ppa:git-core/ppa \
+    && apt-get update \
+    && apt-get install -y git \
     && rm -rf /var/lib/apt/lists/*
 
 # 2. Rust stable（含 clippy / rustfmt）。
@@ -70,6 +76,16 @@ RUN npm install -g @tencent-ai/codebuddy-code
 # 6. 让 cargo 的输出在 WebIDE 终端里可读，并保留 panic 的完整栈。
 ENV CARGO_TERM_COLOR=always \
     RUST_BACKTRACE=1
+
+# 7. 非 root 测试用户。
+#    cli_bridge 的 `chmod 0500` 测试在 root 下不生效（root 仍能删除目录），
+#    GitHub 的 Linux runner 也是非 root。让 tester 能读 Rust 工具链，
+#    并能在 warm 阶段之后写 cargo registry。
+RUN useradd -m -u 1001 tester \
+    && chgrp tester /root \
+    && chmod 750 /root \
+    && chgrp -R tester /root/.cargo /root/.rustup \
+    && chmod -R g+rX /root/.cargo /root/.rustup
 
 # ─────────────────────────────────────────────────────────────────────────────
 # warm 阶段：把 cargo registry 预热进镜像。
@@ -108,3 +124,9 @@ RUN cargo fetch --manifest-path src-tauri/Cargo.toml --locked
 # 前端依赖同样预热。--ignore-scripts 避免在这里跑生命周期脚本
 # （本仓库没有，但预热层不该有副作用）。
 RUN npm ci --ignore-scripts
+
+# cargo fetch 刚以 root 身份补齐了 registry；重新把写权限交给 tester，
+# 否则非 root 的 cargo test 无法更新索引和 .package-cache。
+RUN chgrp -R tester /root/.cargo \
+    && chmod -R g+rX /root/.cargo \
+    && chmod -R g+rwX /root/.cargo
