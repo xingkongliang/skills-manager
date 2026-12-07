@@ -143,6 +143,112 @@
           # 两者不互通（任务间只共享 CNB_BUILD_WORKSPACE 和 volumes 声明的目录）。
           script: npm ci
 
+        # paseo：云端常驻 daemon + relay 接入。
+        #
+        # 为什么装在这里而不是 Dockerfile：改 Dockerfile 会改变 warm 镜像的版本哈希，
+        # 让 Cargo.lock / package-lock.json 都没变的情况下也重建 1.2 GB 镜像；
+        # paseo 本身只是一个 npm 包，每次环境启动时装一次更划算。
+        #
+        # 这条 stage 失败不会销毁环境（没有用 vscode:go），可以进终端手动排查。
+        - name: 安装并配置 paseo
+          script: |
+            set -euo pipefail
+
+            npm install -g @getpaseo/cli
+
+            PASEO_HOME=/root/.paseo
+            # CNB 销毁环境时按用户维度持久化漫游目录，~/.cnb 是其中之一。
+            # 把 paseo 的身份文件（server-id + E2EE 密钥对）放在这里，
+            # 下次重建环境才能还原同一个 relay 身份。
+            # relay 地址 = relay.paseo.sh:443 + serverId，配对 URL 里的 key 来自密钥对；
+            # 两者不变，配对过的客户端下次仍能通过同一个 relay 地址连回来。
+            # （如果个人设置里改过漫游范围，需要把 /root/.cnb/paseo 加进自定义漫游目录。）
+            IDENTITY_DIR=/root/.cnb/paseo
+            mkdir -p "$PASEO_HOME" "$IDENTITY_DIR"
+            chmod 700 "$PASEO_HOME" "$IDENTITY_DIR"
+
+            # 必须先恢复身份再启动 daemon：否则 paseo 会生成新的 server-id / 密钥对，
+            # relay 地址随之改变，之前配对过的客户端就全部失效了。
+            #
+            # 用软链而不是复制：~/.paseo 里的两个身份文件直接指向漫游目录的同一份副本。
+            # paseo 的原子写会先 realpath 再 rename（server-id.js / private-files.js），
+            # 所以写入会穿透软链、落在 ~/.cnb 上，不需要每次启动复制来复制去。
+            #
+            # 目标文件必须预先存在：软链悬空时 realpath 会失败，rename 会把软链
+            # 覆盖成普通文件，身份反而落不到漫游目录。
+            for f in server-id daemon-keypair.json; do
+              # 兼容旧版复制方案：~/.paseo 已有真实文件而漫游副本为空时，先迁移过去。
+              if [ -f "$PASEO_HOME/$f" ] && [ ! -L "$PASEO_HOME/$f" ] && [ ! -s "$IDENTITY_DIR/$f" ]; then
+                mv -f "$PASEO_HOME/$f" "$IDENTITY_DIR/$f"
+              fi
+              [ -e "$IDENTITY_DIR/$f" ] || : > "$IDENTITY_DIR/$f"
+              chmod 600 "$IDENTITY_DIR/$f"
+              ln -sfn "$IDENTITY_DIR/$f" "$PASEO_HOME/$f"
+            done
+
+            # daemon.relay.enabled 必须为 true：CNB 每次启动的开发环境 URL 都不同，
+            # 只有 relay 地址（serverId + 密钥）能跨环境保持稳定。
+            # hostnames: true 是因为 CNB 预览域名每次不同，无法预先写死。
+            cat > "$PASEO_HOME/config.json" <<'JSON'
+            {
+              "$schema": "https://paseo.sh/schemas/paseo.config.v1.json",
+              "version": 1,
+              "daemon": {
+                "listen": "0.0.0.0:6768",
+                "hostnames": true,
+                "cors": {
+                  "allowedOrigins": [
+                    "https://app.paseo.sh"
+                  ]
+                },
+                "relay": {
+                  "enabled": true
+                }
+              },
+              "app": {
+                "baseUrl": "https://app.paseo.sh"
+              },
+              "agents": {
+                "providers": {
+                  "codebuddy-code": {
+                    "extends": "acp",
+                    "label": "Codebuddy Code",
+                    "description": "Tencent Cloud's official intelligent coding tool",
+                    "command": [
+                      "codebuddy",
+                      "--acp"
+                    ],
+                    "env": {},
+                    "enabled": true
+                  }
+                }
+              }
+            }
+            JSON
+            chmod 600 "$PASEO_HOME/config.json"
+
+            paseo daemon start --home "$PASEO_HOME" --timeout 120
+
+            # 新生成的 server-id / 密钥对已经通过软链写进漫游目录，这里无需回写。
+
+            # 保存当前 relay 地址。身份不变时每次生成都相同，可直接粘到
+            # 另一台 paseo 的 Add Host，或 `paseo --host <connectionUri>` 使用。
+            if paseo daemon pair --home "$PASEO_HOME" --json > "$PASEO_HOME/pairing.json" 2>/dev/null; then
+              node -e '
+                const fs = require("fs");
+                const p = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+                const lines = [];
+                if (p.connectionUri) lines.push("connectionUri: " + p.connectionUri);
+                if (p.url) lines.push("pairingUrl: " + p.url);
+                fs.writeFileSync(process.argv[2], lines.join("\n") + "\n");
+              ' "$PASEO_HOME/pairing.json" "$IDENTITY_DIR/relay-url.txt"
+            else
+              echo "WARN: 生成 paseo 配对地址失败；daemon 可能仍在连接 relay，稍后在终端执行 paseo daemon pair 重试"
+            fi
+
+            echo "paseo relay 地址已保存：$IDENTITY_DIR/relay-url.txt"
+            echo "查看：cat $IDENTITY_DIR/relay-url.txt"
+
         # 这里（vscode 事件）不跑 cargo test；push 事件的「Linux 测试」stage 才是快速反馈。
         # 三平台结论仍以 GitHub Actions 为准。
         #
