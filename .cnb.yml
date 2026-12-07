@@ -1,0 +1,121 @@
+# 云原生开发环境配置 + 缓存预热流水线。
+#
+# 用法：仓库分支页面右上角「云原生开发」按钮（触发 vscode 事件）。
+# 用途：把 Rust 侧编译搬到云端——本机 4 核 / 可用内存 2.5 GB / 磁盘剩 6.8 GB，
+#       起不来 729 个 crate 的 tauri + vendored openssl + bundled sqlite 冷编译。
+#
+# 边界：这里只有 Linux。cfg(windows) 与 cfg(target_os = "macos") 的代码不编译也不测试，
+#       合并判定仍然只看 GitHub Actions 上三个平台的结果。
+#
+# 为什么两个事件都挂在 "**" 下：
+#   CNB 的分支匹配分两阶段，glob 阶段命中后不再进入 $ 兜底
+#   （docs.cnb.cool/zh/build/trigger-rule.md#匹配策略）。
+#   只写 $: vscode: 的话，加了 "**": push: 就会让 vscode 事件永远不触发。
+
+"**":
+  # ── 缓存预热流水线 ────────────────────────────────────────────────────────
+  # 在 push 时把 .ide/Dockerfile 的 warm 阶段构建并推送到制品库。
+  # docker.build 的版本哈希是 sha1(Dockerfile + versionBy + buildArgs + target + arch)，
+  # 远端已有该镜像时直接复用（docs.cnb.cool/zh/build/build-env.md）。
+  # 所以下面 vscode 事件用完全相同的 build 参数，就能命中这里产出的镜像。
+  #
+  # 哈希里没有 by 和 sync：只有 Dockerfile 内容、versionBy、buildArgs、target、arch 参与。
+  # 所以两条流水线的 by 相同、sync 不同，不影响命中同一份镜像——别把 sync 也"对齐"掉。
+  #
+  # 不做 paths 过滤：CNB 触发规则不支持 paths（只有 GitHub Actions 有）。
+  # 替代方案是 versionBy——Cargo.lock / package-lock.json 没变时哈希不变，
+  # 平台直接复用镜像，这个流水线几秒就结束。
+  push:
+    - name: 预热开发环境镜像
+      runner:
+        tags: cnb:arch:amd64
+        # 预热只跑 cargo fetch + npm ci（实测 26 秒 + 1 分 41 秒），不需要 16 核。
+        cpus: 8
+      docker:
+        build:
+          dockerfile: .ide/Dockerfile
+          target: warm
+          # by 决定构建上下文里有哪些文件。必须覆盖 Dockerfile 里每个 COPY 的源，
+          # 漏一个就 COPY 失败。
+          by:
+            - src-tauri/Cargo.toml
+            - src-tauri/Cargo.lock
+            - package.json
+            - package-lock.json
+          # versionBy 决定镜像版本哈希。故意不含 src/**：
+          # 改 Rust 源码不该让 1.2 GB 的 registry 镜像失效。
+          versionBy:
+            - src-tauri/Cargo.lock
+            - package-lock.json
+          # 等 push 成功再往下走，否则预热流水线"绿了"但镜像还在路上。
+          sync: true
+      stages:
+        - name: 确认工具链可用
+          # 镜像里没有源码（by 只有清单文件），所以这里只能验证工具链，不能 cargo test。
+          script: |
+            rustc --version
+            cargo --version
+            cargo clippy --version
+            node --version
+            npm --version
+            code-server --version
+            echo "registry 体积：$(du -sh /root/.cargo/registry | cut -f1)"
+
+  # ── 云原生开发环境 ────────────────────────────────────────────────────────
+  vscode:
+    - name: 开发环境
+      runner:
+        tags: cnb:arch:amd64
+        # 16 核 = 32 GB 内存。免费额度 1600 核时/月，约等于 100 小时。
+        # 想省额度就降到 8 核（200 小时），代价是冷编译更慢。
+        cpus: 16
+
+      docker:
+        build:
+          # 下面 dockerfile / target / by / versionBy 必须与上面 push 预热流水线逐字一致，
+          # 否则版本哈希不同，命中不了预热产出的镜像，等于白建缓存。
+          # sync 不参与哈希，所以这里不写（写了也无妨，但保持"只有预热需要等 push"更清楚）。
+          dockerfile: .ide/Dockerfile
+          target: warm
+          by:
+            - src-tauri/Cargo.toml
+            - src-tauri/Cargo.lock
+            - package.json
+            - package-lock.json
+          versionBy:
+            - src-tauri/Cargo.lock
+            - package-lock.json
+        # 故意不写 image 回退：构建失败时若静默回退到 default-dev-env，
+        # 会得到一个没有 Rust 的环境，表现为"cargo: command not found"，更难排查。
+        volumes:
+          # 节点缓存：只在当前构建节点内有效，不跨节点。节点调度可能变，
+          # 所以这是"命中就快、没命中就冷编译"，不是保证。
+          #
+          # 注意这里没有 /root/.cargo/registry：registry 已经烤进 warm 镜像层，
+          # 挂卷会遮蔽镜像里的内容，反而把跨节点缓存退化成节点缓存。
+          # 只缓存镜像里没有、且体积最大的编译产物。
+          - ./src-tauri/target
+          - /root/.cargo/git
+
+      services:
+        - name: vscode
+          options:
+            # 离线保活。默认 10 分钟；长编译期间如果页面被关掉，10 分钟就被回收，
+            # 编译成果随环境一起没了。30 分钟是"够放下一次冷编译"与"不白烧额度"的折中。
+            keepAliveTimeout: 30m
+
+      # 预热放在 stages，且不用 vscode:go：
+      # 平台在 prepare 完成后、stages 执行前就开放开发环境，所以预热不阻塞进入；
+      # 同时未使用 vscode:go 时 stages 失败不会销毁环境，预热失败还能进去自己修。
+      # 用了 vscode:go 则会卡在入口页直到预热结束，且预热失败直接销毁环境。
+      stages:
+        - name: 安装前端依赖
+          # 镜像里 /opt/warm/node_modules 已由 npm ci 预热，但工作区是 /workspace，
+          # 两者不互通（任务间只共享 CNB_BUILD_WORKSPACE 和 volumes 声明的目录）。
+          script: npm ci
+
+        # 下面这些不在这里跑，原因见文件头"边界"：
+        #   cargo test / cargo clippy  →  三平台结论以 GitHub Actions 为准，
+        #   云端只用于本地迭代时快速反馈。
+        #
+        # registry 已烤在镜像里，不需要再 cargo fetch。
