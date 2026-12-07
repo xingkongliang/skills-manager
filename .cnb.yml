@@ -152,7 +152,10 @@
         # 这条 stage 失败不会销毁环境（没有用 vscode:go），可以进终端手动排查。
         - name: 安装并配置 paseo
           script: |
-            set -euo pipefail
+            # CNB 的 stage 默认用 sh 执行（本镜像 /bin/sh 是 dash），没有 pipefail，
+            # 写 set -o pipefail 会直接以 "Illegal option" 退出，整个 stage 立刻失败。
+            # 这里没有管道依赖 pipefail，-eu 就够。
+            set -eu
 
             npm install -g @getpaseo/cli
 
