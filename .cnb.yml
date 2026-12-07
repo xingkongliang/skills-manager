@@ -71,6 +71,10 @@
         #
         # 以 tester 运行：cli_bridge 的 chmod 0500 测试在 root 下失效。
         # GIT_CONFIG_NOSYSTEM：CNB 的系统 git 配置会尝试签名提交，测试环境没有密钥。
+        #
+        # 串行：cli_bridge 的测试会复制一个脚本后立刻执行；并行测试里的 fork 可能
+        # 继承尚未关闭的写 fd，导致 execve 返回 ETXTBSY（Text file busy）。
+        # GitHub 的 Linux leg 仍然是并行跑；这里只是 CNB 的快速反馈。
         - name: Linux 测试
           script: |
             mkdir -p src-tauri/target src-tauri/gen/schemas
@@ -83,7 +87,7 @@
               export CARGO_HOME=/root/.cargo
               export RUSTUP_HOME=/root/.rustup
               export PATH=/root/.cargo/bin:$PATH
-              cargo test --locked --manifest-path src-tauri/Cargo.toml
+              cargo test --locked --manifest-path src-tauri/Cargo.toml -- --test-threads=1
             '
 
   # ── 云原生开发环境 ────────────────────────────────────────────────────────
