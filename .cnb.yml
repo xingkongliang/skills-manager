@@ -149,6 +149,11 @@
         # 让 Cargo.lock / package-lock.json 都没变的情况下也重建 1.2 GB 镜像；
         # paseo 本身只是一个 npm 包，每次环境启动时装一次更划算。
         #
+        # 整个 ~/.paseo 都漫游：CNB 销毁环境时按用户维度持久化 ~/.cnb，把 paseo
+        # 的完整 home（身份、配置、agent 工作区、creations、projects、模型缓存、DB）
+        # 放进漫游目录，再用软链把 ~/.paseo 指过去。这样换环境后不只是 relay 身份，
+        # 连 daemon 状态和历史数据都一起还原。
+        #
         # 这条 stage 失败不会销毁环境（没有用 vscode:go），可以进终端手动排查。
         - name: 安装并配置 paseo
           script: |
@@ -160,53 +165,39 @@
             npm install -g @getpaseo/cli
 
             PASEO_HOME=/root/.paseo
-            # CNB 销毁环境时按用户维度持久化漫游目录，~/.cnb 是其中之一。
-            # 把 paseo 的身份文件（server-id + E2EE 密钥对）放在这里，
-            # 下次重建环境才能还原同一个 relay 身份。
-            # relay 地址 = relay.paseo.sh:443 + serverId，配对 URL 里的 key 来自密钥对；
-            # 两者不变，配对过的客户端下次仍能通过同一个 relay 地址连回来。
-            # （如果个人设置里改过漫游范围，需要把 /root/.cnb/paseo 加进自定义漫游目录。）
-            IDENTITY_DIR=/root/.cnb/paseo
-            mkdir -p "$PASEO_HOME" "$IDENTITY_DIR"
-            chmod 700 "$PASEO_HOME" "$IDENTITY_DIR"
+            # CNB 按用户维度漫游 ~/.cnb（个人设置里改过漫游范围的话，
+            # 需要把 /root/.cnb/paseo 加进自定义漫游目录）。
+            ROAM_DIR=/root/.cnb/paseo
+            mkdir -p "$ROAM_DIR"
+            chmod 700 "$ROAM_DIR"
 
-            # 必须先恢复身份再启动 daemon：否则 paseo 会生成新的 server-id / 密钥对，
-            # relay 地址随之改变，之前配对过的客户端就全部失效了。
-            #
-            # 用软链而不是复制：~/.paseo 里的两个身份文件直接指向漫游目录的同一份副本。
-            # paseo 的原子写会先 realpath 再 rename（server-id.js / private-files.js），
-            # 所以写入会穿透软链、落在 ~/.cnb 上，不需要每次启动复制来复制去。
-            #
-            # 目标文件必须预先存在：软链悬空时 realpath 会失败，rename 会把软链
-            # 覆盖成普通文件，身份反而落不到漫游目录。
-            for f in server-id daemon-keypair.json; do
-              # 兼容旧版复制方案：~/.paseo 已有真实文件而漫游副本为空时，先迁移过去。
-              if [ -f "$PASEO_HOME/$f" ] && [ ! -L "$PASEO_HOME/$f" ] && [ ! -s "$IDENTITY_DIR/$f" ]; then
-                mv -f "$PASEO_HOME/$f" "$IDENTITY_DIR/$f"
-              fi
-              [ -e "$IDENTITY_DIR/$f" ] || : > "$IDENTITY_DIR/$f"
-              chmod 600 "$IDENTITY_DIR/$f"
-              ln -sfn "$IDENTITY_DIR/$f" "$PASEO_HOME/$f"
-            done
+            # 用整个目录的软链，而不是逐个文件复制：paseo 的原子写会先 realpath
+            # 再 rename（server-id.js / private-files.js），写入会穿透软链直接落在
+            # 漫游目录，不需要每次启动复制来复制去。
+            # 新环境里 ~/.paseo 通常不存在；兼容旧版残留的真实目录，先并入漫游目录。
+            if [ -d "$PASEO_HOME" ] && [ ! -L "$PASEO_HOME" ]; then
+              for f in "$PASEO_HOME"/* "$PASEO_HOME"/.[!.]*; do
+                [ -e "$f" ] || continue
+                if [ "$(readlink -f "$f")" = "$ROAM_DIR/$(basename "$f")" ]; then
+                  continue
+                fi
+                mv -f "$f" "$ROAM_DIR/" 2>/dev/null || true
+              done
+              rm -rf "$PASEO_HOME"
+            fi
+            ln -sfn "$ROAM_DIR" "$PASEO_HOME"
 
+            # 配置随整个目录一起漫游；首次使用时需自行放入 config.json。
             # daemon.relay.enabled 必须为 true：CNB 每次启动的开发环境 URL 都不同，
             # 只有 relay 地址（serverId + 密钥）能跨环境保持稳定。
             # hostnames: true 是因为 CNB 预览域名每次不同，无法预先写死。
-            #
-            # 配置放在漫游目录 /root/.cnb/paseo/config.json，不进仓库：
-            # CNB 按用户维度漫游 ~/.cnb，换环境后配置仍随身份一起回来。
-            # 用软链挂到 ~/.paseo，paseo 改写配置时也会直接写回漫游副本。
-            CONFIG_SRC=/root/.cnb/paseo/config.json
-            if [ ! -f "$CONFIG_SRC" ]; then
-              echo "ERROR: 缺少漫游配置 $CONFIG_SRC" >&2
+            if [ ! -f "$ROAM_DIR/config.json" ]; then
+              echo "ERROR: 缺少漫游配置 $ROAM_DIR/config.json" >&2
               exit 1
             fi
-            ln -sfn "$CONFIG_SRC" "$PASEO_HOME/config.json"
-            chmod 600 "$CONFIG_SRC"
+            chmod 600 "$ROAM_DIR/config.json"
 
             paseo daemon start --home "$PASEO_HOME" --timeout 120
-
-            # 新生成的 server-id / 密钥对已经通过软链写进漫游目录，这里无需回写。
 
             # 保存当前 relay 地址。身份不变时每次生成都相同，可直接粘到
             # 另一台 paseo 的 Add Host，或 `paseo --host <connectionUri>` 使用。
@@ -218,13 +209,13 @@
                 if (p.connectionUri) lines.push("connectionUri: " + p.connectionUri);
                 if (p.url) lines.push("pairingUrl: " + p.url);
                 fs.writeFileSync(process.argv[2], lines.join("\n") + "\n");
-              ' "$PASEO_HOME/pairing.json" "$IDENTITY_DIR/relay-url.txt"
+              ' "$PASEO_HOME/pairing.json" "$ROAM_DIR/relay-url.txt"
             else
               echo "WARN: 生成 paseo 配对地址失败；daemon 可能仍在连接 relay，稍后在终端执行 paseo daemon pair 重试"
             fi
 
-            echo "paseo relay 地址已保存：$IDENTITY_DIR/relay-url.txt"
-            echo "查看：cat $IDENTITY_DIR/relay-url.txt"
+            echo "paseo relay 地址已保存：$ROAM_DIR/relay-url.txt"
+            echo "查看：cat $ROAM_DIR/relay-url.txt"
 
         # 条件心跳：只在 paseo 有外部客户端连着时刷新 code-server 心跳文件，
         # 让 CNB 认为环境在线；客户端断开后停止刷新，离线超时照常回收环境。
