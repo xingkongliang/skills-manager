@@ -57,6 +57,16 @@ rand = "0.8"
 image = { version = "0.25", default-features = false, features = ["png"] }
 notify = "6.1.1"
 clap = { version = "4.5", features = ["derive"] }
+# Terminal UI for the sk-tui binary (src/bin/sk-tui). Use its re-exported
+# crossterm (`ratatui::crossterm`) rather than a separate crossterm version.
+ratatui = "0.30.2"
 
 [target.'cfg(windows)'.dependencies]
 junction = "2"
+
+# Tauri 2.10.0 builds this directory-form binary but does not add it to the
+# installers; listing it here is what makes it appear in the deb. See
+# docs/sk-tui/M0-findings.md (Q1).
+[[bin]]
+name = "sk-tui"
+path = "src/bin/sk-tui/main.rs"
