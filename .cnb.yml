@@ -193,17 +193,16 @@
             # 只有 relay 地址（serverId + 密钥）能跨环境保持稳定。
             # hostnames: true 是因为 CNB 预览域名每次不同，无法预先写死。
             #
-            # 配置内容在仓库的 paseo/config.json，不内联在这里：改配置只改那个文件，
-            # 不必碰 .cnb.yml。它不进 docker.build.by —— by 只决定镜像构建上下文，
-            # stage 脚本仍然在完整的仓库工作区（工作目录即仓库根）里执行，
-            # 所以改它既不会重建 warm 镜像，也不会让这里的 cp 找不到文件。
-            CONFIG_SRC=paseo/config.json
+            # 配置放在漫游目录 /root/.cnb/paseo/config.json，不进仓库：
+            # CNB 按用户维度漫游 ~/.cnb，换环境后配置仍随身份一起回来。
+            # 用软链挂到 ~/.paseo，paseo 改写配置时也会直接写回漫游副本。
+            CONFIG_SRC=/root/.cnb/paseo/config.json
             if [ ! -f "$CONFIG_SRC" ]; then
-              echo "ERROR: 缺少 $CONFIG_SRC（stage 的工作目录应为仓库根）" >&2
+              echo "ERROR: 缺少漫游配置 $CONFIG_SRC" >&2
               exit 1
             fi
-            cp "$CONFIG_SRC" "$PASEO_HOME/config.json"
-            chmod 600 "$PASEO_HOME/config.json"
+            ln -sfn "$CONFIG_SRC" "$PASEO_HOME/config.json"
+            chmod 600 "$CONFIG_SRC"
 
             paseo daemon start --home "$PASEO_HOME" --timeout 120
 
@@ -226,6 +225,13 @@
 
             echo "paseo relay 地址已保存：$IDENTITY_DIR/relay-url.txt"
             echo "查看：cat $IDENTITY_DIR/relay-url.txt"
+
+        # 条件心跳：只在 paseo 有外部客户端连着时刷新 code-server 心跳文件，
+        # 让 CNB 认为环境在线；客户端断开后停止刷新，离线超时照常回收环境。
+        # 脚本随 /root/.cnb 漫游，不在仓库里；和 paseo daemon 一样后台跨 stage 存活。
+        - name: 启动 paseo 条件心跳
+          script: |
+            nohup sh /root/.cnb/paseo/paseo-keepalive.sh >/dev/null 2>&1 &
 
         # 这里（vscode 事件）不跑 cargo test；push 事件的「Linux 测试」stage 才是快速反馈。
         # 三平台结论仍以 GitHub Actions 为准。

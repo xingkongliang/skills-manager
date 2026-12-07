@@ -38,3 +38,6 @@ CLAUDE.md
 AGENTS.md
 .loop-log
 
+# paseo 配置与心跳脚本随 /root/.cnb 漫游，不进仓库
+paseo/
+
