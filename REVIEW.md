@@ -129,3 +129,4 @@ caught it.
 | #413: `cli_bridge` spawned without `CREATE_NO_WINDOW` | Checking every new Windows spawn for the flag |
 | #433: adapter judged mergeable, Windows path wrong | Checking path resolution on all three platforms |
 | #482: `/`-joined path failed on Windows | Approving Windows CI before merge |
+| Startup skill update round keyed on `loading`, re-ran on every file-change refresh until WebKit killed the page (found 2026-12-09) | Asking whether a "once" effect keyed on a state that every refresh flips can re-run; the app update check beside it already had the guard |
