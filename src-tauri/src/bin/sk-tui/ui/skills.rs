@@ -1,0 +1,219 @@
+//! The Skills pane: the library, with one dot per selected target, and below
+//! it the skills that only exist in the workspace.
+
+use ratatui::layout::Rect;
+use ratatui::text::Line;
+use ratatui::widgets::Paragraph;
+use ratatui::Frame;
+
+use crate::app::{App, Pane};
+use crate::i18n::{tr, Key};
+use crate::model::{Cell, SkillRow};
+use crate::ui::{display_width, pane_block, row_style, truncate, visible_window};
+
+pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    let focused = app.focus == Pane::Skills;
+    let block = pane_block(title(app), focused);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.is_empty() {
+        return;
+    }
+
+    // The dots and the summary mark only mean something for the targets the
+    // user picked, so without a selection the pane says what to do instead of
+    // showing a column of circles that all look the same.
+    if app.selected_targets.is_empty() {
+        frame.render_widget(Paragraph::new(tr(app.lang, Key::SelectTargetsHint)), inner);
+        return;
+    }
+
+    let only_height = if app.snapshot.project_only.is_empty() {
+        0
+    } else {
+        (app.snapshot.project_only.len() as u16 + 1).min(inner.height / 2)
+    };
+
+    // The workspace-only block follows the last skill row rather than being
+    // pinned to the bottom, so a short library reads top-down.
+    let available = inner.height.saturating_sub(only_height) as usize;
+    let (start, end) = visible_window(
+        app.skill_cursor,
+        app.snapshot.skills.len(),
+        available,
+        &app.skill_scroll,
+    );
+    app.skills_page.set(available.max(1));
+    let drawn = (end - start) as u16;
+    let list_area = Rect::new(inner.x, inner.y, inner.width, drawn);
+    let only_area = Rect::new(
+        inner.x,
+        inner.y + drawn,
+        inner.width,
+        inner.height.saturating_sub(drawn),
+    );
+
+    render_library(frame, list_area, app, focused, start, end);
+    render_project_only(frame, only_area, app);
+}
+
+fn title(app: &App) -> String {
+    format!(
+        "{}  {}",
+        tr(app.lang, Key::PaneSkills),
+        app.snapshot.skills.len()
+    )
+}
+
+fn render_library(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    app: &App,
+    focused: bool,
+    start: usize,
+    end: usize,
+) {
+    if area.is_empty() {
+        return;
+    }
+    let name_column = name_column(app, area.width as usize);
+
+    for (position, skill) in app.snapshot.skills.iter().enumerate().take(end).skip(start) {
+        let at_cursor = position == app.skill_cursor;
+        let row = Rect::new(area.x, area.y + (position - start) as u16, area.width, 1);
+        frame.render_widget(
+            Paragraph::new(skill_line(
+                app,
+                skill,
+                at_cursor,
+                name_column,
+                area.width as usize,
+            ))
+            .style(row_style(at_cursor, focused, false)),
+            row,
+        );
+    }
+}
+
+/// Names line up in a column so the dots do too, as long as the pane has room
+/// for the widest name and one dot per selected target.
+fn name_column(app: &App, width: usize) -> usize {
+    let widest = app
+        .snapshot
+        .skills
+        .iter()
+        .map(|skill| display_width(&skill.name))
+        .max()
+        .unwrap_or(0);
+    // Marker, summary mark, a space, the dots, and a gap before them.
+    let fixed = 2 + 3 + 1 + app.selected_targets.len() + 1;
+    widest.min(width.saturating_sub(fixed))
+}
+
+fn skill_line(
+    app: &App,
+    skill: &SkillRow,
+    at_cursor: bool,
+    name_column: usize,
+    width: usize,
+) -> String {
+    let marker = if at_cursor { "▸ " } else { "  " };
+    let dots = dots(skill, &app.selected_targets);
+    let status = status_mark(skill, &app.selected_targets);
+
+    let prefix = format!("{marker}{} ", summary_mark(skill, &app.selected_targets));
+    let tail = status
+        .map(|key| display_width(tr(app.lang, key)) + 2)
+        .unwrap_or(0);
+    let room = width.saturating_sub(display_width(&prefix) + display_width(&dots) + tail + 1);
+    let name = truncate(&skill.name, room.min(name_column));
+
+    let mut line = format!("{prefix}{name}");
+    // Pad to the name column, but never past what the row has left.
+    line.push_str(&" ".repeat(name_column.min(room).saturating_sub(display_width(&name))));
+    line.push(' ');
+    line.push_str(&dots);
+    if let Some(key) = status {
+        line.push_str("  ");
+        line.push_str(tr(app.lang, key));
+    }
+    line
+}
+
+/// What the selected targets say about one skill: all of them have it, some
+/// of them, or none.
+fn summary_mark(skill: &SkillRow, selected: &[String]) -> &'static str {
+    let deployed = selected
+        .iter()
+        .filter(|id| skill.cells.get(*id).is_some_and(Cell::is_deployed))
+        .count();
+    if deployed == 0 {
+        "[ ]"
+    } else if deployed == selected.len() {
+        "[x]"
+    } else {
+        "[-]"
+    }
+}
+
+fn dots(skill: &SkillRow, selected: &[String]) -> String {
+    selected
+        .iter()
+        .map(|id| match skill.cells.get(id).and_then(Cell::deployed) {
+            Some(cell) if !cell.enabled => '◌',
+            Some(_) => '●',
+            None => '○',
+        })
+        .collect()
+}
+
+/// The worst sync status among the selected targets' copies, or nothing when
+/// every copy is in sync.
+fn status_mark(skill: &SkillRow, selected: &[String]) -> Option<Key> {
+    let mut worst: Option<(u8, Key)> = None;
+    for id in selected {
+        let Some(cell) = skill.cells.get(id).and_then(Cell::deployed) else {
+            continue;
+        };
+        let candidate = match cell.sync_status.as_deref() {
+            Some("diverged") => (3, Key::StatusDiverged),
+            Some("project_newer") => (2, Key::StatusProjectNewer),
+            Some("center_newer") => (1, Key::StatusCenterNewer),
+            _ => continue,
+        };
+        let replaces = match worst {
+            Some((rank, _)) => rank < candidate.0,
+            None => true,
+        };
+        if replaces {
+            worst = Some(candidate);
+        }
+    }
+    worst.map(|(_, key)| key)
+}
+
+fn render_project_only(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    if area.height == 0 {
+        return;
+    }
+    let heading = format!(
+        "── {} {} ──",
+        tr(app.lang, Key::ProjectOnlyHeading),
+        app.snapshot.project_only.len()
+    );
+    let mut lines = vec![Line::from(heading)];
+    for row in app
+        .snapshot
+        .project_only
+        .iter()
+        .take(area.height as usize - 1)
+    {
+        let target = app
+            .snapshot
+            .target(&row.target_id)
+            .map(|target| target.dir_label.as_str())
+            .unwrap_or("");
+        lines.push(Line::from(format!("  {}   {target}", row.name)));
+    }
+    frame.render_widget(Paragraph::new(lines), area);
+}
