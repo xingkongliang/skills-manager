@@ -1,0 +1,311 @@
+//! ratatui rendering. Every string on screen comes from `i18n::tr`.
+
+pub mod help;
+pub mod skills;
+pub mod targets;
+
+use std::cell::Cell;
+
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::Span;
+use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::Frame;
+
+use crate::app::{App, Modal};
+use crate::backend::{home_label, ModeInfo};
+use crate::i18n::{tr, Key, Lang};
+use crate::model::SyncModeLabel;
+
+/// Below this the panes cannot show anything useful.
+pub const MIN_WIDTH: u16 = 60;
+pub const MIN_HEIGHT: u16 = 15;
+
+/// One Targets row: the directory, then the agents that read it.
+pub const TARGET_ROW_HEIGHT: u16 = 2;
+
+pub fn render(frame: &mut Frame<'_>, app: &App) {
+    let area = frame.area();
+    if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+        frame.render_widget(
+            Paragraph::new(tr(app.lang, Key::TerminalTooSmall)).alignment(Alignment::Center),
+            area,
+        );
+        return;
+    }
+
+    let block = Block::bordered().title(header(app));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let [body, footer] = Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).areas(inner);
+    render_footer(frame, footer, app);
+
+    let [targets_area, skills_area] = Layout::horizontal([
+        Constraint::Length(targets_width(body.width)),
+        Constraint::Min(0),
+    ])
+    .areas(body);
+    targets::render(frame, targets_area, app);
+    skills::render(frame, skills_area, app);
+
+    if app.modal == Some(Modal::Help) {
+        help::render(frame, area, app);
+    }
+}
+
+fn header(app: &App) -> String {
+    let mut header = String::from("sk-tui · ");
+    match app.mode() {
+        ModeInfo::Global { home } => {
+            header.push_str(tr(app.lang, Key::HeaderGlobal));
+            header.push_str("  ");
+            header.push_str(&home_label(home, home));
+        }
+        ModeInfo::Project {
+            record,
+            via_ancestor,
+        } => {
+            header.push_str(tr(app.lang, Key::HeaderProject));
+            header.push(' ');
+            header.push_str(&record.name);
+            header.push_str("  ");
+            header.push_str(&record.path);
+            if *via_ancestor {
+                header.push_str("  ");
+                header.push_str(tr(app.lang, Key::HeaderViaAncestor));
+            }
+        }
+    }
+    header.push_str("   ");
+    header.push_str(tr(app.lang, Key::HeaderSyncMode));
+    header.push_str(": ");
+    header.push_str(match app.snapshot.sync_mode {
+        SyncModeLabel::Symlink => tr(app.lang, Key::SyncSymlink),
+        SyncModeLabel::Copy => tr(app.lang, Key::SyncCopy),
+    });
+    header
+}
+
+fn render_footer(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    let block = Block::new().borders(Borders::TOP);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let line = match &app.status {
+        Some(status) => Span::styled(
+            status.text.clone(),
+            Style::default().add_modifier(Modifier::BOLD),
+        ),
+        None => Span::raw(footer_hints(app.lang)),
+    };
+    frame.render_widget(Paragraph::new(line), inner);
+}
+
+fn footer_hints(lang: Lang) -> String {
+    [
+        Key::HintTab,
+        Key::HintMove,
+        Key::HintToggleTarget,
+        Key::HintOnlyThis,
+        Key::HintRefresh,
+        Key::HintHelp,
+        Key::HintQuit,
+    ]
+    .iter()
+    .map(|key| tr(lang, *key))
+    .collect::<Vec<_>>()
+    .join("  ")
+}
+
+/// About a third of the width, and never so narrow that a directory and its
+/// agents stop being readable.
+fn targets_width(width: u16) -> u16 {
+    (width * 32 / 100).max(28).min(width.saturating_sub(8))
+}
+
+/// A pane frame; the focused one is drawn bold.
+pub fn pane_block(title: String, focused: bool) -> Block<'static> {
+    let style = if focused {
+        Style::default().add_modifier(Modifier::BOLD)
+    } else {
+        Style::default()
+    };
+    Block::bordered().title(title).border_style(style)
+}
+
+/// Display width in terminal columns. ratatui already depends on
+/// unicode-width; `Span` is the way to reach it without a second dependency.
+pub fn display_width(text: &str) -> usize {
+    Span::raw(text).width()
+}
+
+/// Cut `text` to `max` columns, marking the cut with `…`.
+pub fn truncate(text: &str, max: usize) -> String {
+    if display_width(text) <= max {
+        return text.to_string();
+    }
+    if max == 0 {
+        return String::new();
+    }
+    let mut kept = String::new();
+    for ch in text.chars() {
+        let mut candidate = kept.clone();
+        candidate.push(ch);
+        if display_width(&candidate) + 1 > max {
+            break;
+        }
+        kept.push(ch);
+    }
+    kept.push('…');
+    kept
+}
+
+/// `left` at the start of the row, `right` at its end.
+pub fn spread(left: &str, right: &str, width: usize) -> String {
+    let right_width = display_width(right);
+    let left = truncate(left, width.saturating_sub(right_width + 1));
+    let padding = width.saturating_sub(display_width(&left) + right_width);
+    format!("{left}{}{right}", " ".repeat(padding))
+}
+
+/// The slice of a list that is on screen. `scroll` is moved as little as
+/// possible to keep the cursor visible, and stored back for the next frame.
+pub fn visible_window(
+    cursor: usize,
+    len: usize,
+    visible: usize,
+    scroll: &Cell<usize>,
+) -> (usize, usize) {
+    let visible = visible.max(1);
+    let mut start = scroll.get().min(len.saturating_sub(visible));
+    if cursor < start {
+        start = cursor;
+    } else if cursor >= start + visible {
+        start = cursor + 1 - visible;
+    }
+    scroll.set(start);
+    (start, (start + visible).min(len))
+}
+
+/// A rectangle of the given size, centred in `area`.
+pub fn centered(area: Rect, width: u16, height: u16) -> Rect {
+    let width = width.min(area.width);
+    let height = height.min(area.height);
+    Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    )
+}
+
+/// The row style for a list entry: the cursor row of the focused pane is
+/// reversed, an unusable target is dimmed.
+pub fn row_style(at_cursor: bool, focused: bool, dimmed: bool) -> Style {
+    let mut style = Style::default();
+    if at_cursor && focused {
+        style = style.add_modifier(Modifier::REVERSED);
+    }
+    if dimmed {
+        style = style.add_modifier(Modifier::DIM);
+    }
+    style
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use ratatui::backend::TestBackend;
+    use ratatui::buffer::Buffer;
+    use ratatui::Terminal;
+
+    use crate::app::App;
+    use crate::i18n::Lang;
+
+    /// What a frame looks like as text, one line per row. A wide character
+    /// occupies two cells and the second one is blank, so it is skipped.
+    pub(crate) fn buffer_text(buffer: &Buffer) -> String {
+        let area = buffer.area;
+        let mut text = String::new();
+        for y in 0..area.height {
+            let mut x = 0;
+            while x < area.width {
+                let symbol = buffer.cell((x, y)).map(|cell| cell.symbol()).unwrap_or(" ");
+                text.push_str(symbol);
+                x += super::display_width(symbol).max(1) as u16;
+            }
+            text.push('\n');
+        }
+        text
+    }
+
+    pub(crate) fn render_text(app: &App, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| app.render(frame)).unwrap();
+        buffer_text(terminal.backend().buffer())
+    }
+
+    fn app() -> App {
+        crate::backend::fake::app(Lang::Zh)
+    }
+
+    #[test]
+    fn the_header_names_the_workspace_and_the_sync_mode() {
+        let text = render_text(&app(), 100, 30);
+
+        assert!(text.contains("foo"), "{text}");
+        assert!(text.contains("经由上级目录"), "{text}");
+        assert!(text.contains("symlink"), "{text}");
+    }
+
+    #[test]
+    fn an_unavailable_target_says_why_it_cannot_be_used() {
+        let text = render_text(&app(), 100, 30);
+
+        assert!(text.contains(".kiro/skills"), "{text}");
+        assert!(text.contains("未安装"), "{text}");
+    }
+
+    #[test]
+    fn the_skills_pane_lists_the_library_and_the_workspace_only_skills() {
+        let text = render_text(&app(), 100, 30);
+
+        assert!(text.contains("brainstorming"), "{text}");
+        assert!(text.contains("code-review"), "{text}");
+        assert!(text.contains("仅在工作区（未入库）"), "{text}");
+        assert!(text.contains("my-local-skill"), "{text}");
+    }
+
+    #[test]
+    fn without_a_selected_target_the_skills_pane_only_asks_for_one() {
+        let mut app = app();
+        app.selected_targets.clear();
+
+        let text = render_text(&app, 100, 30);
+
+        assert!(
+            text.contains("在左侧用 Space 选择要配置的 target"),
+            "{text}"
+        );
+        assert!(!text.contains("brainstorming"), "{text}");
+    }
+
+    #[test]
+    fn a_terminal_that_is_too_small_says_so_and_nothing_else() {
+        let text = render_text(&app(), 50, 10);
+
+        assert!(text.contains("终端太小"), "{text}");
+        assert!(!text.contains("Targets"), "{text}");
+    }
+
+    #[test]
+    fn the_help_modal_lists_the_keys() {
+        let mut app = app();
+        app.modal = Some(crate::app::Modal::Help);
+
+        let text = render_text(&app, 100, 30);
+
+        assert!(text.contains("按键"), "{text}");
+        assert!(text.contains("PgUp"), "{text}");
+    }
+}
