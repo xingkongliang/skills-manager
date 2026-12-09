@@ -15,12 +15,12 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
 
 use crate::backend::{
-    merged_keys, Backend, BatchPreview, DuplicateWarning, ExecutePlan, ModeInfo, Outcome,
-    PresetRequest, Preview,
+    merged_keys, Backend, BatchPreview, DuplicateWarning, EnableRequest, ExecutePlan, ModeInfo,
+    Outcome, PresetRequest, Preview,
 };
 use crate::changeset::{Batch, Changeset};
 use crate::filter::{self, Filter, TagChoice};
-use crate::i18n::{tr, Key, Lang};
+use crate::i18n::{tr, trf, Key, Lang};
 use crate::model::{target_display_order, PresetRow, SkillRow, Snapshot, TargetRow, Unavailable};
 use crate::skill_doc;
 use crate::ui;
@@ -126,6 +126,12 @@ pub enum Modal {
         doc_error: Option<String>,
         view: ScrollView,
     },
+    /// "Disable alpha (.claude/skills)? y/N": moving a copy to the disabled
+    /// slot, or back, is asked first — a disabled skill stops loading.
+    ConfirmToggle {
+        request: EnableRequest,
+        skill_name: String,
+    },
 }
 
 /// The search prompt at the bottom: what is typed filters the Skills pane as
@@ -199,6 +205,8 @@ pub enum Job {
         request: PresetRequest,
         force: bool,
     },
+    /// Move one copy to the disabled slot or back (project mode).
+    ToggleEnabled(EnableRequest),
 }
 
 pub struct App {
@@ -379,6 +387,7 @@ impl App {
             KeyCode::Char('x') if self.focus == Pane::Targets => self.only_current_target(),
             KeyCode::Char(' ') if self.focus == Pane::Skills => self.toggle_skill(),
             KeyCode::Enter if self.focus == Pane::Skills => self.open_skill_detail(),
+            KeyCode::Char('e') if self.focus == Pane::Skills => self.request_toggle_enabled(),
             KeyCode::Char('/') => self.open_search(),
             KeyCode::Char('t') => self.open_tag_filter(),
             // Presets are deployed and undone as a whole, straight to a
@@ -457,7 +466,48 @@ impl App {
                 let outcome = self.backend.preset_execute(&request, force);
                 self.after_execute(outcome, |_, _| request.deploy);
             }
+            Job::ToggleEnabled(request) => {
+                // The "working" notice gives way to what was done.
+                self.modal = None;
+                match self.backend.set_skill_enabled(&request) {
+                    Ok(()) => {
+                        let done = trf(
+                            self.lang,
+                            if request.enable {
+                                Key::StatusSkillEnabled
+                            } else {
+                                Key::StatusSkillDisabled
+                            },
+                            &[("name", &self.skill_name(&request.skill_id))],
+                        );
+                        match self.backend.snapshot() {
+                            Ok(snapshot) => {
+                                self.replace_snapshot(snapshot);
+                                self.status = Some(StatusMsg { text: done });
+                            }
+                            // What was done is done; the reload is what failed.
+                            Err(err) => {
+                                self.status = Some(StatusMsg {
+                                    text: format!("{err:#}"),
+                                })
+                            }
+                        }
+                    }
+                    // The library's own words: why the copy could not be moved.
+                    Err(message) => self.status = Some(StatusMsg { text: message }),
+                }
+            }
         }
+    }
+
+    /// The skill's name, or its id when the snapshot no longer has it.
+    fn skill_name(&self, skill_id: &str) -> String {
+        self.snapshot
+            .skills
+            .iter()
+            .find(|skill| skill.id == skill_id)
+            .map(|skill| skill.name.clone())
+            .unwrap_or_else(|| skill_id.to_string())
     }
 
     /// Reload, drop what took effect, remember the selection, and say what
@@ -550,6 +600,14 @@ impl App {
                 doc_error,
                 view,
             } => self.on_detail_key(key, skill, doc, doc_error, view),
+            Modal::ConfirmToggle { request, .. } => match key.code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => {
+                    self.modal = Some(Modal::Working);
+                    self.pending_job = Some(Job::ToggleEnabled(request));
+                }
+                // Anything else is "no".
+                _ => {}
+            },
             Modal::ConfirmQuit => match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => self.should_quit = true,
                 _ => {}
@@ -1233,6 +1291,51 @@ impl App {
             doc,
             doc_error,
             view: ScrollView::new(),
+        });
+    }
+
+    /// `e`: the current skill's copy on the selected target goes to the
+    /// disabled slot, or comes back. It needs exactly one target, so that it
+    /// is plain which copy is meant, and a copy that is there; and it is
+    /// asked first, since a disabled skill stops loading.
+    fn request_toggle_enabled(&mut self) {
+        if !matches!(self.mode(), ModeInfo::Project { .. }) {
+            self.status = Some(StatusMsg {
+                text: tr(self.lang, Key::StatusToggleProjectOnly).to_string(),
+            });
+            return;
+        }
+        if self.selected_targets.len() != 1 {
+            self.status = Some(StatusMsg {
+                text: tr(self.lang, Key::StatusToggleNeedsOne).to_string(),
+            });
+            return;
+        }
+        let target_id = self.selected_targets[0].clone();
+        let Some(skill) = self.current_skill() else {
+            return;
+        };
+        // The copy has to be there, and to be a project copy: a home copy
+        // has no slot to move to.
+        let cell = skill
+            .cells
+            .get(&target_id)
+            .and_then(crate::model::Cell::deployed)
+            .filter(|cell| cell.relative_path.is_some());
+        let Some(cell) = cell else {
+            self.status = Some(StatusMsg {
+                text: tr(self.lang, Key::StatusToggleNeedsDeployed).to_string(),
+            });
+            return;
+        };
+        self.modal = Some(Modal::ConfirmToggle {
+            request: EnableRequest {
+                target_id,
+                skill_id: skill.id.clone(),
+                relative_path: cell.relative_path.clone().expect("filtered above"),
+                enable: !cell.enabled,
+            },
+            skill_name: skill.name.clone(),
         });
     }
 
@@ -2950,5 +3053,211 @@ mod m7_tests {
         assert!(!app.should_quit, "the load is what the loop is doing");
         assert!(matches!(app.modal, Some(Modal::Loading)));
         assert_eq!(app.changeset.counts(), (0, 0));
+    }
+}
+
+#[cfg(test)]
+mod o1_tests {
+    use super::*;
+    use crate::backend::fake;
+    use ratatui::crossterm::event::{KeyCode, KeyModifiers};
+    use std::rc::Rc;
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn confirm(app: &App) -> Option<&EnableRequest> {
+        match &app.modal {
+            Some(Modal::ConfirmToggle { request, .. }) => Some(request),
+            _ => None,
+        }
+    }
+
+    /// The fake app with the Skills pane focused: brainstorming and
+    /// code-review are deployed on `.claude/skills`, the one selected target.
+    fn app() -> (App, Rc<fake::Calls>) {
+        let (mut app, calls) = fake::counted_with(Lang::Zh, fake::snapshot());
+        app.focus = Pane::Skills;
+        (app, calls)
+    }
+
+    fn in_global_mode() -> (App, Rc<fake::Calls>) {
+        let (mut app, calls) = fake::counted_in_mode(
+            &ModeInfo::Global {
+                home: std::path::PathBuf::from("/home/me"),
+            },
+            Lang::Zh,
+            fake::snapshot(),
+        );
+        app.focus = Pane::Skills;
+        (app, calls)
+    }
+
+    #[test]
+    fn e_on_a_deployed_copy_asks_before_disabling_it() {
+        let (mut app, calls) = app();
+
+        app.on_key(key(KeyCode::Char('e')));
+
+        assert_eq!(
+            confirm(&app),
+            Some(&EnableRequest {
+                target_id: "claude_code".to_string(),
+                skill_id: "skill-brainstorming".to_string(),
+                relative_path: "brainstorming".to_string(),
+                enable: false,
+            })
+        );
+        assert_eq!(calls.set_skill_enabled.get(), 0, "asked first");
+
+        // Anything but y is no.
+        app.on_key(key(KeyCode::Char('n')));
+        assert!(app.modal.is_none());
+        assert!(app.take_job().is_none());
+
+        app.on_key(key(KeyCode::Char('e')));
+        app.on_key(key(KeyCode::Char('Y')));
+        assert!(matches!(app.modal, Some(Modal::Working)));
+        match app.take_job().expect("y queues the move") {
+            Job::ToggleEnabled(request) => assert!(!request.enable),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(calls.set_skill_enabled.get(), 0, "the job does it");
+
+        let job = Job::ToggleEnabled(EnableRequest {
+            target_id: "claude_code".to_string(),
+            skill_id: "skill-brainstorming".to_string(),
+            relative_path: "brainstorming".to_string(),
+            enable: false,
+        });
+        app.run_job(job);
+
+        assert_eq!(calls.set_skill_enabled.get(), 1);
+        assert!(app.modal.is_none());
+        let status = app.status.expect("what was done");
+        assert_eq!(status.text, "已禁用 brainstorming");
+    }
+
+    /// A copy already in the disabled slot is enabled again: the same
+    /// question, the other way.
+    #[test]
+    fn e_on_a_copy_in_the_disabled_slot_asks_before_enabling_it() {
+        let mut snapshot = fake::snapshot();
+        let cell = snapshot.skills[0]
+            .cells
+            .get_mut("claude_code")
+            .and_then(crate::model::Cell::deployed_mut)
+            .expect("deployed");
+        cell.enabled = false;
+        let (mut app, calls) = fake::counted_with(Lang::En, snapshot);
+        app.focus = Pane::Skills;
+
+        app.on_key(key(KeyCode::Char('e')));
+
+        assert_eq!(confirm(&app).map(|request| request.enable), Some(true));
+        app.on_key(key(KeyCode::Char('y')));
+        let job = app.take_job().expect("y queues the move");
+        app.run_job(job);
+
+        assert_eq!(calls.set_skill_enabled.get(), 1);
+        assert_eq!(
+            app.status.map(|status| status.text),
+            Some("brainstorming enabled".to_string())
+        );
+    }
+
+    /// A refusal from the library is its own message, in the status line.
+    #[test]
+    fn a_refused_move_says_why_in_the_status_line() {
+        let (mut app, _) = app();
+        app.run_job(Job::ToggleEnabled(EnableRequest {
+            target_id: "claude_code".to_string(),
+            skill_id: "skill-brainstorming".to_string(),
+            relative_path: "brainstorming".to_string(),
+            enable: false,
+        }));
+        // The fake backend answers Ok; a refusal is the real backend's, and
+        // its words are shown as they are (see backend::project's tests).
+        assert!(app.status.is_some());
+    }
+
+    #[test]
+    fn e_needs_exactly_one_target_and_a_copy_that_is_there() {
+        let (mut app, calls) = app();
+        // Two targets: not plain which copy is meant.
+        app.snapshot.targets[1].selectable = true;
+        app.selected_targets = vec!["claude_code".to_string(), "kiro".to_string()];
+        app.on_key(key(KeyCode::Char('e')));
+        assert!(app.modal.is_none());
+        let status = app.status.clone().expect("a status");
+        assert!(status.text.contains("正好选中一个 target"), "{status:?}");
+        assert_eq!(calls.set_skill_enabled.get(), 0);
+
+        // No target at all, for that matter.
+        app.selected_targets.clear();
+        app.on_key(key(KeyCode::Char('e')));
+        assert!(app
+            .status
+            .clone()
+            .expect("a status")
+            .text
+            .contains("正好选中一个 target"));
+
+        // A skill with no copy on the selected target.
+        app.selected_targets = vec!["claude_code".to_string()];
+        app.snapshot.skills[0]
+            .cells
+            .insert("claude_code".to_string(), crate::model::Cell::Absent);
+        app.on_key(key(KeyCode::Char('e')));
+        assert!(app.modal.is_none());
+        let status = app.status.expect("a status");
+        assert!(status.text.contains("没有已部署的副本"), "{status:?}");
+        assert_eq!(calls.set_skill_enabled.get(), 0);
+    }
+
+    /// Global mode has no disabled slot: refused before the backend.
+    #[test]
+    fn e_in_global_mode_is_refused_before_the_backend() {
+        let (mut app, calls) = in_global_mode();
+
+        app.on_key(key(KeyCode::Char('e')));
+
+        assert!(app.modal.is_none());
+        let status = app.status.expect("a status");
+        assert!(status.text.contains("只适用于项目模式"), "{status:?}");
+        assert_eq!(calls.set_skill_enabled.get(), 0);
+    }
+
+    #[test]
+    fn e_in_another_pane_is_no_key() {
+        let (mut app, calls) = app();
+        app.focus = Pane::Targets;
+
+        app.on_key(key(KeyCode::Char('e')));
+
+        assert!(app.modal.is_none());
+        assert!(app.status.is_none());
+        assert_eq!(calls.set_skill_enabled.get(), 0);
+    }
+
+    /// The question names the skill and the directory, in both languages.
+    #[test]
+    fn the_question_is_worded_in_the_interface_language() {
+        for lang in [Lang::Zh, Lang::En] {
+            let (mut app, _) = fake::counted_with(lang, fake::snapshot());
+            app.focus = Pane::Skills;
+            app.on_key(key(KeyCode::Char('e')));
+            let text = crate::ui::tests::render_text(&app, 100, 30);
+            let (title, question) = match lang {
+                Lang::Zh => ("启用/禁用", "禁用 brainstorming（.claude/skills）？y/N"),
+                Lang::En => (
+                    "Enable or disable",
+                    "Disable brainstorming on .claude/skills? y/N",
+                ),
+            };
+            assert!(text.contains(title), "{lang:?}: {text}");
+            assert!(text.contains(question), "{lang:?}: {text}");
+        }
     }
 }

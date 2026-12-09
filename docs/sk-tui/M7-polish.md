@@ -60,6 +60,11 @@
   3. 调用 `commands::projects::import_project_skill_to_center_internal(store, record.id, relative_path, agent, force)`。它内部会获取 RepoLock。
 - 测试：导入后，库中出现该 skill，`project_only` 中不再有它，同一份副本变为 Deployed 且 `in_sync`。
 
+## 可选项的状态
+
+- O1 已做（单独一个 commit）：见下文“O1 的实现”。
+- O2 已做（单独一个 commit）：见下文“O2 的实现”。
+
 ## 测试
 
 - 搜索和标签过滤的纯函数测试，包括两者组合生效的情况。
@@ -93,3 +98,11 @@
 10. **帮助**按“任意位置 / Targets 栏 / Skills 栏 / Presets 栏 / 计划预览和确认弹窗”分组，长行折行、续行缩进，80×24 下用 `↑↓ / PgUp PgDn` 滚动，末尾两段解释两种模式和 `.agents` 通用目录。滚动键新增 `g` / `G`（到顶 / 到底），所有可滚动的弹窗通用。
 11. **预览里的两条英文改为结构化**：M4 的 preserved 提示原本是 backend 写死的英文句子（`BatchPreview.notes: Vec<String>`），zh 界面会残留英文；现在是 `Vec<Note>`，由 UI 用 `i18n` 措辞。`"unsynced"` 的兜底文案同理（`PreviewUnknownSync`）。
 12. 验收脚本 `scripts/ci-verify-m7.sh`（做法同 M4–M6 的脚本，一次性）。
+
+### O1 的实现（2026-12-09）
+
+- `commands/projects.rs`：`toggle_project_skill` 的函数体原样提取为 `pub fn toggle_project_skill_internal(store, project_id, skill_relative_path, agent, enabled)`，tauri command 改为在 `spawn_blocking` 里调用它。错误文案逐字未变。lib 新增测试 `project_plan_tests::toggle_project_skill_internal_moves_the_copy_between_the_slots_and_back`：部署后禁用、启用，副本在两个槽之间来回，扫描结果里的 `enabled` 随之变化；不安全的相对路径在动任何东西之前被拒绝。
+- 模型：`DeployedCell.relative_path: Option<String>`（项目模式有值，全局模式为 `None`）。
+- `Backend::set_skill_enabled(&EnableRequest) -> Result<(), String>`：项目模式调用上面那个函数，错误文本原样返回给状态栏；全局模式不可达（`App` 先拒绝）。
+- `e`（仅 Skills 栏）：不是项目模式、选中的 target 不是正好一个、或当前 skill 在所选 target 上没有已部署的副本，都在到 backend 之前拒绝，状态栏说明原因。满足条件时弹出 y/N（标题“启用/禁用”，正文“禁用 alpha（.claude/skills）？y/N”），`y` 之后进入“执行中”，走 `pending_job` 机制（`Job::ToggleEnabled`）；完成后重新读快照，状态栏显示“已禁用 alpha”或“已启用 alpha”。在禁用槽里的副本，`e` 就是启用。
+- 测试（sk-tui）：`app::o1_tests` 覆盖上述守卫、两种语言下的提问、`n` 关闭不写、`y` 排队并执行；`backend::project::tests::e_moves_a_copy_to_the_disabled_slot_and_back` 用真实 backend 走完整流程：`.test/skills/demo` → `.test/skills-disabled/demo` → 回来，snapshot 的 `enabled` 为 false → true。验收脚本的 E 节在真终端里重复这一流程，并用 CLI `projects show` 确认两边一致。

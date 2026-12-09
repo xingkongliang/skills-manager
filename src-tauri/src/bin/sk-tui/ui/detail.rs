@@ -318,6 +318,7 @@ mod tests {
         let mut skill = skill();
         let disabled = DeployedCell {
             path: PathBuf::from("/repo/.kiro/skills/brainstorming"),
+            relative_path: Some("brainstorming".to_string()),
             sync_status: Some("diverged".to_string()),
             enabled: false,
             link: LinkKind::Copy,

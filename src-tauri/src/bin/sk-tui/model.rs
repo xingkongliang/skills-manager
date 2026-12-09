@@ -153,6 +153,13 @@ impl Cell {
         matches!(self, Cell::Deployed(_))
     }
 
+    pub fn deployed_mut(&mut self) -> Option<&mut DeployedCell> {
+        match self {
+            Cell::Deployed(cell) => Some(cell),
+            Cell::Absent => None,
+        }
+    }
+
     pub fn deployed(&self) -> Option<&DeployedCell> {
         match self {
             Cell::Deployed(cell) => Some(cell),
@@ -164,6 +171,9 @@ impl Cell {
 #[derive(Clone, Debug)]
 pub struct DeployedCell {
     pub path: PathBuf,
+    /// Project mode: where the copy sits inside its slot, which is what the
+    /// enable and disable API is keyed by. `None` for a home copy.
+    pub relative_path: Option<String>,
     /// Project mode only: `in_sync`, `project_newer`, `center_newer`,
     /// `diverged`. Global mode has nothing to compare against.
     pub sync_status: Option<String>,

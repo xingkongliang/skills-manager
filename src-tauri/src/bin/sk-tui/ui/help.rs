@@ -45,7 +45,11 @@ const GROUPS: &[Group] = &[
     },
     Group {
         heading: Key::HelpGroupSkills,
-        rows: &[Key::HelpRowSpaceSkill, Key::HelpRowDetail],
+        rows: &[
+            Key::HelpRowSpaceSkill,
+            Key::HelpRowDetail,
+            Key::HelpRowToggleEnabled,
+        ],
     },
     Group {
         heading: Key::HelpGroupPresets,

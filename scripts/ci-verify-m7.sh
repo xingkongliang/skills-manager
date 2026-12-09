@@ -442,6 +442,31 @@ else
   pass '--lang en: no Chinese on screen'
 fi
 
+# ------------------------------------------------- E. O1: enable and disable `e` ---
+note '=== E (O1): e asks y/N, then moves the copy to the disabled slot and back ==='
+# The selected target has to be .claude/skills alone: the Targets pane is
+# where a session starts, j moves past the universal row, x selects only it.
+{ echo 'j 0.4'; echo 'x 0.4      # .claude/skills alone'
+  echo '\t 0.6     # Skills'; echo 'e 0.8      # the question'; echo 'n 0.5     # no'
+  echo 'e 0.6'; echo 'y 1.2      # disable: the copy moves'
+  echo 'r 0.6'; echo 'e 0.8'; echo 'y 1.2      # enable: it comes back'
+  echo 'q 0.6'; } | run_session 'M7-E' "$W/repo" "$TD/e-toggle.log"
+expect "$TD/e-toggle.txt" 'Enable or disable' 'Disable alpha on .claude/skills? y/N' \
+  'alpha disabled' 'Enable alpha on .claude/skills? y/N' 'alpha enabled'
+if [ -e "$W/repo/.claude/skills/alpha" ] && [ ! -e "$W/repo/.claude/skills-disabled/alpha" ]; then
+  pass 'after e/y twice the copy is back in .claude/skills'
+else
+  fail "alpha is not back in .claude/skills: $(ls "$W/repo/.claude/skills" "$W/repo/.claude/skills-disabled" 2>&1)"
+fi
+# Disable once more and leave it there, so the CLI's view of the workspace
+# agrees with the TUI's.
+{ echo 'j 0.4'; echo 'x 0.4'; echo '\t 0.6'; echo 'e 0.8'; echo 'y 1.2'; echo 'q 0.6'; } \
+  | run_session 'M7-E2' "$W/repo" "$TD/e-disable.log"
+"$CLI" --json projects show "$W/repo" > "$TD/e-show.json" 2>/dev/null \
+  && grep -q 'skills-disabled/alpha' "$TD/e-show.json" \
+  && pass 'the CLI lists the copy under skills-disabled' \
+  || fail "CLI does not see the disabled copy: $(head -c 400 "$TD/e-show.json")"
+
 note "logs and frames: $TD/*.txt"
 if [ "$RC" = 0 ]; then
   echo "[verify] RESULT: M7 acceptance PASS"

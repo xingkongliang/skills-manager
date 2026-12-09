@@ -13,8 +13,8 @@ use super::{
     agent_facts, conflicts_of, global_write_mode, home_label, library_label, library_rows,
     load_last_targets, merged_keys, preset_batches, presets, record_error, resolve_targets,
     save_last_targets, settings_key, sync_mode, target_label, unavailable, Backend, Batch,
-    BatchPreview, ExecutePlan, ModeInfo, Note, Outcome, PlannedRemoval, PresetRequest, Preview,
-    Warning, NO_AGENTS,
+    BatchPreview, EnableRequest, ExecutePlan, ModeInfo, Note, Outcome, PlannedRemoval,
+    PresetRequest, Preview, Warning, NO_AGENTS,
 };
 use crate::model::{Cell, DeployedCell, LinkKind, Snapshot, TargetRow, Unavailable};
 use crate::universal;
@@ -118,6 +118,7 @@ impl Backend for GlobalBackend {
                 })
                 .map(|record| DeployedCell {
                     path: PathBuf::from(&record.target_path),
+                    relative_path: None,
                     // Nothing to compare a home copy against.
                     sync_status: None,
                     enabled: true,
@@ -399,6 +400,11 @@ impl Backend for GlobalBackend {
             }
             Err(err) => failed_whole(format!("{err:#}")),
         }
+    }
+
+    /// A home copy has no disabled slot to move to; `App` never asks.
+    fn set_skill_enabled(&self, _request: &EnableRequest) -> Result<(), String> {
+        Err("enabling and disabling a skill is for a workspace".to_string())
     }
 
     fn load_last_targets(&self) -> Vec<String> {

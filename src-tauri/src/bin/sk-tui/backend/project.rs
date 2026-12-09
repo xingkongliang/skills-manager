@@ -12,8 +12,9 @@ use app_lib::core::workspace_ops;
 use super::{
     conflicts_of, display_path, library_label, library_rows, load_last_targets, merged_keys,
     preset_batches, presets, project_write_mode, record_error, resolve_targets, save_last_targets,
-    settings_key, sync_mode, target_label, unavailable, Backend, Batch, BatchPreview, ExecutePlan,
-    ModeInfo, Outcome, PlannedRemoval, PresetRequest, Preview, Warning, DEPLOY_OPTIONS, NO_AGENTS,
+    settings_key, sync_mode, target_label, unavailable, Backend, Batch, BatchPreview,
+    EnableRequest, ExecutePlan, ModeInfo, Outcome, PlannedRemoval, PresetRequest, Preview, Warning,
+    DEPLOY_OPTIONS, NO_AGENTS,
 };
 use crate::model::{DeployedCell, LinkKind, ProjectOnlyRow, Snapshot, TargetRow, Unavailable};
 use crate::universal;
@@ -111,6 +112,7 @@ impl Backend for ProjectBackend {
                 })
                 .map(|variant| DeployedCell {
                     path: PathBuf::from(&variant.path),
+                    relative_path: Some(variant.relative_path.clone()),
                     sync_status: Some(variant.sync_status.clone()),
                     enabled: variant.enabled,
                     link: LinkKind::classify(
@@ -381,6 +383,19 @@ impl Backend for ProjectBackend {
             },
             Err(err) => failed_whole(format!("{err:#}")),
         }
+    }
+
+    fn set_skill_enabled(&self, request: &EnableRequest) -> Result<(), String> {
+        // The desktop app's own switch: a rename within the workspace,
+        // refused when something else sits in the way.
+        project_cmd::toggle_project_skill_internal(
+            self.store.as_ref(),
+            self.record.id.clone(),
+            request.relative_path.clone(),
+            request.target_id.clone(),
+            request.enable,
+        )
+        .map_err(|err| err.to_string())
     }
 
     fn load_last_targets(&self) -> Vec<String> {
@@ -1410,6 +1425,100 @@ mod tests {
         assert!(outcome.done.is_empty());
         assert!(!fx.repo.join(".a").exists());
         assert!(!fx.repo.join(".b").exists());
+    }
+
+    // ── M7 O1: enable and disable ───────────────────────────────────────────
+
+    /// `e`, `y`: the copy moves to the disabled slot, the snapshot says so,
+    /// and `e`, `y` again brings it back. The whole way through the app,
+    /// the way a user does it.
+    #[test]
+    fn e_moves_a_copy_to_the_disabled_slot_and_back() {
+        let fx = fixture();
+        deploy(&fx);
+        let mut app = app(&fx);
+        app.focus = crate::app::Pane::Skills;
+        // The universal directory is listed first (M6); the copy is on the
+        // custom agent's directory.
+        app.selected_targets = vec!["test_agent".to_string()];
+        let enabled = fx.repo.join(".test/skills/demo");
+        let disabled = fx.repo.join(".test/skills-disabled/demo");
+        let cell = |snapshot: &Snapshot| {
+            snapshot.skills[0]
+                .cells
+                .get("test_agent")
+                .and_then(Cell::deployed)
+                .map(|cell| (cell.enabled, cell.relative_path.clone()))
+                .expect("demo is deployed")
+        };
+        assert_eq!(cell(&fx.snapshot()), (true, Some("demo".to_string())));
+
+        press(&mut app, ratatui::crossterm::event::KeyCode::Char('e'));
+        assert!(matches!(
+            app.modal,
+            Some(crate::app::Modal::ConfirmToggle { .. })
+        ));
+        assert!(disabled_path_absent(&disabled));
+        press(&mut app, ratatui::crossterm::event::KeyCode::Char('y'));
+        let job = app.take_job().expect("y queues the move");
+        app.run_job(job);
+
+        assert!(app.modal.is_none(), "{:?}", app.modal);
+        assert!(!enabled.exists(), "the copy left the skills directory");
+        assert!(disabled.is_dir(), "and sits in the disabled one");
+        assert!(!cell(&fx.snapshot()).0, "in the disabled slot");
+        assert_eq!(
+            app.status.clone().map(|status| status.text),
+            Some("已禁用 demo".to_string())
+        );
+
+        // And back.
+        press(&mut app, ratatui::crossterm::event::KeyCode::Char('e'));
+        match &app.modal {
+            Some(crate::app::Modal::ConfirmToggle { request, .. }) => assert!(request.enable),
+            other => panic!("{other:?}"),
+        }
+        press(&mut app, ratatui::crossterm::event::KeyCode::Char('y'));
+        let job = app.take_job().expect("y queues the move");
+        app.run_job(job);
+
+        assert!(enabled.is_dir());
+        assert!(!disabled.exists());
+        assert!(cell(&fx.snapshot()).0, "back in the skills directory");
+        assert_eq!(
+            app.status.map(|status| status.text),
+            Some("已启用 demo".to_string())
+        );
+        // The workspace was not re-registered or otherwise written beyond
+        // the two moves: the library copy is where it was.
+        assert!(fx.tmp.path().join("central/demo/SKILL.md").is_file());
+    }
+
+    fn disabled_path_absent(path: &std::path::Path) -> bool {
+        !path.exists()
+    }
+
+    /// A refusal is the library's message: a copy that is not there.
+    #[test]
+    fn a_move_the_library_refuses_is_its_message_in_the_status_line() {
+        let fx = fixture();
+        deploy(&fx);
+        let backend = fx.backend();
+        let request = EnableRequest {
+            target_id: "test_agent".to_string(),
+            skill_id: "skill-demo".to_string(),
+            relative_path: "demo".to_string(),
+            enable: true,
+        };
+        // Enabled already, with nothing in the disabled slot: a no-op...
+        backend.set_skill_enabled(&request).unwrap();
+        // ...but a copy that is nowhere is not found, in the library's words.
+        let request = EnableRequest {
+            relative_path: "gone".to_string(),
+            ..request
+        };
+        let err = backend.set_skill_enabled(&request).unwrap_err();
+        assert!(err.contains("not found"), "{err}");
     }
 
     // ── M6: the universal `.agents/skills` directory ─────────────────────────

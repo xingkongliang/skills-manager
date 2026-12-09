@@ -43,8 +43,25 @@ pub trait Backend {
     /// preview marked unsafe (project mode).
     fn preset_execute(&self, req: &PresetRequest, force_remove: bool) -> Outcome;
 
+    /// Move one copy of a project between its skills directory and the
+    /// disabled one beside it (project mode only). The message of a refusal
+    /// is the library's, shown as it is.
+    fn set_skill_enabled(&self, request: &EnableRequest) -> Result<(), String>;
+
     fn load_last_targets(&self) -> Vec<String>;
     fn save_last_targets(&self, target_ids: &[String]);
+}
+
+/// A copy to enable or disable: [`commands::projects::toggle_project_skill_internal`]
+/// under the name the API knows it by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnableRequest {
+    /// The directory group's key, which is an agent the API resolves.
+    pub target_id: String,
+    pub skill_id: String,
+    /// Where the copy sits inside its slot.
+    pub relative_path: String,
+    pub enable: bool,
 }
 
 /// A preset operation on the selected targets. Presets do not go through the
@@ -514,6 +531,7 @@ pub mod fake {
         pub execute: std::cell::Cell<usize>,
         pub preset_preview: std::cell::Cell<usize>,
         pub preset_execute: std::cell::Cell<usize>,
+        pub set_skill_enabled: std::cell::Cell<usize>,
     }
 
     pub struct FakeBackend {
@@ -694,6 +712,13 @@ pub mod fake {
             }
         }
 
+        fn set_skill_enabled(&self, _request: &EnableRequest) -> Result<(), String> {
+            self.calls
+                .set_skill_enabled
+                .set(self.calls.set_skill_enabled.get() + 1);
+            Ok(())
+        }
+
         fn load_last_targets(&self) -> Vec<String> {
             Vec::new()
         }
@@ -741,6 +766,7 @@ pub mod fake {
     fn deployed(path: &str, sync_status: &str, enabled: bool) -> Cell {
         Cell::Deployed(DeployedCell {
             path: PathBuf::from(path),
+            relative_path: Some(path.rsplit('/').next().unwrap_or("skill").to_string()),
             sync_status: Some(sync_status.to_string()),
             enabled,
             link: crate::model::LinkKind::Link,

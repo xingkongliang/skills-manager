@@ -1401,22 +1401,35 @@ pub async fn toggle_project_skill(
 ) -> Result<(), AppError> {
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        ensure_safe_skill_relative_path(&skill_relative_path)?;
-
-        let record = store
-            .get_project_by_id(&project_id)
-            .map_err(AppError::db)?
-            .ok_or_else(|| AppError::not_found("Workspace not found"))?;
-
-        let (skills_dir, disabled_dir) = resolve_agent_skills_roots(&store, &record, &agent)
-            .ok_or_else(|| AppError::not_found(format!("Unknown agent: {}", agent)))?;
-        let disabled_dir = disabled_dir.ok_or_else(|| {
-            AppError::invalid_input("This workspace does not support disabling skills")
-        })?;
-
-        set_project_skill_enabled_state(&skills_dir, &disabled_dir, &skill_relative_path, enabled)
+        toggle_project_skill_internal(&store, project_id, skill_relative_path, agent, enabled)
     })
     .await?
+}
+
+/// Move one copy of a workspace between its agent's skills directory and the
+/// `*-disabled` directory beside it. What the desktop app's enable and
+/// disable switches do; the CLI and sk-tui share it (M7).
+pub fn toggle_project_skill_internal(
+    store: &SkillStore,
+    project_id: String,
+    skill_relative_path: String,
+    agent: String,
+    enabled: bool,
+) -> Result<(), AppError> {
+    ensure_safe_skill_relative_path(&skill_relative_path)?;
+
+    let record = store
+        .get_project_by_id(&project_id)
+        .map_err(AppError::db)?
+        .ok_or_else(|| AppError::not_found("Workspace not found"))?;
+
+    let (skills_dir, disabled_dir) = resolve_agent_skills_roots(store, &record, &agent)
+        .ok_or_else(|| AppError::not_found(format!("Unknown agent: {}", agent)))?;
+    let disabled_dir = disabled_dir.ok_or_else(|| {
+        AppError::invalid_input("This workspace does not support disabling skills")
+    })?;
+
+    set_project_skill_enabled_state(&skills_dir, &disabled_dir, &skill_relative_path, enabled)
 }
 
 #[tauri::command]
@@ -3030,6 +3043,72 @@ mod project_plan_tests {
 
     fn ids(skills: &[&SkillRecord]) -> Vec<String> {
         skills.iter().map(|s| s.id.clone()).collect()
+    }
+
+    /// The command's own body, as sk-tui calls it: a deployed copy goes to
+    /// the disabled slot and back, and the workspace scan follows.
+    #[test]
+    fn toggle_project_skill_internal_moves_the_copy_between_the_slots_and_back() {
+        let fx = fixture(&["claude_code"]);
+        let demo = library_skill(&fx, "s-demo", "demo", "# Demo");
+        let plan = plan_project_deploy(
+            &fx.store,
+            &fx.project_id,
+            &ids(&[&demo]),
+            &["claude_code".into()],
+        )
+        .unwrap();
+        apply_project_deploy(&fx.store, &plan).unwrap();
+        let enabled_path = fx.repo.join(".claude/skills/demo");
+        let disabled_path = fx.repo.join(".claude/skills-disabled/demo");
+        assert!(enabled_path.is_dir());
+
+        toggle_project_skill_internal(
+            &fx.store,
+            fx.project_id.clone(),
+            "demo".into(),
+            "claude_code".into(),
+            false,
+        )
+        .unwrap();
+
+        assert!(!enabled_path.exists());
+        assert!(disabled_path.is_dir());
+        let skills = super::get_project_skills_internal(&fx.store, fx.project_id.clone()).unwrap();
+        let copy = skills.iter().find(|s| s.name == "demo").unwrap();
+        assert!(!copy.enabled);
+        assert_eq!(copy.sync_status, "in_sync");
+
+        toggle_project_skill_internal(
+            &fx.store,
+            fx.project_id.clone(),
+            "demo".into(),
+            "claude_code".into(),
+            true,
+        )
+        .unwrap();
+
+        assert!(enabled_path.is_dir());
+        assert!(!disabled_path.exists());
+        let skills = super::get_project_skills_internal(&fx.store, fx.project_id.clone()).unwrap();
+        assert!(skills.iter().find(|s| s.name == "demo").unwrap().enabled);
+
+        // A path that is not a plain relative directory is refused before
+        // anything is touched, as the command always did.
+        let err = toggle_project_skill_internal(
+            &fx.store,
+            fx.project_id.clone(),
+            "../demo".into(),
+            "claude_code".into(),
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.kind,
+            crate::core::error::ErrorKind::InvalidInput,
+            "{err}"
+        );
+        assert!(enabled_path.is_dir());
     }
 
     /// Compared as paths, not strings: on Windows a conflict path mixes `\` with
