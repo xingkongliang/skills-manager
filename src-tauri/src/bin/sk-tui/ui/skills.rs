@@ -7,6 +7,7 @@ use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
 use crate::app::{App, Pane};
+use crate::changeset::Op;
 use crate::i18n::{tr, Key};
 use crate::model::{Cell, SkillRow};
 use crate::ui::{display_width, pane_block, row_style, truncate, visible_window};
@@ -118,10 +119,13 @@ fn skill_line(
     width: usize,
 ) -> String {
     let marker = if at_cursor { "▸ " } else { "  " };
-    let dots = dots(skill, &app.selected_targets);
+    let dots = dots(app, skill, &app.selected_targets);
     let status = status_mark(skill, &app.selected_targets);
 
-    let prefix = format!("{marker}{} ", summary_mark(skill, &app.selected_targets));
+    let prefix = format!(
+        "{marker}{} ",
+        summary_mark(app, skill, &app.selected_targets)
+    );
     let tail = status
         .map(|key| display_width(tr(app.lang, key)) + 2)
         .unwrap_or(0);
@@ -141,11 +145,12 @@ fn skill_line(
 }
 
 /// What the selected targets say about one skill: all of them have it, some
-/// of them, or none.
-fn summary_mark(skill: &SkillRow, selected: &[String]) -> &'static str {
+/// of them, or none. Pending changes count, so the mark shows what would be
+/// true after `a`.
+fn summary_mark(app: &App, skill: &SkillRow, selected: &[String]) -> &'static str {
     let deployed = selected
         .iter()
-        .filter(|id| skill.cells.get(*id).is_some_and(Cell::is_deployed))
+        .filter(|id| app.changeset.effective(skill, id))
         .count();
     if deployed == 0 {
         "[ ]"
@@ -156,13 +161,19 @@ fn summary_mark(skill: &SkillRow, selected: &[String]) -> &'static str {
     }
 }
 
-fn dots(skill: &SkillRow, selected: &[String]) -> String {
+/// One mark per selected target: a pending change (`+` / `−`) if there is
+/// one, otherwise what the snapshot says.
+fn dots(app: &App, skill: &SkillRow, selected: &[String]) -> String {
     selected
         .iter()
-        .map(|id| match skill.cells.get(id).and_then(Cell::deployed) {
-            Some(cell) if !cell.enabled => '◌',
-            Some(_) => '●',
-            None => '○',
+        .map(|id| match app.changeset.pending(id, &skill.id) {
+            Some(Op::Add) => '+',
+            Some(Op::Remove) => '−',
+            None => match skill.cells.get(id).and_then(Cell::deployed) {
+                Some(cell) if !cell.enabled => '◌',
+                Some(_) => '●',
+                None => '○',
+            },
         })
         .collect()
 }

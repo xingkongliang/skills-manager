@@ -5,12 +5,14 @@
 pub mod global;
 pub mod project;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use app_lib::core::error::{AppError, ErrorKind};
 use app_lib::core::skill_store::{ProjectRecord, SkillRecord, SkillStore};
 
+pub use crate::changeset::Batch;
 use crate::model::{
     Cell, DeployedCell, PresetRow, SkillRow, Snapshot, SyncModeLabel, TargetRow, Unavailable,
 };
@@ -18,6 +20,167 @@ use crate::model::{
 pub trait Backend {
     fn mode(&self) -> &ModeInfo;
     fn snapshot(&self) -> anyhow::Result<Snapshot>;
+
+    /// What executing `batches` would do, without writing anything. Never
+    /// fails as a whole: a batch that cannot be planned reports why in its own
+    /// [`BatchPreview`], so the other batches still show their plan.
+    fn preview(&self, batches: &[Batch]) -> Preview;
+
+    /// Write the plan. Stops at the first error; what already happened is in
+    /// [`Outcome::done`].
+    fn execute(&self, plan: &ExecutePlan) -> Outcome;
+
+    fn load_last_targets(&self) -> Vec<String>;
+    fn save_last_targets(&self, target_ids: &[String]);
+}
+
+/// What a dry run says about one target.
+#[derive(Clone, Debug, Default)]
+pub struct Preview {
+    pub batches: Vec<BatchPreview>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BatchPreview {
+    pub target_id: String,
+    pub target_label: String,
+    /// How the new copies are expected to be written. A display estimate
+    /// only: what actually lands is decided by the deployment code.
+    pub write_mode: SyncModeLabel,
+    /// `(skill, path)`
+    pub creates: Vec<(String, PathBuf)>,
+    pub already: Vec<String>,
+    pub removes: Vec<PlannedRemoval>,
+    pub not_deployed: Vec<String>,
+    /// `(path, reason)`, from `AppError::TargetConflict`.
+    pub conflicts: Vec<(PathBuf, String)>,
+    pub error: Option<String>,
+    pub notes: Vec<String>,
+}
+
+impl BatchPreview {
+    pub fn is_blocked(&self) -> bool {
+        !self.conflicts.is_empty() || self.error.is_some()
+    }
+
+    /// The removals that could lose content the library does not have.
+    pub fn unsafe_removals(&self) -> Vec<&PlannedRemoval> {
+        self.removes
+            .iter()
+            .filter(|removal| !removal.safe)
+            .collect()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PlannedRemoval {
+    pub skill_id: String,
+    pub skill: String,
+    pub path: PathBuf,
+    pub sync_status: Option<String>,
+    pub safe: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ExecutePlan {
+    /// Already without what the user chose to skip.
+    pub batches: Vec<Batch>,
+    /// Targets whose unsafe removals the user explicitly agreed to force.
+    /// Project mode only.
+    pub force_remove_targets: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Outcome {
+    /// `(target id, skill id)` pairs that completed.
+    pub done: Vec<(String, String)>,
+    pub failed: Option<(String, String)>,
+    /// Paths a global undeploy deliberately left in place, because what sits
+    /// there is no longer the deployment we recorded.
+    pub preserved: Vec<String>,
+}
+
+/// The refused paths of a `TargetConflict` error, if that is what `err` is.
+pub(crate) fn conflicts_of(err: &anyhow::Error) -> Option<Vec<(PathBuf, String)>> {
+    let app_error = err.downcast_ref::<AppError>()?;
+    if app_error.kind != ErrorKind::TargetConflict {
+        return None;
+    }
+    let details = app_error.details.as_ref()?;
+    Some(
+        details
+            .conflicts
+            .iter()
+            .map(|conflict| (PathBuf::from(&conflict.path), conflict.reason.clone()))
+            .collect(),
+    )
+}
+
+/// How a global target's copies are written, for the preview's `[link]` /
+/// `[copy]` mark. Any member that gets copies makes the whole directory a
+/// copy directory, which is what the shared-directory logic ends up writing.
+pub(crate) fn global_write_mode(
+    member_keys: &[String],
+    configured_mode: Option<&str>,
+) -> SyncModeLabel {
+    let copy = member_keys.iter().any(|key| {
+        app_lib::core::sync_engine::sync_mode_for_tool(key, configured_mode)
+            == app_lib::core::sync_engine::SyncMode::Copy
+    });
+    if copy {
+        SyncModeLabel::Copy
+    } else {
+        SyncModeLabel::Symlink
+    }
+}
+
+/// The project's own rule, restated: Antigravity does not load a project
+/// skill that links outside the workspace, so a directory it reads is written
+/// as copies. `commands::projects::project_sync_mode` is private and stays
+/// that way; this is only what the preview shows.
+pub(crate) fn project_write_mode(
+    member_keys: &[String],
+    configured_mode: Option<&str>,
+    infos: &[app_lib::core::tool_service::ToolInfo],
+) -> SyncModeLabel {
+    let antigravity_usable = infos.iter().any(|info| {
+        info.key == app_lib::core::sync_engine::ANTIGRAVITY && info.installed && info.enabled
+    });
+    if antigravity_usable
+        && member_keys
+            .iter()
+            .any(|key| key == app_lib::core::sync_engine::ANTIGRAVITY)
+    {
+        return SyncModeLabel::Copy;
+    }
+    SyncModeLabel::from_setting(configured_mode)
+}
+
+pub(crate) fn settings_key(mode: &ModeInfo) -> String {
+    match mode {
+        ModeInfo::Global { .. } => "tui_last_used_global_targets".to_string(),
+        // The same key the desktop app reads, so both remember one selection.
+        ModeInfo::Project { record, .. } => {
+            format!("project_last_used_export_agents:{}", record.id)
+        }
+    }
+}
+
+pub(crate) fn load_last_targets(store: &SkillStore, key: &str) -> Vec<String> {
+    store
+        .get_setting(key)
+        .ok()
+        .flatten()
+        .and_then(|value| serde_json::from_str::<Vec<String>>(&value).ok())
+        .unwrap_or_default()
+}
+
+pub(crate) fn save_last_targets(store: &SkillStore, key: &str, target_ids: &[String]) {
+    if let Ok(value) = serde_json::to_string(target_ids) {
+        // Remembering the selection is a convenience; failing to do so must
+        // not stop the deployment that just succeeded.
+        let _ = store.set_setting(key, &value);
+    }
 }
 
 pub enum ModeInfo {
@@ -154,6 +317,69 @@ pub mod fake {
         fn snapshot(&self) -> anyhow::Result<Snapshot> {
             Ok(self.snapshot.clone())
         }
+
+        fn preview(&self, batches: &[Batch]) -> Preview {
+            Preview {
+                batches: batches
+                    .iter()
+                    .map(|batch| {
+                        let target = self
+                            .snapshot
+                            .targets
+                            .iter()
+                            .find(|target| target.id == batch.target_id);
+                        BatchPreview {
+                            target_id: batch.target_id.clone(),
+                            target_label: target
+                                .map(|target| target.dir_label.clone())
+                                .unwrap_or_default(),
+                            write_mode: self.snapshot.sync_mode,
+                            creates: batch
+                                .add
+                                .iter()
+                                .map(|id| (id.clone(), PathBuf::from(format!("/new/{id}"))))
+                                .collect(),
+                            removes: batch
+                                .remove
+                                .iter()
+                                .map(|id| PlannedRemoval {
+                                    skill_id: id.clone(),
+                                    skill: id.clone(),
+                                    path: PathBuf::from(format!("/old/{id}")),
+                                    sync_status: Some("in_sync".to_string()),
+                                    safe: true,
+                                })
+                                .collect(),
+                            ..BatchPreview::default()
+                        }
+                    })
+                    .collect(),
+            }
+        }
+
+        fn execute(&self, plan: &ExecutePlan) -> Outcome {
+            let mut done = Vec::new();
+            for batch in &plan.batches {
+                done.extend(
+                    batch
+                        .remove
+                        .iter()
+                        .chain(batch.add.iter())
+                        .map(|id| (batch.target_id.clone(), id.clone())),
+                );
+            }
+            Outcome {
+                done,
+                failed: None,
+                preserved: Vec::new(),
+            }
+        }
+
+        fn load_last_targets(&self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn save_last_targets(&self, _target_ids: &[String]) {}
     }
 
     pub fn project_record(name: &str) -> ProjectRecord {
@@ -171,7 +397,7 @@ pub mod fake {
         }
     }
 
-    fn target(id: &str, dir_label: &str, selectable: bool) -> TargetRow {
+    pub fn target(id: &str, dir_label: &str, selectable: bool) -> TargetRow {
         TargetRow {
             id: id.to_string(),
             dir: PathBuf::from(format!("/home/me/code/foo/{dir_label}")),

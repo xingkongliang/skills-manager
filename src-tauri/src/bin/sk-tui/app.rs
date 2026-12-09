@@ -1,12 +1,18 @@
 //! Input → state. Nothing here touches the terminal: [`App::on_key`] is the
 //! only entry point for input and [`App::render`] hands the frame to `ui`.
+//!
+//! Writing to disk happens in exactly one place, [`App::run_job`], and only
+//! through [`Backend::execute`]. The event loop draws a frame, then runs the
+//! pending job, so the user sees "working…" before a deployment blocks.
 
 use std::cell::Cell;
+use std::collections::BTreeSet;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
 
-use crate::backend::{Backend, ModeInfo};
+use crate::backend::{Backend, ExecutePlan, ModeInfo, Outcome, Preview};
+use crate::changeset::Changeset;
 use crate::i18n::{tr, Key, Lang};
 use crate::model::{target_display_order, Snapshot, TargetRow, Unavailable};
 use crate::ui;
@@ -17,15 +23,45 @@ pub enum Pane {
     Skills,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Modal {
     Help,
+    /// "There are N pending changes — quit anyway?"
+    ConfirmQuit,
+    /// The dry-run plan, waiting for `Enter`, `s` or `Esc`.
+    Preview {
+        preview: Preview,
+        /// The batches the preview was generated from, so a partial execution
+        /// executes what the user was shown.
+        batches: Vec<crate::changeset::Batch>,
+        scroll: Cell<usize>,
+        page: Cell<usize>,
+    },
+    /// Project mode: removals that could lose content, before they are forced.
+    ConfirmForce {
+        preview: Preview,
+        batches: Vec<crate::changeset::Batch>,
+        /// Targets whose unsafe removals are in question.
+        targets: Vec<String>,
+        scroll: Cell<usize>,
+        page: Cell<usize>,
+    },
+    /// A job is about to run; the next frame shows it.
+    Working,
+    /// What the last execution did.
+    Result {
+        lines: Vec<String>,
+    },
 }
 
 /// One line at the bottom; the next key press clears it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatusMsg {
     pub text: String,
+}
+
+/// A blocking task the event loop runs between two frames.
+pub enum Job {
+    Execute(ExecutePlan),
 }
 
 pub struct App {
@@ -38,6 +74,7 @@ pub struct App {
     pub skill_cursor: usize,
     /// Target ids, in `snapshot.targets` order.
     pub selected_targets: Vec<String>,
+    pub changeset: Changeset,
     pub modal: Option<Modal>,
     pub status: Option<StatusMsg>,
     pub lang: Lang,
@@ -48,17 +85,28 @@ pub struct App {
     pub skills_page: Cell<usize>,
     pub target_scroll: Cell<usize>,
     pub skill_scroll: Cell<usize>,
+    pending_job: Option<Job>,
 }
 
 impl App {
     pub fn new(backend: Box<dyn Backend>, lang: Lang) -> anyhow::Result<Self> {
         let snapshot = backend.snapshot()?;
-        let selected_targets = snapshot
+        // What the user picked last time, as far as it is still selectable.
+        let remembered = backend.load_last_targets();
+        let mut selected_targets: Vec<String> = snapshot
             .targets
             .iter()
-            .find(|target| target.selectable)
-            .map(|target| vec![target.id.clone()])
-            .unwrap_or_default();
+            .filter(|target| target.selectable && remembered.contains(&target.id))
+            .map(|target| target.id.clone())
+            .collect();
+        if selected_targets.is_empty() {
+            selected_targets = snapshot
+                .targets
+                .iter()
+                .find(|target| target.selectable)
+                .map(|target| vec![target.id.clone()])
+                .unwrap_or_default();
+        }
         Ok(Self {
             backend,
             snapshot,
@@ -66,6 +114,7 @@ impl App {
             target_cursor: 0,
             skill_cursor: 0,
             selected_targets,
+            changeset: Changeset::default(),
             modal: None,
             status: None,
             lang,
@@ -74,6 +123,7 @@ impl App {
             skills_page: Cell::new(1),
             target_scroll: Cell::new(0),
             skill_scroll: Cell::new(0),
+            pending_job: None,
         })
     }
 
@@ -95,18 +145,25 @@ impl App {
         self.snapshot.targets.get(index)
     }
 
+    pub fn current_skill(&self) -> Option<&crate::model::SkillRow> {
+        self.snapshot.skills.get(self.skill_cursor)
+    }
+
+    /// The selected targets, as the changeset wants them.
+    pub fn selected_target_rows(&self) -> Vec<&TargetRow> {
+        self.selected_targets
+            .iter()
+            .filter_map(|id| self.snapshot.target(id))
+            .collect()
+    }
+
     /// Every input goes through here, and nothing here may panic: a failed
     /// reload ends up in the status line instead.
     pub fn on_key(&mut self, key: KeyEvent) {
         self.status = None;
 
         if self.modal.is_some() {
-            if matches!(
-                key.code,
-                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?')
-            ) {
-                self.modal = None;
-            }
+            self.on_modal_key(key);
             return;
         }
 
@@ -114,7 +171,7 @@ impl App {
             // Ctrl-C quits; no other chord does anything, so a stray modifier
             // cannot move the cursor or quit by accident.
             if key.code == KeyCode::Char('c') {
-                self.should_quit = true;
+                self.request_quit();
             }
             return;
         }
@@ -130,12 +187,365 @@ impl App {
             KeyCode::Char('G') => self.set_cursor(usize::MAX),
             KeyCode::Char(' ') if self.focus == Pane::Targets => self.toggle_target(),
             KeyCode::Char('x') if self.focus == Pane::Targets => self.only_current_target(),
+            KeyCode::Char(' ') if self.focus == Pane::Skills => self.toggle_skill(),
+            KeyCode::Char('a') => self.open_preview(),
+            KeyCode::Char('c') => self.clear_changeset(),
             KeyCode::Char('r') => self.reload(),
             KeyCode::Char('?') => self.modal = Some(Modal::Help),
-            // M4 asks for confirmation first once a changeset can be non-empty.
-            KeyCode::Char('q') | KeyCode::Esc => self.should_quit = true,
+            KeyCode::Char('q') | KeyCode::Esc => self.request_quit(),
             _ => {}
         }
+    }
+
+    /// A job the event loop should run before the next frame.
+    pub fn take_job(&mut self) -> Option<Job> {
+        self.pending_job.take()
+    }
+
+    /// Run a blocking job. The frame that said "working…" has been drawn by
+    /// the time this is called.
+    pub fn run_job(&mut self, job: Job) {
+        match job {
+            Job::Execute(plan) => self.run_execute(plan),
+        }
+    }
+
+    fn run_execute(&mut self, plan: ExecutePlan) {
+        let outcome = self.backend.execute(&plan);
+        self.after_execute(&plan, outcome);
+    }
+
+    /// Reload, drop what took effect, remember the selection, and say what
+    /// happened. The disk and the database decide what completed — not
+    /// `Outcome::done`, because a refused global deployment still applied its
+    /// other pairs.
+    fn after_execute(&mut self, plan: &ExecutePlan, outcome: Outcome) {
+        let mut lines = Vec::new();
+
+        let reload_error = match self.backend.snapshot() {
+            Ok(snapshot) => {
+                self.snapshot = snapshot;
+                self.order_selection();
+                self.clamp_cursors();
+                self.changeset.reconcile(&self.snapshot);
+                None
+            }
+            Err(err) => Some(format!("{err:#}")),
+        };
+
+        if !outcome.done.is_empty() {
+            self.backend.save_last_targets(&self.selected_targets);
+        }
+
+        let mut adds = 0usize;
+        let mut removes = 0usize;
+        for (target, skill) in &outcome.done {
+            let was_add = plan
+                .batches
+                .iter()
+                .any(|batch| &batch.target_id == target && batch.add.contains(skill));
+            if was_add {
+                adds += 1;
+            } else {
+                removes += 1;
+            }
+        }
+        lines.push(format!(
+            "{}  +{adds}  −{removes}",
+            tr(self.lang, Key::ResultDone)
+        ));
+        if let Some((target, message)) = &outcome.failed {
+            let label = self
+                .snapshot
+                .target(target)
+                .map(|target| target.dir_label.clone())
+                .unwrap_or_else(|| target.clone());
+            lines.push(format!("{label}: {message}"));
+        }
+        if !outcome.preserved.is_empty() {
+            lines.push(tr(self.lang, Key::ResultPreserved).to_string());
+            lines.extend(outcome.preserved.iter().map(|path| format!("  {path}")));
+        }
+        if let Some(error) = reload_error {
+            lines.push(error);
+        }
+        self.modal = Some(Modal::Result { lines });
+    }
+
+    fn on_modal_key(&mut self, key: KeyEvent) {
+        // Ctrl-C is not a way out of a modal that is asking a question; the
+        // answer has to be given with a key the modal understands.
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            return;
+        }
+        let Some(modal) = self.modal.take() else {
+            return;
+        };
+        match modal {
+            Modal::Help => {
+                if matches!(
+                    key.code,
+                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?')
+                ) {
+                    self.modal = None;
+                } else {
+                    self.modal = Some(Modal::Help);
+                }
+            }
+            Modal::ConfirmQuit => match key.code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => self.should_quit = true,
+                _ => {}
+            },
+            Modal::Working => self.modal = Some(Modal::Working),
+            Modal::Result { lines } => {
+                if matches!(key.code, KeyCode::Enter | KeyCode::Esc | KeyCode::Char('q')) {
+                    self.modal = None;
+                } else {
+                    self.modal = Some(Modal::Result { lines });
+                }
+            }
+            Modal::Preview {
+                preview,
+                batches,
+                scroll,
+                page,
+            } => self.on_preview_key(key, preview, batches, scroll, page),
+            Modal::ConfirmForce {
+                preview,
+                batches,
+                targets,
+                scroll,
+                page,
+            } => self.on_confirm_force_key(key, preview, batches, targets, scroll, page),
+        }
+    }
+
+    fn on_preview_key(
+        &mut self,
+        key: KeyEvent,
+        preview: Preview,
+        batches: Vec<crate::changeset::Batch>,
+        scroll: Cell<usize>,
+        page: Cell<usize>,
+    ) {
+        match key.code {
+            KeyCode::Esc => {}
+            KeyCode::Up | KeyCode::Char('k') => {
+                scroll.set(scroll.get().saturating_sub(1));
+                self.modal = Some(Modal::Preview {
+                    preview,
+                    batches,
+                    scroll,
+                    page,
+                });
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                scroll.set(scroll.get() + 1);
+                self.modal = Some(Modal::Preview {
+                    preview,
+                    batches,
+                    scroll,
+                    page,
+                });
+            }
+            KeyCode::PageUp => {
+                scroll.set(scroll.get().saturating_sub(page.get().max(1)));
+                self.modal = Some(Modal::Preview {
+                    preview,
+                    batches,
+                    scroll,
+                    page,
+                });
+            }
+            KeyCode::PageDown => {
+                scroll.set(scroll.get() + page.get().max(1));
+                self.modal = Some(Modal::Preview {
+                    preview,
+                    batches,
+                    scroll,
+                    page,
+                });
+            }
+            KeyCode::Enter => {
+                if preview.batches.iter().any(|batch| batch.is_blocked()) {
+                    // A blocked plan cannot be executed; `s` is the way to run
+                    // the batches that are clear.
+                    self.status = Some(StatusMsg {
+                        text: tr(self.lang, Key::StatusPreviewBlocked).to_string(),
+                    });
+                    self.modal = Some(Modal::Preview {
+                        preview,
+                        batches,
+                        scroll,
+                        page,
+                    });
+                } else {
+                    self.confirm_or_execute(preview, batches, None);
+                }
+            }
+            // `s` means "skip the blocked targets", so it does nothing when
+            // there are none: a stray key press must not start a deployment.
+            KeyCode::Char('s') if preview.batches.iter().any(|batch| batch.is_blocked()) => {
+                let clear: Vec<crate::changeset::Batch> = batches
+                    .iter()
+                    .filter(|batch| {
+                        !preview
+                            .batches
+                            .iter()
+                            .any(|p| p.target_id == batch.target_id && p.is_blocked())
+                    })
+                    .cloned()
+                    .collect();
+                if clear.is_empty() {
+                    self.status = Some(StatusMsg {
+                        text: tr(self.lang, Key::StatusNothingToExecute).to_string(),
+                    });
+                    self.modal = Some(Modal::Preview {
+                        preview,
+                        batches,
+                        scroll,
+                        page,
+                    });
+                } else {
+                    self.confirm_or_execute(preview, clear, None);
+                }
+            }
+            _ => {
+                self.modal = Some(Modal::Preview {
+                    preview,
+                    batches,
+                    scroll,
+                    page,
+                });
+            }
+        }
+    }
+
+    /// Unsafe removals need a second, explicit confirmation before anything
+    /// is written — the same "confirm, then delete" the desktop app uses.
+    fn confirm_or_execute(
+        &mut self,
+        preview: Preview,
+        batches: Vec<crate::changeset::Batch>,
+        force: Option<BTreeSet<String>>,
+    ) {
+        if force.is_none() && self.has_unsafe_removals(&preview, &batches) {
+            let targets: Vec<String> = batches
+                .iter()
+                .filter(|batch| {
+                    preview
+                        .batches
+                        .iter()
+                        .any(|p| p.target_id == batch.target_id && !p.unsafe_removals().is_empty())
+                })
+                .map(|batch| batch.target_id.clone())
+                .collect();
+            self.modal = Some(Modal::ConfirmForce {
+                preview,
+                batches,
+                targets,
+                scroll: Cell::new(0),
+                page: Cell::new(1),
+            });
+            return;
+        }
+        self.start_execute(batches, force.unwrap_or_default());
+    }
+
+    fn has_unsafe_removals(&self, preview: &Preview, batches: &[crate::changeset::Batch]) -> bool {
+        batches.iter().any(|batch| {
+            preview
+                .batches
+                .iter()
+                .any(|p| p.target_id == batch.target_id && !p.unsafe_removals().is_empty())
+        })
+    }
+
+    fn on_confirm_force_key(
+        &mut self,
+        key: KeyEvent,
+        preview: Preview,
+        batches: Vec<crate::changeset::Batch>,
+        targets: Vec<String>,
+        scroll: Cell<usize>,
+        page: Cell<usize>,
+    ) {
+        match key.code {
+            // Upper case on purpose: forcing a deletion must not be one
+            // stray key press away.
+            KeyCode::Char('F') => {
+                let force: BTreeSet<String> = targets.iter().cloned().collect();
+                self.start_execute(batches, force);
+            }
+            KeyCode::Char('s') => {
+                let mut kept = Vec::new();
+                for mut batch in batches {
+                    let unsafe_ids: Vec<String> = preview
+                        .batches
+                        .iter()
+                        .filter(|p| p.target_id == batch.target_id)
+                        .flat_map(|p| p.unsafe_removals())
+                        .map(|removal| removal.skill_id.clone())
+                        .collect();
+                    batch.remove.retain(|id| !unsafe_ids.contains(id));
+                    if !batch.add.is_empty() || !batch.remove.is_empty() {
+                        kept.push(batch);
+                    }
+                }
+                if kept.is_empty() {
+                    self.status = Some(StatusMsg {
+                        text: tr(self.lang, Key::StatusNothingToExecute).to_string(),
+                    });
+                } else {
+                    self.start_execute(kept, BTreeSet::new());
+                }
+            }
+            KeyCode::Esc => {
+                self.modal = Some(Modal::Preview {
+                    preview,
+                    batches,
+                    scroll,
+                    page,
+                });
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                scroll.set(scroll.get().saturating_sub(1));
+                self.modal = Some(Modal::ConfirmForce {
+                    preview,
+                    batches,
+                    targets,
+                    scroll,
+                    page,
+                });
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                scroll.set(scroll.get() + 1);
+                self.modal = Some(Modal::ConfirmForce {
+                    preview,
+                    batches,
+                    targets,
+                    scroll,
+                    page,
+                });
+            }
+            _ => {
+                self.modal = Some(Modal::ConfirmForce {
+                    preview,
+                    batches,
+                    targets,
+                    scroll,
+                    page,
+                });
+            }
+        }
+    }
+
+    fn start_execute(&mut self, batches: Vec<crate::changeset::Batch>, force: BTreeSet<String>) {
+        self.modal = Some(Modal::Working);
+        self.pending_job = Some(Job::Execute(ExecutePlan {
+            batches,
+            force_remove_targets: force,
+        }));
     }
 
     fn page(&self) -> usize {
@@ -202,6 +612,46 @@ impl App {
         self.selected_targets = vec![target.id];
     }
 
+    fn toggle_skill(&mut self) {
+        let Some(row) = self.current_skill().cloned() else {
+            return;
+        };
+        if self.selected_targets.is_empty() {
+            self.status = Some(StatusMsg {
+                text: tr(self.lang, Key::SelectTargetsHint).to_string(),
+            });
+            return;
+        }
+        // Cloned, because the changeset is borrowed mutably right after.
+        let targets: Vec<TargetRow> = self.selected_target_rows().into_iter().cloned().collect();
+        let targets: Vec<&TargetRow> = targets.iter().collect();
+        self.changeset.toggle(&row, &targets);
+    }
+
+    fn clear_changeset(&mut self) {
+        self.changeset.clear();
+        self.status = Some(StatusMsg {
+            text: tr(self.lang, Key::StatusChangesetCleared).to_string(),
+        });
+    }
+
+    fn open_preview(&mut self) {
+        let batches = self.changeset.batches(&self.snapshot);
+        if batches.is_empty() {
+            self.status = Some(StatusMsg {
+                text: tr(self.lang, Key::StatusNothingToExecute).to_string(),
+            });
+            return;
+        }
+        let preview = self.backend.preview(&batches);
+        self.modal = Some(Modal::Preview {
+            preview,
+            batches,
+            scroll: Cell::new(0),
+            page: Cell::new(1),
+        });
+    }
+
     /// Keep the selection in snapshot order, and drop ids the snapshot no
     /// longer has.
     fn order_selection(&mut self) {
@@ -215,12 +665,15 @@ impl App {
             .collect();
     }
 
+    /// Refreshing needs no confirmation: what already took effect is dropped
+    /// from the changeset, the rest stays pending.
     fn reload(&mut self) {
         match self.backend.snapshot() {
             Ok(snapshot) => {
                 self.snapshot = snapshot;
                 self.order_selection();
                 self.clamp_cursors();
+                self.changeset.reconcile(&self.snapshot);
                 self.status = Some(StatusMsg {
                     text: tr(self.lang, Key::StatusReloaded).to_string(),
                 });
@@ -233,6 +686,15 @@ impl App {
                 });
             }
         }
+    }
+
+    fn request_quit(&mut self) {
+        if self.changeset.is_empty() {
+            self.should_quit = true;
+            return;
+        }
+        // The modal itself shows the counts; nothing to add to the status line.
+        self.modal = Some(Modal::ConfirmQuit);
     }
 
     fn clamp_cursors(&mut self) {
@@ -374,6 +836,135 @@ mod tests {
     }
 
     #[test]
+    fn space_in_the_skills_pane_toggles_the_current_skill() {
+        let mut app = app();
+        app.on_key(key(KeyCode::Tab));
+        // code-review is only on claude_code, so the first toggle adds kiro…
+        // except kiro is not selectable; the toggle therefore removes.
+        app.on_key(key(KeyCode::Down));
+
+        app.on_key(key(KeyCode::Char(' ')));
+
+        assert!(!app.changeset.is_empty());
+    }
+
+    #[test]
+    fn space_in_the_skills_pane_without_a_selection_asks_for_one() {
+        let mut app = app();
+        app.selected_targets.clear();
+        app.on_key(key(KeyCode::Tab));
+
+        app.on_key(key(KeyCode::Char(' ')));
+
+        assert!(app.changeset.is_empty());
+        assert!(app.status.is_some());
+    }
+
+    #[test]
+    fn c_clears_the_changeset() {
+        let mut app = app();
+        app.on_key(key(KeyCode::Tab));
+        app.on_key(key(KeyCode::Char(' ')));
+        assert!(!app.changeset.is_empty());
+
+        app.on_key(key(KeyCode::Char('c')));
+
+        assert!(app.changeset.is_empty());
+    }
+
+    #[test]
+    fn a_with_an_empty_changeset_writes_nothing() {
+        let mut app = app();
+
+        app.on_key(key(KeyCode::Char('a')));
+
+        assert!(app.modal.is_none());
+        assert!(app.status.is_some());
+    }
+
+    #[test]
+    fn a_opens_the_preview_of_the_changeset() {
+        let mut app = app();
+        app.on_key(key(KeyCode::Tab));
+        app.on_key(key(KeyCode::Char(' ')));
+
+        app.on_key(key(KeyCode::Char('a')));
+
+        assert!(matches!(app.modal, Some(Modal::Preview { .. })));
+    }
+
+    #[test]
+    fn enter_in_the_preview_queues_the_execution_instead_of_running_it() {
+        let mut app = app();
+        app.on_key(key(KeyCode::Tab));
+        app.on_key(key(KeyCode::Char(' ')));
+        app.on_key(key(KeyCode::Char('a')));
+
+        app.on_key(key(KeyCode::Enter));
+
+        assert!(matches!(app.modal, Some(Modal::Working)));
+        assert!(app.take_job().is_some(), "the loop runs it after drawing");
+    }
+
+    #[test]
+    fn esc_in_the_preview_returns_without_executing() {
+        let mut app = app();
+        app.on_key(key(KeyCode::Tab));
+        app.on_key(key(KeyCode::Char(' ')));
+        app.on_key(key(KeyCode::Char('a')));
+
+        app.on_key(key(KeyCode::Esc));
+
+        assert!(app.modal.is_none());
+        assert!(app.take_job().is_none());
+    }
+
+    #[test]
+    fn q_esc_and_ctrl_c_ask_first_when_changes_are_pending() {
+        for quit in [
+            key(KeyCode::Char('q')),
+            key(KeyCode::Esc),
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+        ] {
+            let mut app = app();
+            app.on_key(key(KeyCode::Tab));
+            app.on_key(key(KeyCode::Char(' ')));
+
+            app.on_key(quit);
+
+            assert!(!app.should_quit, "{quit:?} asks first");
+            assert!(matches!(app.modal, Some(Modal::ConfirmQuit)), "{quit:?}");
+        }
+    }
+
+    #[test]
+    fn answering_no_to_the_quit_question_keeps_the_changes() {
+        let mut app = app();
+        app.on_key(key(KeyCode::Tab));
+        app.on_key(key(KeyCode::Char(' ')));
+        app.on_key(key(KeyCode::Char('q')));
+
+        app.on_key(key(KeyCode::Char('n')));
+
+        assert!(!app.should_quit);
+        assert!(app.modal.is_none());
+        assert!(!app.changeset.is_empty());
+    }
+
+    #[test]
+    fn q_esc_and_ctrl_c_quit_when_nothing_is_pending() {
+        for quit in [
+            key(KeyCode::Char('q')),
+            key(KeyCode::Esc),
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+        ] {
+            let mut app = app();
+            app.on_key(quit);
+            assert!(app.should_quit, "{quit:?}");
+        }
+    }
+
+    #[test]
     fn r_reloads_and_reports_it() {
         let mut app = app();
 
@@ -388,27 +979,14 @@ mod tests {
         let mut app = app();
 
         app.on_key(key(KeyCode::Char('?')));
-        assert_eq!(app.modal, Some(Modal::Help));
+        assert!(matches!(app.modal, Some(Modal::Help)));
 
         app.on_key(key(KeyCode::Down));
         assert_eq!(app.target_cursor, 0, "nothing moves behind the modal");
 
         app.on_key(key(KeyCode::Esc));
-        assert_eq!(app.modal, None);
+        assert!(app.modal.is_none());
         assert!(!app.should_quit, "Esc closed the modal, it did not quit");
-    }
-
-    #[test]
-    fn q_esc_and_ctrl_c_quit() {
-        for key in [
-            key(KeyCode::Char('q')),
-            key(KeyCode::Esc),
-            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
-        ] {
-            let mut app = app();
-            app.on_key(key);
-            assert!(app.should_quit, "{key:?}");
-        }
     }
 
     #[test]

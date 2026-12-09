@@ -1,6 +1,7 @@
 //! ratatui rendering. Every string on screen comes from `i18n::tr`.
 
 pub mod help;
+pub mod preview;
 pub mod skills;
 pub mod targets;
 
@@ -14,7 +15,7 @@ use ratatui::Frame;
 
 use crate::app::{App, Modal};
 use crate::backend::{home_label, ModeInfo};
-use crate::i18n::{tr, Key, Lang};
+use crate::i18n::{tr, Key};
 use crate::model::SyncModeLabel;
 
 /// Below this the panes cannot show anything useful.
@@ -49,8 +50,30 @@ pub fn render(frame: &mut Frame<'_>, app: &App) {
     targets::render(frame, targets_area, app);
     skills::render(frame, skills_area, app);
 
-    if app.modal == Some(Modal::Help) {
-        help::render(frame, area, app);
+    match &app.modal {
+        Some(Modal::Help) => help::render(frame, area, app),
+        Some(Modal::Preview {
+            preview,
+            scroll,
+            page,
+            ..
+        }) => preview::render(frame, area, app, preview, scroll, page),
+        Some(Modal::ConfirmForce {
+            preview,
+            targets,
+            scroll,
+            page,
+            ..
+        }) => preview::render_force(frame, area, app, preview, targets, scroll, page),
+        Some(Modal::Result { lines }) => preview::render_result(frame, area, app, lines),
+        Some(Modal::Working) => preview::render_notice(
+            frame,
+            area,
+            tr(app.lang, Key::WorkingTitle),
+            tr(app.lang, Key::WorkingText),
+        ),
+        Some(Modal::ConfirmQuit) => preview::render_confirm_quit(frame, area, app),
+        None => {}
     }
 }
 
@@ -97,13 +120,14 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, app: &App) {
             status.text.clone(),
             Style::default().add_modifier(Modifier::BOLD),
         ),
-        None => Span::raw(footer_hints(app.lang)),
+        None => Span::raw(footer_hints(app)),
     };
     frame.render_widget(Paragraph::new(line), inner);
 }
 
-fn footer_hints(lang: Lang) -> String {
-    [
+/// The key hints, and what is waiting to be executed.
+fn footer_hints(app: &App) -> String {
+    let mut hints = [
         Key::HintTab,
         Key::HintMove,
         Key::HintToggleTarget,
@@ -113,9 +137,38 @@ fn footer_hints(lang: Lang) -> String {
         Key::HintQuit,
     ]
     .iter()
-    .map(|key| tr(lang, *key))
+    .map(|key| tr(app.lang, *key))
     .collect::<Vec<_>>()
-    .join("  ")
+    .join("  ");
+    if app.changeset.is_empty() {
+        return hints;
+    }
+    let (adds, removes) = app.changeset.counts();
+    let elsewhere = pending_elsewhere(app);
+    let mut pending = format!("{} +{adds} −{removes}", tr(app.lang, Key::PendingLabel));
+    if elsewhere > 0 {
+        pending.push_str(&format!(
+            "（{elsewhere} {}）",
+            tr(app.lang, Key::PendingElsewhere)
+        ));
+    }
+    hints.push_str("  ");
+    hints.push_str(&pending);
+    hints.push_str("  ");
+    hints.push_str(tr(app.lang, Key::HintApply));
+    hints.push_str("  ");
+    hints.push_str(tr(app.lang, Key::HintClear));
+    hints
+}
+
+/// How many pending entries sit on targets that are not selected right now.
+fn pending_elsewhere(app: &App) -> usize {
+    app.changeset
+        .batches(&app.snapshot)
+        .iter()
+        .filter(|batch| !app.is_selected(&batch.target_id))
+        .map(|batch| batch.add.len() + batch.remove.len())
+        .sum()
 }
 
 /// About a third of the width, and never so narrow that a directory and its
