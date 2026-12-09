@@ -879,7 +879,13 @@ mod tests {
     /// (`ETXTBSY`). `verify` waits for that helper instead of failing the
     /// publish. The holder here is a descriptor of this very test, which the
     /// kernel counts exactly the same way.
-    #[cfg(unix)]
+    ///
+    /// Linux only: refusing the exec is Linux's rule (it was observed under
+    /// strace there, see docs/sk-tui/M8-bridge-copy.md). XNU has no such
+    /// check — on macOS the staged copy runs while the holder is still open,
+    /// so there is nothing to wait out. `run_version` itself is harmless there:
+    /// it never sees ETXTBSY and returns the first result as before.
+    #[cfg(target_os = "linux")]
     #[test]
     fn verify_waits_out_a_staged_copy_still_held_open_for_writing() {
         let home = TestHome::new();
@@ -912,7 +918,8 @@ mod tests {
 
     /// B9. The wait is bounded: a holder that never lets go is reported, after
     /// the full wait, with the error the publish always had.
-    #[cfg(unix)]
+    /// Linux only, for the reason on B8.
+    #[cfg(target_os = "linux")]
     #[test]
     fn verify_gives_up_on_a_staged_copy_held_open_for_good() {
         let home = TestHome::new();
