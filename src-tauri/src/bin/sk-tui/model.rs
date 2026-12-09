@@ -217,6 +217,11 @@ impl PresetRow {
 #[derive(Clone, Debug)]
 pub struct ProjectOnlyRow {
     pub name: String,
+    /// From the copy's own `SKILL.md`, as the scanner read it: the search
+    /// and the tag filter apply to these rows as to the library's.
+    pub description: Option<String>,
+    pub tags: Vec<String>,
+    /// Where the copy sits inside its slot: what the import API is keyed by.
     pub relative_path: String,
     pub target_id: String,
     pub path: PathBuf,

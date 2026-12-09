@@ -467,6 +467,33 @@ fi
   && pass 'the CLI lists the copy under skills-disabled' \
   || fail "CLI does not see the disabled copy: $(head -c 400 "$TD/e-show.json")"
 
+# --------------------------------------- I. O2: import a workspace-only skill `i` ---
+note '=== I (O2): i previews the import; Enter puts the skill in the library ==='
+{ echo '\t 0.6'; echo 'G 0.6      # the last row: the workspace-only skill'; echo 'i 1.0      # the preview'
+  echo '\r 1.5      # import'; echo 'q 0.6'; } | run_session 'M7-I' "$W/repo" "$TD/i-import.log"
+expect "$TD/i-import.txt" 'Import into the library' \
+  'Import local-only into the library (from .claude/skills)' \
+  'Creates this skill in the library.' 'Enter import   F overwrite and import   Esc back' \
+  "Imported local-only: $H/.skills-manager/skills/local-only"
+if [ -f "$H/.skills-manager/skills/local-only/SKILL.md" ] \
+   && "$CLI" --json skills list 2>/dev/null | grep -q '"local-only"'; then
+  pass 'the skill is in the library, and the CLI lists it'
+else
+  fail "local-only is not in the library: $(ls "$H/.skills-manager/skills" 2>&1)"
+fi
+# A second session: the pane lists it as a library skill now, deployed and
+# in sync, and no longer under "Workspace only".
+{ echo '\t 0.6'; echo 'G 0.6      # the last row: local-only, a library skill now'; echo '\r 1.0'
+  echo '\033 0.6'; echo 'q 0.6'; } | run_session 'M7-I2' "$W/repo" "$TD/i-after.log"
+# The columns are padded, so the line is matched with the blanks flexible.
+if grep -qE 'claude/skills +\(Claude Code\) +deployed +in sync +copy' "$TD/i-after.txt"; then
+  pass 'the same copy is now the deployment of the library skill: in sync, a copy'
+else
+  fail "the imported skill's copy is not shown as deployed and in sync: $(grep -n 'Claude Code' "$TD/i-after.txt" | head -n 2)"
+fi
+expect "$TD/i-after.txt" "library path: $H/.skills-manager/skills/local-only" 'Skills  4'
+refuse "$TD/i-after.txt" 'Workspace only (not in the library) 1'
+
 note "logs and frames: $TD/*.txt"
 if [ "$RC" = 0 ]; then
   echo "[verify] RESULT: M7 acceptance PASS"

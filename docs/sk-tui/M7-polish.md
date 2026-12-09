@@ -88,8 +88,9 @@
    - 快照变化后，库里已经不存在的标签会被丢弃（`pruneStaleTagFilters`），否则列表会被一个看不见的筛选条件清空。
    - 标签的顺序与 store 一致（`get_all_tags` 的 `ORDER BY tag`）。
    - 搜索和标签同时生效，是“与”。
+   - 标签列表是 snapshot 里出现过的全部标签，包括“仅在工作区”的 skill 的标签（O2 之后搜索和标签对两类行同样生效）。
 3. **`/` 的编辑方式**。提示符从空串开始：新查询替换旧查询，空行时列表显示全部。之所以不预填旧查询，是因为提示符里只有 Backspace 可用（没有左右移动、没有 Home），预填的长查询改起来要按很多次 Backspace；而且 `Esc 清除过滤条件` 和“打开提示符什么都没改再按 Esc 把旧筛选清掉”在空串起点下是同一件事。输入即时生效，光标尽量停在原来的 skill 上，被筛掉时落在最后一行。提示符里 `Ctrl-C` 等同 `Esc`（退出输入并清除，不退出程序），`Ctrl-U` 清空当前行，`Enter` 保留（空查询 + Enter 即清除）。
-4. **搜索只看库中的 skill**：`skill_cursor` 现在是“通过筛选的行”的下标（`App::skill_rows`），没有筛选时就是全部，M3–M6 的按键测试不变。筛选只影响显示：被筛掉的 skill 上待执行的变更原样保留，页脚照常统计。
+4. **`skill_cursor` 是“通过筛选的行”的下标**（`App::list_rows`：先库中的 skill，再“仅在工作区”的 skill），没有筛选时就是全部，M3–M6 的按键测试只需要改一处（`G` 现在停在最后一行，也就是仅在工作区的 skill）。筛选只影响显示：被筛掉的 skill 上待执行的变更原样保留，页脚照常统计。
 5. **页眉的库路径放在外框底边的右侧**（`Block::title_bottom`）。试过和同步方式一起右对齐放在标题行：80 列下中英文都要 48 列以上，会把 `(经由上级目录)` 挤掉，而“当前是哪个库”和“经由上级目录找到的工作区”都不能省。标题行保持 M3 的内容不变。
 6. **加载中**。启动时 `App::new` 不再读快照：第一帧只画“加载中…”（外框加提示，不画空的面板），随后事件循环跑 `Job::Load`，和 M4 的 `pending_job` 是同一机制。读不到快照时照旧以错误退出，错误文本在终端恢复之后打印（`App::take_exit_error`）。刷新时只有**上一次**快照耗时 ≥ 300ms（`SLOW_SNAPSHOT`，`Instant` 测量）才先画“加载中…”并把重读作为 `Job::Reload`：快照很快的仓库按 `r` 不会闪一下弹窗，第一次遇到慢仓库的那一次刷新除外。
 7. **`NO_COLOR`**：界面本来就不使用颜色，只有符号和 BOLD / DIM / REVERSED 三种属性，所以没有分支可加。新增测试 `no_frame_uses_colour`：渲染缓冲区里每个单元格的 fg / bg 都是 `Reset`。以后要加颜色，得先改这个测试，顺手就会处理 `NO_COLOR`。
@@ -106,3 +107,10 @@
 - `Backend::set_skill_enabled(&EnableRequest) -> Result<(), String>`：项目模式调用上面那个函数，错误文本原样返回给状态栏；全局模式不可达（`App` 先拒绝）。
 - `e`（仅 Skills 栏）：不是项目模式、选中的 target 不是正好一个、或当前 skill 在所选 target 上没有已部署的副本，都在到 backend 之前拒绝，状态栏说明原因。满足条件时弹出 y/N（标题“启用/禁用”，正文“禁用 alpha（.claude/skills）？y/N”），`y` 之后进入“执行中”，走 `pending_job` 机制（`Job::ToggleEnabled`）；完成后重新读快照，状态栏显示“已禁用 alpha”或“已启用 alpha”。在禁用槽里的副本，`e` 就是启用。
 - 测试（sk-tui）：`app::o1_tests` 覆盖上述守卫、两种语言下的提问、`n` 关闭不写、`y` 排队并执行；`backend::project::tests::e_moves_a_copy_to_the_disabled_slot_and_back` 用真实 backend 走完整流程：`.test/skills/demo` → `.test/skills-disabled/demo` → 回来，snapshot 的 `enabled` 为 false → true。验收脚本的 E 节在真终端里重复这一流程，并用 CLI `projects show` 确认两边一致。
+
+### O2 的实现（2026-12-09）
+
+- 光标现在是整张列表的光标：库中的行之后是“仅在工作区（未入库）”的标题行，再是仅在工作区的行；标题只是排版上的一行，光标不会停在它上面（`j`/`k`/`G` 跨过它）。搜索和标签筛选对这些行同样生效（名称、描述、标签），标签弹窗也列出它们的标签。在仅在工作区的行上，`Space` 和 `Enter` 不部署、不弹详情，状态栏提示按 `i`。
+- `i`（光标在仅在工作区的行上）：`Backend::plan_import` 调用 `commands::projects::plan_project_import(store, &record.id, &relative_path, &agent)`，再用 `project_import_refusal(&plan, false)` 判断是否需要覆盖；弹窗显示操作类型（新建 / 相同内容 / 覆盖），覆盖时连同库的拒绝理由一起显示。`Enter` 执行（`Job::Import`，`force = false`）；需要覆盖时 `Enter` 只在状态栏说明“按 F 确认覆盖”，`F` 才以 `force = true` 执行；`Esc` 返回。执行调用 `commands::projects::import_project_skill_to_center_internal(store, record.id, relative_path, agent, force)`，它自己取 RepoLock。完成后重新读快照，状态栏显示“已导入 {name}：{库路径}”。`relative_path` 和 `agent`（目录组的 key）从 snapshot 的 `ProjectOnlyRow` 取。
+- `ProjectOnlyRow` 多了 `description` 和 `tags`（来自扫描结果），模型里 `relative_path` 原本就有。
+- 测试：`app::o2_tests` 覆盖光标跨过标题、`Space`/`Enter` 的提示、`i` 的预览与 `Enter`、覆盖需要 `F`、`Esc`、搜索定位到仅在工作区的 skill；`filter::tests` 覆盖对两类行的筛选和标签列表。`backend::project::tests::i_imports_a_workspace_only_skill_into_the_library` 用真实 backend 走完整流程：库中出现该 skill（在隔离的库目录下，通过 `central_repo::set_runtime_base_dir_override`，测试之间用一把静态锁串行）、审计里有 `import`、`project_only` 里不再有它、同一份副本变为 Deployed 且 `in_sync`；另有覆盖需要 `force`、以及库拒绝计划的文案原样返回两条。验收脚本的 I 节在真终端里重复这一流程，并用 CLI `skills list` 确认。

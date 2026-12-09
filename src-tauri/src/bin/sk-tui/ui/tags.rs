@@ -91,7 +91,8 @@ mod tests {
         let mut app = fake::app(lang);
         app.snapshot.skills[0].tags = vec!["rust".to_string(), "cli".to_string()];
         app.snapshot.skills[1].tags = vec!["rust".to_string()];
-        // Both skills are tagged: no "untagged" entry.
+        app.snapshot.project_only[0].tags = vec!["local".to_string()];
+        // Every skill, the workspace-only one too, is tagged: no "untagged".
         app
     }
 
@@ -99,9 +100,11 @@ mod tests {
     fn the_popup_lists_the_tags_with_the_chosen_ones_marked() {
         for lang in [Lang::Zh, Lang::En] {
             let mut app = app(lang);
+            // The choices in order: cli, local (the workspace-only skill's),
+            // rust.
             app.modal = Some(Modal::TagFilter {
                 chosen: BTreeSet::from([TagChoice::Tag("rust".to_string())]),
-                cursor: 1,
+                cursor: 2,
                 view: ScrollView::new(),
             });
 
@@ -110,17 +113,20 @@ mod tests {
             assert!(text.contains(tr(lang, Key::TagFilterTitle)), "{text}");
             assert!(text.contains(tr(lang, Key::TagFilterAny)), "{text}");
             assert!(text.contains("  [ ] cli"), "{text}");
+            assert!(text.contains("  [ ] local"), "{text}");
             assert!(text.contains("▸ [x] rust"), "{text}");
             assert!(!text.contains(tr(lang, Key::Untagged)), "{text}");
             assert!(text.contains(tr(lang, Key::TagFilterKeys)), "{text}");
         }
     }
 
-    /// Untagged is offered only when a library skill has no tag.
+    /// Untagged is offered only when some skill, the workspace-only one
+    /// included, has no tag.
     #[test]
     fn the_untagged_entry_is_offered_only_over_an_untagged_skill() {
         let mut app = app(Lang::Zh);
         app.snapshot.skills[0].tags.clear();
+        app.snapshot.project_only[0].tags.clear();
         app.modal = Some(Modal::TagFilter {
             chosen: BTreeSet::from([TagChoice::Untagged]),
             cursor: 0,
@@ -129,7 +135,8 @@ mod tests {
 
         let text = render_text(&app, 100, 24);
 
+        // rust, then untagged: the workspace-only skill has no tag either.
         assert!(text.contains("▸ [ ] rust"), "{text}");
-        assert!(text.contains("[x] 无标签"), "{text}");
+        assert!(text.contains("  [x] 无标签"), "{text}");
     }
 }

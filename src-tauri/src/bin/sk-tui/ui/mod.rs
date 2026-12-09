@@ -5,6 +5,7 @@
 
 pub mod detail;
 pub mod help;
+pub mod import;
 pub mod presets;
 pub mod preview;
 pub mod skills;
@@ -125,6 +126,11 @@ pub fn render(frame: &mut Frame<'_>, app: &App) {
             tr(app.lang, Key::LoadingText),
         ),
         Some(Modal::ConfirmQuit) => preview::render_confirm_quit(frame, area, app),
+        Some(Modal::ImportPreview {
+            request,
+            plan,
+            view,
+        }) => import::render(frame, area, app, request, plan, view),
         Some(Modal::ConfirmToggle {
             request,
             skill_name,
@@ -274,6 +280,7 @@ fn footer_hints(app: &App, width: usize) -> String {
             hints.push(hint(Key::HintSearch, 2));
             hints.push(hint(Key::HintTags, 2));
             hints.push(hint(Key::HintToggleEnabled, 2));
+            hints.push(hint(Key::HintImport, 2));
         }
         Pane::Presets => hints.push(hint(Key::HintPresetKeys, 3)),
     }
@@ -633,8 +640,8 @@ pub(crate) mod tests {
         assert!(text.contains("my-local-skill"), "{text}");
     }
 
-    /// A search and a tag filter narrow the list and say so in the title;
-    /// the workspace-only block is not filtered.
+    /// A search and a tag filter narrow the list and say so in the title,
+    /// over the library rows and the workspace-only ones alike.
     #[test]
     fn the_skills_pane_title_says_what_is_filtered_out() {
         let mut app = app();
@@ -646,7 +653,18 @@ pub(crate) mod tests {
         assert!(text.contains("Skills  1/2  筛选: brain"), "{text}");
         assert!(text.contains("brainstorming"), "{text}");
         assert!(!text.contains("code-review"), "{text}");
-        assert!(text.contains("my-local-skill"), "{text}");
+        assert!(!text.contains("my-local-skill"), "{text}");
+
+        // A query only the workspace-only skill matches: its block, alone.
+        app.filter.query = "workspace".to_string();
+        let text = render_text(&app, 100, 30);
+        assert!(text.contains("Skills  0/2  筛选: workspace"), "{text}");
+        assert!(!text.contains("brainstorming"), "{text}");
+        assert!(text.contains("仅在工作区（未入库） 1"), "{text}");
+        // The cursor clamps onto the one row left.
+        assert!(text.contains("▸ my-local-skill   .claude/skills"), "{text}");
+
+        app.filter.query = String::new();
 
         app.filter.query = String::new();
         app.filter.tags =
