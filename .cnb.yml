@@ -282,6 +282,16 @@
           script: |
             nohup sh /root/.cnb/paseo/paseo-keepalive.sh >/dev/null 2>&1 &
 
+        - name: code-server 配置中文语言包
+          script: |
+            code-server --install-extension ms-ceintl.vscode-language-pack-zh-hans
+            
+            if [ -e "/root/.cnb/argv.json" ]; then
+                cp -f /root/.cnb/argv.json /root/.local/share/code-server/User/argv.json
+            fi
+            if [ -e "/root/.cnb/languagepacks.json" ]; then
+                cp -f /root/.cnb/languagepacks.json /root/.local/share/code-server/languagepacks.json
+            fi
         # 这里（vscode 事件）不跑 cargo test；push 事件的「Linux 测试」stage 才是快速反馈。
         # 三平台结论仍以 GitHub Actions 为准。
         #
