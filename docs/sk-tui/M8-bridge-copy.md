@@ -185,13 +185,13 @@ sk-tui 这一侧：对自检做一个手动验证就够了，见验收标准。`
 
 在功能分支上开发，尚未提 PR。本机是 root 用户的容器，没有显示器：单元测试以非 root 用户重跑了一遍，桌面端在 Xvfb 里启动，真终端的项用脚本在 pty 里执行。全程使用隔离的 HOME。
 
-- 测试（`cargo test --manifest-path src-tauri/Cargo.toml`，以非 root 用户运行，并用 `GIT_CONFIG_COUNT` 关掉这台机器 `/etc/gitconfig` 强制的 GPG 签名——签名代理在会话中途开始返回 403，与代码无关）：lib **721 过、0 失败、8 忽略**（M7 时 713 过、7 忽略；新增 B1–B5、B7 共 6 个，E 是第 8 个被忽略的），sk-tui 210 过，CLI 25 过。`core::cli_bridge::tests` 9 个全过，其中 3 个是原有的。
-  - 以 root 运行时，仍然只有 `a_bridge_that_cannot_be_invalidated_blocks_the_publish` 失败，失败的还是 HEAD 里的同一条语句（`set_permissions(&stamp, 0o600).unwrap()`：root 无视目录的写保护，stamp 已经被删掉了），与 M7 的记录一致；B1–B5、B7、E 不依赖权限语义，root 下也过。
-  - 逐个去掉实现中的对应部分，新测试会变红：sk-tui 与 CLI 共用 `.version` → B1、B2、B3 和 `central_repo` 的迁移测试失败；`is_bridge_file` 只认 CLI → B4 和迁移测试失败；自检不比较版本 → B5 失败；自检不做 canonicalize → B5 的软链接部分失败。
+- 测试（`cargo test --manifest-path src-tauri/Cargo.toml`，以非 root 用户运行，并用 `GIT_CONFIG_COUNT` 关掉这台机器 `/etc/gitconfig` 强制的 GPG 签名——签名代理在会话中途开始返回 403，与代码无关）：lib **723 过、0 失败、8 忽略**（M7 时 713 过、7 忽略；M8 新增 B1–B5、B7 共 6 个，后续修复又加 B8、B9，E 是第 8 个被忽略的），sk-tui 210 过，CLI 25 过。`core::cli_bridge::tests` 9 个全过，其中 3 个是原有的。
+  - 以 root 运行时，仍然只有 `a_bridge_that_cannot_be_invalidated_blocks_the_publish` 失败，失败的还是 HEAD 里的同一条语句（`set_permissions(&stamp, 0o600).unwrap()`：root 无视目录的写保护，stamp 已经被删掉了），与 M7 的记录一致；B1–B5、B7–B9、E 不依赖权限语义，root 下也过。
+  - 逐个去掉实现中的对应部分，新测试会变红：sk-tui 与 CLI 共用 `.version` → B1、B2、B3 和 `central_repo` 的迁移测试失败；`is_bridge_file` 只认 CLI → B4 和迁移测试失败；自检不比较版本 → B5 失败；自检不做 canonicalize → B5 的软链接部分失败；`run_version` 不重试 → B8 报 `Text file busy (os error 26)`，B9 不到 1 ms 就放弃。
 - clippy（rustc 1.100）：`cli_bridge.rs`、`central_repo.rs`、`lib.rs`、`sk-tui/main.rs`、`sk-tui/i18n.rs` 没有告警。`cargo clippy --bin sk-tui -- -D warnings` 仍然过不了，卡在 lib 和 sk-tui 既有代码在新工具链下的告警上（同 M7 的记录），本次没有新增。rustfmt：新增代码符合格式；`cli_bridge.rs` 里剩下的 3 处、`central_repo.rs` 里的 9 处都是 HEAD 就有的行，没有动。
 - `git diff`：现有三个桥接测试和 `fake_cli` 逐字未变，`manage-skills/SKILL.md`、CLI 二进制的代码未变。`grep -rn "fs::remove\|fs::write\|create_dir" src-tauri/src/bin/sk-tui`：测试代码之外为空（stamp 是通过 lib 读的）。
 - 桌面端真实启动（debug 和 release 两种构建，各自的隔离 HOME，`xvfb-run`）：
-  - 全新 HOME 下的第一次启动（debug 构建 1 次，release 构建 6 次），日志依次是 `bridge: skills-manager-cli published 1.45.0 to …`、`bridge: skills-manager-cli ready at …`、`bridge: sk-tui published 1.45.0 to …`、`bridge: sk-tui ready at …`；`ls -la ~/.skills-manager/bin` 正好是四个文件。release 构建（26 MB + 10 MB）整步 18 ms，这些启动里没有 ERROR/WARN。release 构建的第一次启动例外，见下面“观察到的一个既有问题”。
+  - 全新 HOME 下的第一次启动（debug 构建 1 次，release 构建 6 次），日志依次是 `bridge: skills-manager-cli published 1.45.0 to …`、`bridge: skills-manager-cli ready at …`、`bridge: sk-tui published 1.45.0 to …`、`bridge: sk-tui ready at …`；`ls -la ~/.skills-manager/bin` 正好是四个文件。release 构建（26 MB + 10 MB）整步 18 ms，这些启动里没有 ERROR/WARN。release 构建的第一次启动例外，见下面 “Text file busy” 那一条。
   - 把 `.sk-tui.version` 清空后，桥接目录里的 sk-tui 以退出码 2 拒绝运行（`--lang zh` 和 `LANG` 两种语言都试过），`--version` 照常输出 `sk-tui 1.45.0`、退出 0。
   - 再启动桌面端：日志里 CLI 只有 `ready`（快速路径，没有复制），sk-tui 重新 `published` 并 `ready`；`.version` 和 `skills-manager-cli` 的 inode、大小、mtime 与第一次启动后完全相同。第三次启动两个都走快速路径，0 ms。
 - 真终端（`sh scripts/ci-verify-m8.sh`，`RESULT: M8 acceptance PASS`，27 项全过；帧转储和日志在 `/tmp/sk-tui-m8.*/`）：
@@ -200,5 +200,13 @@ sk-tui 这一侧：对自检做一个手动验证就够了，见验收标准。`
   - R：从桥接目录在工作区里启动 sk-tui，第一帧是 “Loading…”，随后是完整的界面（Targets 里的 `.claude/skills (Claude Code)`、Skills 里的 alpha、Presets），`?` 弹出按键帮助，`q` 退出 0。
   - U：清空 stamp 后，`--print-context`、`--lang zh --print-context` 和不带参数的启动都是退出 2、提示在 stderr、stdout 为空；`--version` 仍然可用；CLI 副本照常运行，`.version` 没有变。
   - S：再跑一次桥接步骤，stamp 恢复，sk-tui 能进入界面；`.version` 与 CLI 副本的 inode、大小、mtime、内容都没有变。第三次步骤两个都不复制。
-- **观察到的一个既有问题（不是 M8 引入的；按总览第 5 节第 1 条“CLI 那份副本的……发布流程都不变”，没有在这里改）**：release 构建的第一次启动里，CLI 那份副本发布失败过一次——`could not run …/.skills-manager-cli.staged: Text file busy (os error 26)`，也就是 `verify()` 执行刚写完的暂存副本时，有别的进程正以写方式打开着它。stamp 因此缺失（符合设计），下一次启动就发布成功；之后 release 构建的 6 次桌面端启动、60 次单独跑桥接步骤（release 二进制），以及 debug 构建下的全部启动都没有再出现，没抓到是谁打开的。`verify` 这段代码与 HEAD 相同，桌面端的两个二进制现在都走它。建议另开一个小改动：`verify()` 遇到 `ETXTBSY` 时，像 `rename_retrying_sharing_violation`（#487）那样等一会儿再试（最多约 2 秒），并配一个由另一线程持有写句柄的测试。
+- **“Text file busy”问题：查清了原因，并在 M8 的提交之后单独修掉（`fix(bridge)` 那一个提交）**。release 构建的第一次启动里，CLI 那份副本发布失败过一次——`could not run …/.skills-manager-cli.staged: Text file busy (os error 26)`。
+  - **不是别的程序在动这个文件**：用 inotify 监视桥接目录、同时以每秒约 2000 次的频率扫 `/proc/*/fd`，单独跑桥接步骤 3000 轮（6000 次发布），暂存文件上的 open/close 事件恰好各是发布流程自己的那几次，没有任何别的进程打开过它。
+  - **原因在桌面端自己的进程树里**。strace 启动过程可以看到，应用的其他线程在启动阶段不断 `fork()` 出短命的子进程（GLib 的 `g_spawn`：这台无 D-Bus 会话的机器上是反复尝试 `dbus-launch`，每个子进程从 `fork` 到 `execve` 活 1.5–4 ms；WebKit 的两个进程则是 vfork）。`fork` 出来的子进程在这几毫秒里持有从父进程继承来的整张 fd 表，其中包括 `fs::copy` 正在写入暂存副本的那个写句柄；只要还有任何进程以写方式打开着一个文件，内核就拒绝 `execve` 它。发布线程在拷贝结束、关掉自己的那一份句柄之后马上去执行暂存副本，如果有子进程恰好在拷贝期间 `fork` 出来、这时还没 `execve`，就得到 `ETXTBSY`。
+  - **可以稳定复现**：用 `LD_PRELOAD` 注入一个每毫秒 `fork` 一个存活 3 ms 的子进程的线程（模拟启动阶段的 `g_spawn`），并把两个二进制放在 tmpfs 上，让暂存拷贝是一次真实的约 250 ms 的拷贝。修复前 6 次启动中 5 次失败（12 次发布中 7 次）。其中一次的 syscall 时间线：`openat(.skills-manager-cli.staged, O_WRONLY)` → `copy_file_range` 251 ms → 另一线程 `fork()`（子进程继承 fd 30）→ 发布线程 `close(30)` → 2 ms 后 `execve(…staged)` 返回 `ETXTBSY`，此时那个子进程还要再活约 2.5 ms。
+  - **为什么之前只见到一次**：这台机器的文件系统上 `copy_file_range` 是 reflink，26 MB 的拷贝 50 µs 就结束，窗口极小，此前约 90 次桌面端启动、不到 200 次发布里只撞上一次。在 ext4 这类文件系统上拷贝是真实的，安装或升级后的第一次启动（缓存是冷的，拷贝更长）又恰好与这些 `fork` 同时发生，窗口应当大得多。
+  - **影响面**：`verify` 这段代码与 HEAD 相同，是 CLI 桥接本来就有的竞争；M8 之后 sk-tui 的发布也走它。失败时的表现符合设计（stamp 缺失，下次启动补发），但 agent 会在那次启动之后拿到 `BRIDGE_BROKEN`。
+  - **修复**：`verify` 改为调用 `run_version`，遇到 `ETXTBSY` 就像 `rename_retrying_sharing_violation`（#487）那样等 200 ms 再试，最多 10 次，每次等之前记一条 info 日志；其他错误，或者等满之后仍被占用，照原来的方式报错。Windows 没有这个语义（那边对应的是 rename 的 sharing violation，已有重试），没有改。
+  - **测试**：B8 `verify_waits_out_a_staged_copy_still_held_open_for_writing`：测试自己以写方式打开暂存副本，600 ms 后才放开，`verify` 必须等到那时才成功，且版本比较照旧；B9 `verify_gives_up_on_a_staged_copy_held_open_for_good`：一直不放，`verify` 在等满 1.8 s 之后以 `Text file busy` 报错，放开后又能运行。去掉重试后 B8 立即报 `Text file busy (os error 26)`，B9 不到 1 ms 就返回。
+  - **复测**：同样的注入条件下，修复后的 release 构建启动 4 次全部把两个二进制发布成功，其中 2 次日志里出现 `bridge: …/.sk-tui.staged is still open for writing elsewhere, waiting to run it (1/10)`，随后 `published`、`ready`。
 - 没有做：Windows CI（待 PR；B4、B5 和 `central_repo` 的迁移测试不限平台，会覆盖到 `.exe` 的分支），macOS 上的手动验证。
