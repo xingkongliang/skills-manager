@@ -85,11 +85,15 @@ jobs:
         if: matrix.platform == 'windows-latest'
         run: cargo check --manifest-path src-tauri/Cargo.toml
 
-      - name: Build CLI binary
+      # The standalone release assets. "Build with Tauri" below compiles the
+      # crate again for the installers; the `skills-manager-cli-<label>` and
+      # `sk-tui-<label>` assets are copied from this build instead.
+      - name: Build CLI and sk-tui binaries
         run: >-
           cargo build --release
           --manifest-path src-tauri/Cargo.toml
           --bin skills-manager-cli
+          --bin sk-tui
           --target ${{ matrix.target }}
 
       - name: Extract changelog for current version
@@ -222,6 +226,55 @@ jobs:
           updaterJsonKeepUniversal: true
           args: --target ${{ matrix.target }}
 
+      # Tauri bundles the crate's other binaries next to the app binary, which
+      # is also where the app looks for them at start-up when it publishes the
+      # copies to ~/.skills-manager/bin: a bundle without one means that copy
+      # is silently missing on the whole platform. Which binaries Tauri picks
+      # is not obvious, so the packages are read back instead of trusted.
+      # tauri-cli 2.10.0 keeps at most one entry of src/bin (Path::ends_with("")
+      # is true, so every entry after the first looks like a duplicate) unless
+      # Cargo.toml declares the binary with its `path` -- hence sk-tui's
+      # `[[bin]]`. Without it either sk-tui or the CLI drops out, depending on
+      # the order the directory happens to list.
+      - name: Check sk-tui and the CLI ship in the desktop bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUNDLE="src-tauri/target/${{ matrix.target }}/release/bundle"
+          # The listing is captured first: `grep -q` leaves the pipe on the first
+          # match, and under pipefail the SIGPIPE it sends the lister would fail
+          # the step.
+          has() { grep -q "$1" <<<"$2" || { echo "$3 is missing from $4" >&2; exit 1; }; }
+          case "${{ matrix.platform }}" in
+            ubuntu-*)
+              for PKG in "$BUNDLE"/deb/*.deb "$BUNDLE"/rpm/*.rpm; do
+                [ -f "$PKG" ] || { echo "No package found at $PKG" >&2; exit 1; }
+                case "$PKG" in
+                  *.deb) LISTING="$(dpkg -c "$PKG")" ;;
+                  *.rpm) LISTING="$(rpm -qlp "$PKG")" ;;
+                esac
+                for BIN in skills-manager-cli sk-tui; do
+                  has "usr/bin/$BIN\$" "$LISTING" "$BIN" "$PKG"
+                done
+                echo "skills-manager-cli and sk-tui are in $PKG"
+              done
+              ;;
+            macos-*)
+              APP="$BUNDLE/macos/skills-manager.app"
+              [ -d "$APP" ] || { echo "Expected app bundle not found at $APP" >&2; exit 1; }
+              for BIN in skills-manager-cli sk-tui; do
+                [ -x "$APP/Contents/MacOS/$BIN" ] \
+                  || { echo "$BIN is missing from $APP/Contents/MacOS" >&2; exit 1; }
+              done
+              echo "skills-manager-cli and sk-tui are in $APP"
+              ;;
+            *)
+              # The Windows installers (.exe / .msi) are not unpacked on the
+              # runner, so their contents are not inspected.
+              echo "Not inspecting the Windows installer for skills-manager-cli and sk-tui"
+              ;;
+          esac
+
       - name: Verify macOS signature and notarization
         if: startsWith(matrix.platform, 'macos')
         run: |
@@ -290,7 +343,9 @@ jobs:
             xcrun stapler validate "$DMG_PATH" || echo "Note: .dmg itself is not stapled"
           fi
 
-      - name: Sign and notarize macOS CLI binary
+      # One loop over both standalone binaries, so they share this step's
+      # temporary keychain and its cleanup.
+      - name: Sign and notarize macOS CLI and sk-tui binaries
         if: startsWith(matrix.platform, 'macos')
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -323,9 +378,9 @@ jobs:
           trap cleanup_keychain EXIT
 
           # tauri-action imports the certificate into a temporary keychain that
-          # it removes when its own step ends. The standalone CLI is signed in a
-          # later step, so install the same certificate into a step-local keychain
-          # following GitHub's documented macOS signing pattern.
+          # it removes when its own step ends. The standalone binaries are signed
+          # in a later step, so install the same certificate into a step-local
+          # keychain following GitHub's documented macOS signing pattern.
           printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$CERTIFICATE_PATH"
           chmod 600 "$CERTIFICATE_PATH"
           security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true
@@ -339,56 +394,64 @@ jobs:
             -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security list-keychains -d user -s "$KEYCHAIN_PATH"
 
-          CLI_PATH="src-tauri/target/${{ matrix.target }}/release/skills-manager-cli"
-          codesign --force --options runtime --timestamp \
-            --sign "$APPLE_SIGNING_IDENTITY" "$CLI_PATH"
-          codesign --verify --strict --verbose=2 "$CLI_PATH"
-          CLI_SIG_INFO="$(codesign -dvvv "$CLI_PATH" 2>&1)"
-          grep -E 'Authority|Identifier|Timestamp|flags=' <<<"$CLI_SIG_INFO"
-          grep -q 'Authority=Developer ID Application:' <<<"$CLI_SIG_INFO" || {
-            echo "CLI is not signed with a Developer ID Application certificate" >&2
-            exit 1
-          }
-          grep -qE 'flags=[^)]*runtime' <<<"$CLI_SIG_INFO" || {
-            echo "Hardened runtime is not enabled on the CLI" >&2
-            exit 1
-          }
-          CLI_ARCHIVE="$RUNNER_TEMP/skills-manager-cli-${{ matrix.label }}.zip"
-          ditto -c -k --keepParent "$CLI_PATH" "$CLI_ARCHIVE"
-          NOTARY_RESULT="$(xcrun notarytool submit "$CLI_ARCHIVE" \
-            --key "$APPLE_API_KEY_PATH" \
-            --key-id "$APPLE_API_KEY" \
-            --issuer "$APPLE_API_ISSUER" \
-            --wait --output-format json)"
-          printf '%s\n' "$NOTARY_RESULT"
-          jq -e '.status == "Accepted"' <<<"$NOTARY_RESULT" >/dev/null || {
-            echo "Apple did not accept the CLI notarization submission" >&2
-            exit 1
-          }
+          for BIN in skills-manager-cli sk-tui; do
+            echo "=== Signing and notarizing $BIN ==="
+            BIN_PATH="src-tauri/target/${{ matrix.target }}/release/$BIN"
+            codesign --force --options runtime --timestamp \
+              --sign "$APPLE_SIGNING_IDENTITY" "$BIN_PATH"
+            codesign --verify --strict --verbose=2 "$BIN_PATH"
+            BIN_SIG_INFO="$(codesign -dvvv "$BIN_PATH" 2>&1)"
+            grep -E 'Authority|Identifier|Timestamp|flags=' <<<"$BIN_SIG_INFO"
+            grep -q 'Authority=Developer ID Application:' <<<"$BIN_SIG_INFO" || {
+              echo "$BIN is not signed with a Developer ID Application certificate" >&2
+              exit 1
+            }
+            grep -qE 'flags=[^)]*runtime' <<<"$BIN_SIG_INFO" || {
+              echo "Hardened runtime is not enabled on $BIN" >&2
+              exit 1
+            }
+            BIN_ARCHIVE="$RUNNER_TEMP/$BIN-${{ matrix.label }}.zip"
+            ditto -c -k --keepParent "$BIN_PATH" "$BIN_ARCHIVE"
+            NOTARY_RESULT="$(xcrun notarytool submit "$BIN_ARCHIVE" \
+              --key "$APPLE_API_KEY_PATH" \
+              --key-id "$APPLE_API_KEY" \
+              --issuer "$APPLE_API_ISSUER" \
+              --wait --output-format json)"
+            printf '%s\n' "$NOTARY_RESULT"
+            jq -e '.status == "Accepted"' <<<"$NOTARY_RESULT" >/dev/null || {
+              echo "Apple did not accept the $BIN notarization submission" >&2
+              exit 1
+            }
+          done
           # A standalone executable cannot carry a stapled ticket, and
           # `spctl --type execute` classifies a bare CLI as "not an app" even
           # after notarization succeeds. The release gate is therefore the
           # verified Developer ID signature plus Apple's explicit Accepted status.
 
-      - name: Upload CLI binary to draft release
+      # The asset names are an interface: the Homebrew cask and the Scoop
+      # manifest fetch the CLI by name, so it keeps its name and sk-tui follows
+      # the same `<binary>-<label>` scheme.
+      - name: Upload CLI and sk-tui binaries to draft release
         if: startsWith(github.ref, 'refs/tags/')
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          if [[ "${{ matrix.platform }}" == "windows-latest" ]]; then
-            CLI_PATH="src-tauri/target/${{ matrix.target }}/release/skills-manager-cli.exe"
-            CLI_ASSET="skills-manager-cli-${{ matrix.label }}.exe"
-          else
-            CLI_PATH="src-tauri/target/${{ matrix.target }}/release/skills-manager-cli"
-            CLI_ASSET="skills-manager-cli-${{ matrix.label }}"
-          fi
-          CLI_UPLOAD="$RUNNER_TEMP/$CLI_ASSET"
-          cp "$CLI_PATH" "$CLI_UPLOAD"
-          gh release upload "${{ github.ref_name }}" \
-            --repo "${{ github.repository }}" \
-            "$CLI_UPLOAD" --clobber
+          for BIN in skills-manager-cli sk-tui; do
+            if [[ "${{ matrix.platform }}" == "windows-latest" ]]; then
+              BIN_PATH="src-tauri/target/${{ matrix.target }}/release/$BIN.exe"
+              ASSET="$BIN-${{ matrix.label }}.exe"
+            else
+              BIN_PATH="src-tauri/target/${{ matrix.target }}/release/$BIN"
+              ASSET="$BIN-${{ matrix.label }}"
+            fi
+            UPLOAD="$RUNNER_TEMP/$ASSET"
+            cp "$BIN_PATH" "$UPLOAD"
+            gh release upload "${{ github.ref_name }}" \
+              --repo "${{ github.repository }}" \
+              "$UPLOAD" --clobber
+          done
 
   verify-updater-assets:
     needs: build
@@ -431,14 +494,21 @@ jobs:
             exit 1
           fi
 
+          # One list for both standalone binaries, on the platforms the CLI has
+          # always been checked on. (Linux-arm64 is uploaded too, but had no
+          # check before sk-tui either.)
           fail=0
-          for cli_asset in \
+          for asset in \
             skills-manager-cli-macOS-arm64 \
             skills-manager-cli-macOS-x64 \
             skills-manager-cli-Windows-x64.exe \
-            skills-manager-cli-Linux-x64; do
-            if ! echo "$asset_names" | grep -qx "$cli_asset"; then
-              echo "Missing CLI release asset: ${cli_asset}" >&2
+            skills-manager-cli-Linux-x64 \
+            sk-tui-macOS-arm64 \
+            sk-tui-macOS-x64 \
+            sk-tui-Windows-x64.exe \
+            sk-tui-Linux-x64; do
+            if ! echo "$asset_names" | grep -qx "$asset"; then
+              echo "Missing release asset: ${asset}" >&2
               fail=1
             fi
           done
