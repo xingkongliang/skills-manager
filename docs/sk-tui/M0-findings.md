@@ -115,3 +115,63 @@ M2 之后 sk-tui 会调用 `app_state::initialize_cli_store()`（`src-tauri/src/
 
 - 「三个平台的 CI 全部通过」在 M0/M1/M2 都无法勾选：GitHub fork `lekai63/skills-manager` 上从来没有 Actions 运行记录（PR 也都在 CNB 上），目前唯一存在的 CI 是 CNB 的 Linux 测试（push 触发）。M0（b097311）、M1（a2829b7）、M2（bcf0a36）三个提交的 Linux 流水线全部绿，测试数分别为 743、743、777（M2 新增 sk-tui 的 34 个测试；lib 718 与 CLI 25 始终不变）。
 - M1 黄金对比、clippy 归属检查与 M2 的四个手动检查由 review 用的临时分支 `tui/m0-m2-verify` 在云端复跑（build `cnb-ou4-1k9cbe43a`），结果见 M1/M2 文档的验收记录；远端分支已删，验证脚本留在本地同名分支上。
+
+## M9 更正与复测（2026-12-09，M9 发布检查时测得）
+
+代码基线：`feat/sk-tui` 的 M9 工作树，版本 1.45.0。工具链：Tauri CLI 2.10.0（npm 包 `@tauri-apps/cli`，它锁定 tauri-bundler 2.8.0），rustc 1.100.1，Ubuntu 22.04.5。复现脚本：`scripts/ci-verify-m9.sh`。
+
+### Q1 更正：`[[bin]]` 的 `path` 决定 CLI 和 sk-tui 是否都进安装包
+
+Q1 当时的结论是“已有的 `skills-manager-cli` 不需要 `[[bin]]` 也能进 deb，只有 sk-tui 需要”。**这只在那台机器的目录顺序下成立。** 同一棵树、只打 deb 的对照实验：
+
+| `src-tauri/Cargo.toml` 的写法 | deb 的 `/usr/bin` |
+|---|---|
+| A：不写 `[[bin]]` | `skills-manager`、`sk-tui`（**没有 CLI**） |
+| B：`[[bin]]` 只写 `name = "sk-tui"` | `skills-manager`、`sk-tui`（**没有 CLI**） |
+| C：`name` + `path = "src/bin/sk-tui/main.rs"`（现状） | `skills-manager`、`skills-manager-cli`、`sk-tui` |
+
+原因在 tauri-cli 2.10.0 的 `get_binaries`（`crates/tauri-cli/src/interface/rust.rs`，2.9.0–2.10.1 相同）：先收 Cargo.toml 里显式声明的 `[[bin]]`，再遍历 `src/bin/` 的每一项，判断“是否已有”的条件是
+
+```rust
+bin.name() == name || path.ends_with(bin.src_path().unwrap_or(&"".to_string()))
+```
+
+而 `Path::ends_with("")` 恒为真。于是只要列表里已经有一个不带 `src_path` 的二进制——只写 `name` 的 `[[bin]]`，或者这个循环自己刚加进去的那一个——后面的每个 `src/bin/` 条目都被当成重复而跳过。结果是：**`src/bin/` 下最多只有一个二进制进包，是哪个取决于目录的读取顺序。** M0 那台机器先读到 `skills-manager-cli.rs`，所以 CLI 进了包、sk-tui 没进；这次的容器先读到 `sk-tui/`，结果正相反。写法 C 里 sk-tui 是带着 `path` 声明的，对 `skills-manager-cli.rs` 的判断不受影响，所以两个都在，且与目录顺序无关。
+
+上游 `dev` 分支已把判断改成 `src_path().is_some_and(|p| path.ends_with(p))`，2.10.0 和 2.10.1 都还没有。
+
+对项目的影响：
+
+- Cargo.toml 里 sk-tui 的 `[[bin]]` **必须同时保留 `name` 和 `path`**。删掉这一节，或者只留 `name`，都会让 CLI 或 sk-tui 之一从 deb、rpm、AppImage、`.app`、NSIS/MSI 里消失（它们都取同一份列表），而且没有任何构建会报错。注释已经改成这个意思。
+- release workflow 的检查因此同时核对 CLI 和 sk-tui，deb 和 rpm 都查（M0 只验证了 deb；这次构建的 rpm 里同样有 `/usr/bin/sk-tui`）。
+- `.app` 里的位置由 tauri-bundler 2.8.0 的 `macos/app.rs` `copy_binaries_to_bundle` 决定：列表里的每个二进制都复制到 `Contents/MacOS/<name>`。这把 Q1 里“推断”的那一条从源码上坐实了，但仍没有在 macOS 上实际构建过。
+
+### Q3 复测：最终的包体积
+
+同一棵树、同一工具链，构建两次，唯一差别是 `src/bin/sk-tui/` 是否存在（“添加前”同时去掉了它的 `[[bin]]`）：
+
+| | 添加前 | 添加后 | 增量 |
+|---|---:|---:|---:|
+| `skills-manager_1.45.0_amd64.deb` | 25,688,474 | 29,612,820 | **+3,924,346（+15.28%）** |
+| `skills-manager-1.45.0-1.x86_64.rpm` | 25,686,482 | 29,611,365 | **+3,924,883（+15.28%）** |
+| `target/<triple>/release/sk-tui` | — | 10,412,400 | |
+| `skills-manager-cli`（对照） | 26,083,808 | 26,083,808 | 0 |
+| `skills-manager`（对照） | 51,925,440 | 51,925,440 | 0 |
+
+“添加前”的大小与上游已发布的 v1.44.0（deb 25,415,844、rpm 25,415,116）相差不到 1.1%，可以作为基线可信的旁证。Q3 预计 sk-tui 会“接近 CLI（约 25 MB）”，实际是 10.4 MB：TUI 只链接了 `app_lib` 的一部分。压缩后的增量约 3.9 MB（约 3.7 MiB），macOS 的 `.dmg` / `.app.tar.gz` 和 Windows 安装包预计增加相近的量。
+
+### Q2 复测：最终二进制的动态依赖
+
+```
+$ ldd target/x86_64-unknown-linux-gnu/release/sk-tui
+        linux-vdso.so.1
+        liblzma.so.5 => /lib/x86_64-linux-gnu/liblzma.so.5
+        libgcc_s.so.1 => /lib/x86_64-linux-gnu/libgcc_s.so.1
+        libm.so.6 => /lib/x86_64-linux-gnu/libm.so.6
+        libc.so.6 => /lib/x86_64-linux-gnu/libc.so.6
+        /lib64/ld-linux-x86-64.so.2
+```
+
+比 M0 的骨架多了 `liblzma.so.5` 和 `libm.so.6`（M2 之后开始调用 `app_lib`，带进了 libgit2 的依赖）。两者都是基础系统库，Debian/Ubuntu 的最小镜像里也有（dpkg 自己依赖 liblzma5）。仍然没有 GTK、WebKit、libsoup。
+
+Q2 里没跑成的“干净容器里运行”这次用 chroot 补上（本机仍然没有 Docker，也挂不了 `/proc`）：一个只放了 loader、上述 4 个库和 `sk-tui` 的 chroot 里，`sk-tui --version` 输出 `sk-tui 1.45.0`。完整的会话需要 `/proc`（`std::env::current_exe()` 读 `/proc/self/exe`），所以部署那一步在隔离的 HOME 里跑，见 M9 的验收记录。
