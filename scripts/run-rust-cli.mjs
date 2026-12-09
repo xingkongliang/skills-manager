@@ -35,14 +35,17 @@ const mode = process.argv[2];
 const extraArgs = process.argv.slice(3);
 const cargo = resolveCargo();
 
-const baseArgs = ['--manifest-path', 'src-tauri/Cargo.toml', '--bin', 'skills-manager-cli'];
+// `cli`, `build` and `install` are the CLI, as before; `tui`, `tui:build` and
+// `tui:install` do the same for sk-tui, the other binary of the crate.
+const bin = mode?.startsWith('tui') ? 'sk-tui' : 'skills-manager-cli';
+const baseArgs = ['--manifest-path', 'src-tauri/Cargo.toml', '--bin', bin];
 const cargoArgs =
-  mode === 'cli'
+  mode === 'cli' || mode === 'tui'
     ? ['run', '--quiet', ...baseArgs, '--', ...extraArgs]
-    : mode === 'build'
+    : mode === 'build' || mode === 'tui:build'
       ? ['build', ...baseArgs]
-      : mode === 'install'
-        ? ['install', '--path', 'src-tauri', '--bin', 'skills-manager-cli', '--locked', '--force']
+      : mode === 'install' || mode === 'tui:install'
+        ? ['install', '--path', 'src-tauri', '--bin', bin, '--locked', '--force']
         : null;
 
 if (!cargoArgs) {

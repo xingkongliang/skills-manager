@@ -16,7 +16,10 @@
     "tauri:build": "tauri build",
     "cli": "node scripts/run-rust-cli.mjs cli",
     "cli:build": "node scripts/run-rust-cli.mjs build",
-    "cli:install": "node scripts/run-rust-cli.mjs install"
+    "cli:install": "node scripts/run-rust-cli.mjs install",
+    "tui": "node scripts/run-rust-cli.mjs tui",
+    "tui:build": "node scripts/run-rust-cli.mjs tui:build",
+    "tui:install": "node scripts/run-rust-cli.mjs tui:install"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
