@@ -64,9 +64,12 @@ ratatui = "0.30.2"
 [target.'cfg(windows)'.dependencies]
 junction = "2"
 
-# Tauri 2.10.0 builds this directory-form binary but does not add it to the
-# installers; listing it here is what makes it appear in the deb. See
-# docs/sk-tui/M0-findings.md (Q1).
+# Keep BOTH `name` and `path`. Tauri 2.10.0 bundles at most one entry of
+# src/bin on its own (every entry after the first counts as a duplicate), so
+# without this section -- or with a `name` only -- either sk-tui or
+# skills-manager-cli is left out of every installer, depending on the order
+# the directory is read in. The release workflow checks for both.
+# See docs/sk-tui/M0-findings.md (Q1) and its M9 correction.
 [[bin]]
 name = "sk-tui"
 path = "src/bin/sk-tui/main.rs"
