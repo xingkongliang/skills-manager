@@ -108,7 +108,7 @@ scoop bucket add extras
 scoop install extras/skills-manager
 ```
 
-所有安装包都自带 CLI，位置见 [二进制放在哪](#二进制放在哪)。
+所有安装包都自带 CLI 和终端界面 sk-tui，位置见 [二进制放在哪](#二进制放在哪)。
 
 ## 快速上手
 
@@ -248,6 +248,8 @@ skills-manager-cli skills deploy my-skill --agent hermes-work
 
 应用启动时会把自己那份 CLI 复制到 `~/.skills-manager/bin/skills-manager-cli`，版本永远与正在运行的应用一致，Agent 不需要你改 PATH 就能找到它。旁边的 `.version` 标记只在副本校验通过后才写、每次重新发布前先删——所以一次失败的复制（比如 Windows 上二进制正被占用）绝不会被当成可用的。
 
+`sk-tui` 以同样的方式发布到同一个目录，用的是自己的标记（`.sk-tui.version`）：两个二进制各自校验、各自写标记，一个发布失败，不会让另一个的标记为坏副本作担保。`sk-tui` 发现自己的标记缺失时会拒绝运行，并提示解决办法——打开一次桌面端。
+
 把 CLI 放到**你自己**的 PATH 上手敲命令，是另一件事：
 
 ```bash
@@ -264,11 +266,87 @@ npm run cli:install
 
 CLI 和桌面应用共享同一个 SQLite 数据库及仓库锁。CLI 修改 metadata 或 Agent 部署后，桌面应用通常会通过文件监听自动刷新；如果应用当时处于休眠状态，手动刷新一次即可。
 
+### 终端界面（sk-tui）
+
+在任意目录运行 `sk-tui`，为该工作区配置 skill；在主目录运行，则为各个 Agent 配置全局 skill——在一个终端界面里完成。它调用与 CLI、桌面端相同的 Rust core，技能库、Preset 和各 Agent 的状态保持一致。
+
+#### 安装
+
+- **随桌面端安装（推荐）**。桌面端每次启动时都会把 `sk-tui` 和 CLI 发布到 `~/.skills-manager/bin/`，版本永远与正在运行的应用一致。把这个目录加入 PATH 后，所有平台上都能直接运行 `sk-tui`：
+
+  ```bash
+  # macOS / Linux：写进 ~/.zshrc、~/.bashrc 等
+  export PATH="$HOME/.skills-manager/bin:$PATH"
+  ```
+
+  Windows 上把 `%USERPROFILE%\.skills-manager\bin` 加到用户环境变量 `PATH` 中。
+
+  安装或升级桌面端之后，要先打开一次桌面端，这份副本才会出现或更新。如果 `sk-tui` 提示“没有完整发布”，打开一次桌面端就能解决。
+
+  Linux 的 `.deb` 和 `.rpm` 还会把 `sk-tui` 装到 `/usr/bin/sk-tui`，不加 PATH 也能用。
+
+- **不安装桌面端**（服务器、WSL）。从[最新 Release](https://github.com/xingkongliang/skills-manager/releases/latest)下载 `sk-tui-<平台>` 资产——`sk-tui-Linux-x64`、`sk-tui-Linux-arm64`、`sk-tui-macOS-arm64`、`sk-tui-macOS-x64` 或 `sk-tui-Windows-x64.exe`——命令写法与 CLI 相同：
+
+  ```bash
+  mkdir -p ~/.local/bin && curl -L -o ~/.local/bin/sk-tui \
+    https://github.com/xingkongliang/skills-manager/releases/latest/download/sk-tui-Linux-x64
+  chmod +x ~/.local/bin/sk-tui
+  export PATH="$HOME/.local/bin:$PATH"
+  ```
+
+- **从源码安装**。
+
+  ```bash
+  npm run tui:install
+  # 等价于：
+  # cargo install --path src-tauri --bin sk-tui --locked --force
+  ```
+
+  二进制会装到 `~/.cargo/bin/sk-tui`。
+
+#### 使用
+
+```bash
+cd your-repo && sk-tui       # 配置这个工作区的 skill
+cd ~ && sk-tui               # 为所有 Agent 配置全局 skill
+sk-tui --global              # 同上，在任意目录执行
+```
+
+在一个还不是工作区的目录里首次运行时，它会询问是否注册，并说明注册会创建 `.claude/skills` 和 `.claude/skills-disabled`（与桌面端一致）。注册后，这个目录会出现在桌面端的项目列表中。
+
+`sk-tui` 需要交互式终端；写脚本请用 CLI。
+
+| 按键 | 作用 |
+|------|------|
+| `Space` | 选择 target，或把当前 skill 加入 / 移出变更集 |
+| `a` | 预览待执行的变更（计划），确认后执行 |
+| `p` | Preset：为所选 target 部署或撤销 |
+| `/` | 按名称和描述搜索 skill |
+| `?` | 按面板分组的按键帮助 |
+| `q` | 退出 |
+
+界面语言跟随桌面端的语言设置；`--lang zh|en` 可以覆盖。
+
+#### 通用目录 `.agents/skills`
+
+`<工作区>/.agents/skills` 会被多个 Agent 读取——Antigravity、Cline、Warp 和 GitLab Duo——在这里配置一次，等于为它们全部配置。在项目中，即使这些 Agent 都没有检测到也可以部署；在全局模式下，`~/.agents/skills` 需要 Cline 或 Warp 已安装并启用。
+
+#### 安全
+
+所有写入都会先预览：选择 target 和 skill 只是在组织变更集，`a` 显示计划，`Enter` 才执行。删除含有库中没有的内容的副本时，需要再次确认。复制还是链接，跟随**设置**中的“同步方式”，与其他地方一致。
+
+安装、更新、删除库中的 skill，以及编辑 Preset，仍在桌面端和 CLI 中完成。
+
+#### 与桌面端同时运行
+
+`sk-tui` 与 CLI 一样共享同一个 SQLite 数据库和仓库锁，[上面那节](#与桌面应用并发使用)的说明对它同样适用。
+
 ### 构建
 
 ```bash
 npm run tauri:build
 npm run cli:build
+npm run tui:build
 ```
 
 ## 常见问题
