@@ -1,20 +1,26 @@
-//! ratatui rendering. Every string on screen comes from `i18n::tr`.
+//! ratatui rendering. Every word on screen comes from `i18n::tr`; what is
+//! left in the code is symbols and punctuation. No colours anywhere: state
+//! is told apart by symbols (`[x]`, `●`, `◌`, `≠`) and by the three text
+//! attributes, which is also all `NO_COLOR` asks for.
 
+pub mod detail;
 pub mod help;
 pub mod presets;
 pub mod preview;
 pub mod skills;
+pub mod tags;
 pub mod targets;
 
 use std::cell::Cell;
+use std::cmp::Reverse;
 
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
-use ratatui::text::Span;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::Frame;
 
-use crate::app::{App, Modal, Pending};
+use crate::app::{App, Modal, Pane, Pending, SearchInput};
 use crate::backend::{home_label, ModeInfo};
 use crate::i18n::{tr, trf, Key, Lang};
 use crate::model::{SyncModeLabel, TargetRow};
@@ -36,12 +42,32 @@ pub fn render(frame: &mut Frame<'_>, app: &App) {
         return;
     }
 
-    let block = Block::bordered().title(header(app));
+    // The library goes on the frame's bottom edge, at the right: it would
+    // not fit next to the workspace path on 80 columns, and that is where
+    // it does not compete with anything.
+    let library = header_library(app);
+    let block = Block::bordered()
+        .title(header(app))
+        .title_bottom(Line::from(library).right_aligned());
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
     let [body, footer] = Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).areas(inner);
     render_footer(frame, footer, app);
+
+    // Before the first snapshot there is nothing to put in the panes: the
+    // frame says "loading…" and that is all it says.
+    if !app.snapshot_loaded() {
+        if let Some(Modal::Loading) = &app.modal {
+            preview::render_notice(
+                frame,
+                area,
+                tr(app.lang, Key::LoadingTitle),
+                tr(app.lang, Key::LoadingText),
+            );
+        }
+        return;
+    }
 
     let [targets_area, right_area] = Layout::horizontal([
         Constraint::Length(targets_width(body.width)),
@@ -56,7 +82,7 @@ pub fn render(frame: &mut Frame<'_>, app: &App) {
     presets::render(frame, presets_area, app);
 
     match &app.modal {
-        Some(Modal::Help) => help::render(frame, area, app),
+        Some(Modal::Help { view }) => help::render(frame, area, app, view),
         Some(Modal::Preview {
             preview,
             pending,
@@ -92,11 +118,28 @@ pub fn render(frame: &mut Frame<'_>, app: &App) {
             tr(app.lang, Key::WorkingTitle),
             tr(app.lang, Key::WorkingText),
         ),
+        Some(Modal::Loading) => preview::render_notice(
+            frame,
+            area,
+            tr(app.lang, Key::LoadingTitle),
+            tr(app.lang, Key::LoadingText),
+        ),
         Some(Modal::ConfirmQuit) => preview::render_confirm_quit(frame, area, app),
         Some(Modal::PresetPicker { view }) => presets::render_picker(frame, area, app, view),
         Some(Modal::PresetMembers { preset, view }) => {
             presets::render_members(frame, area, app, preset, view)
         }
+        Some(Modal::TagFilter {
+            chosen,
+            cursor,
+            view,
+        }) => tags::render(frame, area, app, chosen, *cursor, view),
+        Some(Modal::SkillDetail {
+            skill,
+            doc,
+            doc_error,
+            view,
+        }) => detail::render(frame, area, app, skill, doc, doc_error.as_deref(), view),
         None => {}
     }
 }
@@ -129,6 +172,17 @@ fn preset_heading(app: &App, pending: &Pending) -> Option<String> {
     ))
 }
 
+/// `库: ~/.skills-manager/skills`: which library is in use, its path with the
+/// home directory written as `~`.
+fn header_library(app: &App) -> String {
+    format!(
+        "{}: {}",
+        tr(app.lang, Key::HeaderLibrary),
+        app.snapshot.library_label
+    )
+}
+
+/// The title: which workspace (or global mode), and how copies are written.
 fn header(app: &App) -> String {
     let mut header = String::from("sk-tui · ");
     match app.mode() {
@@ -167,51 +221,119 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, app: &App) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
+    // While the search prompt is open, the line is the prompt.
+    if let Some(input) = &app.search {
+        frame.render_widget(search_line(app, input, inner.width as usize), inner);
+        return;
+    }
     let line = match &app.status {
         Some(status) => Span::styled(
             status.text.clone(),
             Style::default().add_modifier(Modifier::BOLD),
         ),
-        None => Span::raw(footer_hints(app)),
+        None => Span::raw(footer_hints(app, inner.width as usize)),
     };
     frame.render_widget(Paragraph::new(line), inner);
 }
 
-/// The key hints, and what is waiting to be executed.
-fn footer_hints(app: &App) -> String {
-    let mut hints = [
-        Key::HintTab,
-        Key::HintMove,
-        Key::HintToggleTarget,
-        Key::HintOnlyThis,
-        Key::HintPresets,
-        Key::HintRefresh,
-        Key::HintHelp,
-        Key::HintQuit,
-    ]
-    .iter()
-    .map(|key| tr(app.lang, *key))
-    .collect::<Vec<_>>()
-    .join("  ");
-    if app.changeset.is_empty() {
-        return hints;
+/// The search prompt, `筛选: pdf▏`, with the keys that end it at the end of
+/// the line.
+fn search_line(app: &App, input: &SearchInput, width: usize) -> Line<'static> {
+    let typed = format!("{}{}", tr(app.lang, Key::SearchPrompt), input.query);
+    let keys = tr(app.lang, Key::SearchKeys);
+    let padding = width.saturating_sub(display_width(&typed) + 1 + display_width(keys) + 1);
+    Line::from(vec![
+        Span::raw(typed),
+        // The cursor: a reversed cell, which is one column wide everywhere.
+        Span::styled(" ", Style::default().add_modifier(Modifier::REVERSED)),
+        Span::raw(" ".repeat(padding)),
+        Span::styled(keys, Style::default().add_modifier(Modifier::DIM)),
+    ])
+}
+
+/// The key hints that fit in `width` columns: the focused pane's keys, the
+/// ones that hold anywhere, and at the end — always — what is pending and
+/// the two ways out. What does not fit is dropped, the least useful first.
+fn footer_hints(app: &App, width: usize) -> String {
+    let lang = app.lang;
+    let hint = |key: Key, rank: u8| (tr(lang, key).to_string(), rank);
+    // The text, and how readily it is dropped: 0 is kept, then the higher
+    // the readier.
+    let mut hints: Vec<(String, u8)> = Vec::new();
+    match app.focus {
+        Pane::Targets => {
+            hints.push(hint(Key::HintToggleTarget, 3));
+            hints.push(hint(Key::HintOnlyThis, 1));
+        }
+        Pane::Skills => {
+            hints.push(hint(Key::HintToggleSkill, 3));
+            hints.push(hint(Key::HintSearch, 2));
+            hints.push(hint(Key::HintTags, 2));
+        }
+        Pane::Presets => hints.push(hint(Key::HintPresetKeys, 3)),
     }
-    let (adds, removes) = app.changeset.counts();
-    let elsewhere = pending_elsewhere(app);
-    let mut pending = format!("{} +{adds} −{removes}", tr(app.lang, Key::PendingLabel));
-    if elsewhere > 0 {
-        pending.push_str(&format!(
-            "（{elsewhere} {}）",
-            tr(app.lang, Key::PendingElsewhere)
+    hints.extend([
+        hint(Key::HintTab, 4),
+        hint(Key::HintMove, 4),
+        hint(Key::HintPresets, 1),
+        hint(Key::HintRefresh, 3),
+    ]);
+    if !app.changeset.is_empty() {
+        let (adds, removes) = app.changeset.counts();
+        hints.push((
+            format!("{} +{adds} −{removes}", tr(lang, Key::PendingLabel)),
+            0,
         ));
+        let elsewhere = pending_elsewhere(app);
+        if elsewhere > 0 {
+            hints.push((
+                format!("（{elsewhere} {}）", tr(lang, Key::PendingElsewhere)),
+                2,
+            ));
+        }
+        hints.push(hint(Key::HintApply, 5));
+        hints.push(hint(Key::HintClear, 5));
     }
-    hints.push_str("  ");
-    hints.push_str(&pending);
-    hints.push_str("  ");
-    hints.push_str(tr(app.lang, Key::HintApply));
-    hints.push_str("  ");
-    hints.push_str(tr(app.lang, Key::HintClear));
-    hints
+    hints.push(hint(Key::HintHelp, 0));
+    hints.push(hint(Key::HintQuit, 0));
+    fit_hints(hints, width)
+}
+
+/// `hints` joined with two spaces, after dropping — least useful first, and
+/// among equals the one furthest right — whatever does not fit in `width`.
+/// Hints rated 0 stay; if even those are too wide, the line is cut.
+fn fit_hints(hints: Vec<(String, u8)>, width: usize) -> String {
+    fn total(hints: &[(String, u8)]) -> usize {
+        hints
+            .iter()
+            .map(|(text, _)| display_width(text))
+            .sum::<usize>()
+            + 2 * hints.len().saturating_sub(1)
+    }
+    let mut hints = hints;
+    while total(&hints) > width {
+        let least_useful = hints
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, rank))| *rank > 0)
+            // The lowest rank goes first; of equal rank, the last one.
+            .min_by_key(|(index, (_, rank))| (*rank, Reverse(*index)))
+            .map(|(index, _)| index);
+        match least_useful {
+            Some(index) => {
+                hints.remove(index);
+            }
+            None => break,
+        }
+    }
+    truncate(
+        &hints
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect::<Vec<_>>()
+            .join("  "),
+        width,
+    )
 }
 
 /// How many pending entries sit on targets that are not selected right now.
@@ -427,11 +549,12 @@ pub fn row_style(at_cursor: bool, focused: bool, dimmed: bool) -> Style {
 pub(crate) mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
+    use ratatui::style::Color;
     use ratatui::Terminal;
 
-    use super::{display_width, wrap};
-    use crate::app::App;
-    use crate::i18n::{Key, Lang};
+    use super::{display_width, fit_hints, wrap};
+    use crate::app::{App, Modal, Pane, ScrollView, SearchInput};
+    use crate::i18n::{tr, Key, Lang};
 
     /// What a frame looks like as text, one line per row. A wide character
     /// occupies two cells and the second one is blank, so it is skipped.
@@ -469,6 +592,24 @@ pub(crate) mod tests {
         assert!(text.contains("symlink"), "{text}");
     }
 
+    /// The library sits on the bottom edge, at the right: next to the
+    /// workspace path it would not fit on 80 columns.
+    #[test]
+    fn the_bottom_edge_names_the_library_however_narrow_the_terminal() {
+        for lang in [Lang::Zh, Lang::En] {
+            let mut app = crate::backend::fake::app(lang);
+            app.snapshot.library_label = "~/elsewhere/skills".to_string();
+
+            let text = render_text(&app, 80, 24);
+
+            let library = format!("{}: ~/elsewhere/skills", tr(lang, Key::HeaderLibrary));
+            assert!(text.contains(&library), "{lang:?}: {text}");
+            let bottom = text.lines().last().expect("the last row");
+            assert!(bottom.ends_with(&format!("{library}┘")), "{bottom}");
+            assert!(bottom.starts_with('└'), "{bottom}");
+        }
+    }
+
     #[test]
     fn an_unavailable_target_says_why_it_cannot_be_used() {
         let text = render_text(&app(), 100, 30);
@@ -485,6 +626,36 @@ pub(crate) mod tests {
         assert!(text.contains("code-review"), "{text}");
         assert!(text.contains("仅在工作区（未入库）"), "{text}");
         assert!(text.contains("my-local-skill"), "{text}");
+    }
+
+    /// A search and a tag filter narrow the list and say so in the title;
+    /// the workspace-only block is not filtered.
+    #[test]
+    fn the_skills_pane_title_says_what_is_filtered_out() {
+        let mut app = app();
+        app.focus = Pane::Skills;
+        app.filter.query = "brain".to_string();
+
+        let text = render_text(&app, 100, 30);
+
+        assert!(text.contains("Skills  1/2  筛选: brain"), "{text}");
+        assert!(text.contains("brainstorming"), "{text}");
+        assert!(!text.contains("code-review"), "{text}");
+        assert!(text.contains("my-local-skill"), "{text}");
+
+        app.filter.query = String::new();
+        app.filter.tags =
+            std::collections::BTreeSet::from([crate::filter::TagChoice::Tag("rust".to_string())]);
+        let text = render_text(&app, 100, 30);
+        assert!(text.contains("Skills  0/2  标签: rust"), "{text}");
+        assert!(text.contains("没有匹配的 skill"), "{text}");
+
+        app.filter = Default::default();
+        let text = render_text(&app, 100, 30);
+        // The plain title again: the count, and nothing about a filter.
+        assert!(text.contains("Skills  2─"), "{text}");
+        assert!(!text.contains("Skills  2/"), "{text}");
+        assert!(!text.contains("筛选"), "{text}");
     }
 
     #[test]
@@ -507,6 +678,64 @@ pub(crate) mod tests {
 
         assert!(text.contains("终端太小"), "{text}");
         assert!(!text.contains("Targets"), "{text}");
+    }
+
+    /// The footer shows the prompt while the search is open, and the keys
+    /// that end it.
+    #[test]
+    fn the_footer_is_the_search_prompt_while_it_is_open() {
+        for lang in [Lang::Zh, Lang::En] {
+            let mut app = crate::backend::fake::app(lang);
+            app.search = Some(SearchInput {
+                query: "pdf".to_string(),
+            });
+
+            let text = render_text(&app, 100, 30);
+
+            assert!(
+                text.contains(&format!("{}pdf", super::tr(lang, Key::SearchPrompt))),
+                "{text}"
+            );
+            assert!(text.contains(super::tr(lang, Key::SearchKeys)), "{text}");
+            assert!(!text.contains("Tab"), "{text}");
+        }
+    }
+
+    /// The line holds what fits: the ways out stay, the least useful hint
+    /// goes first, and among equals the one furthest right.
+    #[test]
+    fn hints_that_do_not_fit_are_dropped_least_useful_first() {
+        let hints = vec![
+            ("one".to_string(), 1),
+            ("two".to_string(), 1),
+            ("three".to_string(), 0),
+            ("four".to_string(), 2),
+        ];
+        // "one  two  three  four" is 21 columns.
+        assert_eq!(fit_hints(hints.clone(), 21), "one  two  three  four");
+        // two (equal to one, further right) goes, then one.
+        assert_eq!(fit_hints(hints.clone(), 20), "one  three  four");
+        assert_eq!(fit_hints(hints.clone(), 13), "three  four");
+        // What can go has gone; only what stays is left.
+        assert_eq!(fit_hints(hints, 6), "three");
+        // Pinned hints that still do not fit are cut, like anything else.
+        let pinned = vec![("three".to_string(), 0), ("four".to_string(), 0)];
+        assert_eq!(fit_hints(pinned, 6), "three…");
+        assert_eq!(fit_hints(Vec::new(), 10), "");
+    }
+
+    #[test]
+    fn the_footer_keeps_the_ways_out_however_narrow() {
+        let mut app = app();
+        app.focus = Pane::Skills;
+        let target = app.snapshot.targets[0].clone();
+        app.changeset.toggle(&app.snapshot.skills[0], &[&target]);
+
+        let text = render_text(&app, 80, 24);
+
+        assert!(text.contains("? 帮助  q 退出"), "{text}");
+        assert!(text.contains("待执行"), "{text}");
+        assert!(text.contains("a 预览并执行"), "{text}");
     }
 
     #[test]
@@ -556,7 +785,9 @@ pub(crate) mod tests {
     fn the_help_modal_lists_the_keys() {
         for lang in [Lang::Zh, Lang::En] {
             let mut app = crate::backend::fake::app(lang);
-            app.modal = Some(crate::app::Modal::Help);
+            app.modal = Some(Modal::Help {
+                view: ScrollView::new(),
+            });
 
             let text = render_text(&app, 110, 30);
 
@@ -568,10 +799,38 @@ pub(crate) mod tests {
             assert!(text.contains("Presets"), "{text}");
             assert!(text.contains("PgDn"), "{text}");
             assert!(
-                text.contains(crate::i18n::tr(lang, Key::HelpRowDedupe)),
-                "{}",
-                text
+                text.contains(crate::i18n::tr(lang, Key::HelpClose)),
+                "{text}"
             );
+        }
+    }
+
+    /// Whatever `NO_COLOR`: no cell of any frame carries a colour, so state
+    /// is told apart by symbols and attributes alone.
+    #[test]
+    fn no_frame_uses_colour() {
+        let mut app = app();
+        app.focus = Pane::Skills;
+        for modal in [
+            None,
+            Some(Modal::Help {
+                view: ScrollView::new(),
+            }),
+            Some(Modal::TagFilter {
+                chosen: Default::default(),
+                cursor: 0,
+                view: ScrollView::new(),
+            }),
+            Some(Modal::Loading),
+            Some(Modal::ConfirmQuit),
+        ] {
+            app.modal = modal;
+            let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+            terminal.draw(|frame| app.render(frame)).unwrap();
+            for cell in terminal.backend().buffer().content() {
+                assert_eq!(cell.fg, Color::Reset, "{:?}", app.modal);
+                assert_eq!(cell.bg, Color::Reset, "{:?}", app.modal);
+            }
         }
     }
 }

@@ -183,6 +183,7 @@ mod tests {
             description: None,
             tags: Vec::new(),
             source_type: "local".to_string(),
+            source_ref: None,
             central_path: PathBuf::from(format!("/library/{id}")),
             cells: cells
                 .iter()

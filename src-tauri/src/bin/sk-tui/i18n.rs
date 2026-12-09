@@ -1,5 +1,6 @@
-//! zh / en strings for sk-tui. Only what the launch-context stage needs; later
-//! milestones extend `Key`. No third-party i18n crate: one `match` is enough.
+//! zh / en strings for sk-tui. Every word on screen comes from [`tr`];
+//! the only exceptions are error texts from the library, shown as they are.
+//! No third-party i18n crate: one `match` is enough.
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Lang {
@@ -18,8 +19,29 @@ pub fn detect_lang(flag: Option<&str>, app_setting: Option<&str>, env_lang: Opti
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Key {
+/// Defines `Key` and its `ALL` list from one enumeration, so the two cannot
+/// drift: the list the completeness test walks is written by the same arms
+/// as the enum. The translations themselves are exhausted by the `match` in
+/// [`tr`], so a new key without both languages does not compile.
+macro_rules! keys {
+    ($($name:ident),* $(,)?) => {
+        /// One string of the interface. Add a variant here and both its
+        /// translations in [`tr`]; the completeness test walks [`Key::ALL`].
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub enum Key {
+            $($name),*
+        }
+
+        impl Key {
+            /// Every key, for the completeness test.
+            #[cfg(test)]
+            pub const ALL: &[Key] = &[$(Key::$name),*];
+        }
+    };
+}
+
+keys! {
+    // Launch context and registration.
     NotAWorkspaceYet,
     RegisterCreatesDirs,
     RegisterShowsInDesktop,
@@ -32,10 +54,12 @@ pub enum Key {
     RefuseForbidden,
     UseGlobalHint,
     TerminalTooSmall,
+    // Header and panes.
     HeaderGlobal,
     HeaderProject,
     HeaderViaAncestor,
     HeaderSyncMode,
+    HeaderLibrary,
     SyncSymlink,
     SyncCopy,
     PaneTargets,
@@ -48,6 +72,7 @@ pub enum Key {
     StatusDiverged,
     StatusProjectNewer,
     StatusCenterNewer,
+    // Footer hints.
     HintTab,
     HintMove,
     HintToggleTarget,
@@ -55,18 +80,43 @@ pub enum Key {
     HintRefresh,
     HintHelp,
     HintQuit,
+    HintApply,
+    HintClear,
+    HintPresets,
+    HintToggleSkill,
+    HintSearch,
+    HintTags,
+    HintPresetKeys,
+    // Status line.
     StatusReloaded,
     StatusTargetNotInstalled,
     StatusTargetDisabled,
     StatusChangesetCleared,
     StatusNothingToExecute,
     StatusPreviewBlocked,
+    StatusNoTags,
+    StatusNoPresets,
+    StatusPresetNeedsEmptyChangeset,
+    StatusPresetEmpty,
+    StatusPresetNoAgents,
+    // Quit confirmation and results.
     ConfirmQuit,
     ConfirmQuitTitle,
     ResultTitle,
     ResultDone,
     ResultPreserved,
     ResultClose,
+    // Presets.
+    PanePresets,
+    PresetSkillCount,
+    PresetCoverage,
+    PreviewDeployPreset,
+    PreviewUndeployPreset,
+    PresetPickerTitle,
+    PresetPickerKeys,
+    PresetMembersTitle,
+    PresetMemberMissing,
+    // Plan preview.
     PreviewTitle,
     PreviewBlocked,
     PreviewSkipBlocked,
@@ -76,17 +126,30 @@ pub enum Key {
     PreviewNotDeployed,
     PreviewConflict,
     PreviewScroll,
+    PreviewPreserved,
+    PreviewUnknownSync,
+    // Second confirmation before a forced removal.
     ForceTitle,
     ForceWarning,
     ForceDelete,
     ForceSkip,
     ForceCancel,
+    ForceSkipTargets,
+    // Working and loading notices.
     WorkingTitle,
     WorkingText,
+    LoadingTitle,
+    LoadingText,
     PendingLabel,
     PendingElsewhere,
+    // Help.
     HelpTitle,
     HelpClose,
+    HelpGroupAnywhere,
+    HelpGroupTargets,
+    HelpGroupSkills,
+    HelpGroupPresets,
+    HelpGroupPreview,
     HelpRowTab,
     HelpRowMove,
     HelpRowPage,
@@ -94,32 +157,27 @@ pub enum Key {
     HelpRowSpace,
     HelpRowOnlyThis,
     HelpRowSpaceSkill,
+    HelpRowDetail,
     HelpRowApply,
     HelpRowClear,
-    HelpRowRefresh,
-    HelpRowHelp,
-    HelpRowQuit,
-    HintApply,
-    HintClear,
-    PanePresets,
-    PresetSkillCount,
-    PresetCoverage,
-    StatusNoPresets,
-    HintPresets,
-    StatusPresetNeedsEmptyChangeset,
-    StatusPresetEmpty,
-    StatusPresetNoAgents,
-    PreviewDeployPreset,
-    PreviewUndeployPreset,
-    PresetPickerTitle,
-    PresetPickerKeys,
-    PresetMembersTitle,
-    PresetMemberMissing,
-    ForceSkipTargets,
     HelpRowPresets,
     HelpRowPresetDeploy,
     HelpRowPresetUndeploy,
     HelpRowPresetMembers,
+    HelpRowDedupe,
+    HelpRowRefresh,
+    HelpRowHelp,
+    HelpRowQuit,
+    HelpRowEsc,
+    HelpRowSearch,
+    HelpRowTags,
+    HelpRowPreviewEnter,
+    HelpRowPreviewSkip,
+    HelpRowPreviewForce,
+    HelpRowPreviewScroll,
+    HelpModes,
+    HelpUniversal,
+    // The universal `.agents/skills` directory (M6).
     UniversalTitle,
     UniversalUndetected,
     UniversalAlsoReadBy,
@@ -128,7 +186,34 @@ pub enum Key {
     PreviewUniversalLinks,
     PreviewDuplicate,
     PreviewDedupe,
-    HelpRowDedupe,
+    // Search and tag filter.
+    SearchPrompt,
+    SearchKeys,
+    SkillsFilterLabel,
+    SkillsTagsLabel,
+    Untagged,
+    NoMatches,
+    TagFilterTitle,
+    TagFilterKeys,
+    TagFilterAny,
+    // Skill details.
+    DetailTitle,
+    DetailDescription,
+    DetailTags,
+    DetailSource,
+    DetailLibraryPath,
+    DetailTargets,
+    DetailDeployed,
+    DetailNotDeployed,
+    DetailDisabledSlot,
+    DetailInSync,
+    DetailLink,
+    DetailCopy,
+    DetailForeignLink,
+    DetailUnknownLink,
+    DetailDoc,
+    DetailDocMissing,
+    DetailNone,
 }
 
 pub fn tr(lang: Lang, key: Key) -> &'static str {
@@ -170,6 +255,7 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         Key::HeaderProject => ("工作区", "workspace"),
         Key::HeaderViaAncestor => ("(经由上级目录)", "(via an ancestor directory)"),
         Key::HeaderSyncMode => ("同步方式", "sync mode"),
+        Key::HeaderLibrary => ("库", "library"),
         Key::SyncSymlink => ("symlink", "symlink"),
         Key::SyncCopy => ("copy", "copy"),
         Key::PaneTargets => ("Targets", "Targets"),
@@ -210,6 +296,7 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
             "有冲突，无法执行。按 s 跳过有冲突的 target，或按 Esc 返回。",
             "There are conflicts, so nothing can run. Press s to skip the blocked targets, or Esc to go back.",
         ),
+        Key::StatusNoTags => ("库中的 skill 都没有标签", "No skill in the library carries a tag"),
         Key::ConfirmQuit => ("有未执行的变更，确定退出？y/N", "Changes are pending — quit anyway? y/N"),
         Key::ConfirmQuitTitle => ("退出", "Quit"),
         Key::ResultTitle => ("执行结果", "Result"),
@@ -228,6 +315,11 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         Key::PreviewNotDeployed => ("未部署", "not deployed"),
         Key::PreviewConflict => ("冲突", "conflict"),
         Key::PreviewScroll => ("↑↓ / PgUp PgDn 滚动", "↑↓ / PgUp PgDn scroll"),
+        Key::PreviewPreserved => (
+            "内容与部署记录不一致的副本不会被删除，会原样保留。",
+            "Copies that no longer match the recorded deployment are not deleted; they are preserved.",
+        ),
+        Key::PreviewUnknownSync => ("未同步", "unsynced"),
         Key::ForceTitle => ("确认删除", "Confirm removal"),
         Key::ForceWarning => (
             "这些副本含有库中没有的内容，删除后无法恢复。",
@@ -238,10 +330,17 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         Key::ForceCancel => ("Esc 取消", "Esc cancel"),
         Key::WorkingTitle => ("执行中", "Working"),
         Key::WorkingText => ("执行中…", "Working…"),
+        Key::LoadingTitle => ("加载中", "Loading"),
+        Key::LoadingText => ("加载中…", "Loading…"),
         Key::PendingLabel => ("待执行", "pending"),
         Key::PendingElsewhere => ("项在未选中的 target 上", "item(s) on unselected targets"),
         Key::HelpTitle => ("按键", "Keys"),
         Key::HelpClose => ("Esc / q 关闭", "Esc / q to close"),
+        Key::HelpGroupAnywhere => ("任意位置", "Anywhere"),
+        Key::HelpGroupTargets => ("Targets 栏", "Targets pane"),
+        Key::HelpGroupSkills => ("Skills 栏", "Skills pane"),
+        Key::HelpGroupPresets => ("Presets 栏", "Presets pane"),
+        Key::HelpGroupPreview => ("计划预览和确认弹窗", "Plan preview and confirmations"),
         Key::HelpRowTab => (
             "Tab / Shift-Tab   在 Targets、Skills 和 Presets 之间切换焦点",
             "Tab / Shift-Tab   switch focus between Targets, Skills and Presets",
@@ -268,6 +367,10 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         Key::HelpRowQuit => ("q / Ctrl-C        退出", "q / Ctrl-C        quit"),
         Key::HintApply => ("a 预览并执行", "a preview and execute"),
         Key::HintClear => ("c 清空变更", "c clear changes"),
+        Key::HintToggleSkill => ("Space 变更", "Space toggle"),
+        Key::HintSearch => ("/ 搜索", "/ search"),
+        Key::HintTags => ("t 标签", "t tags"),
+        Key::HintPresetKeys => ("Enter 部署  u 撤销  v 成员", "Enter deploy  u undeploy  v members"),
         Key::PanePresets => ("Presets", "Presets"),
         // `{n}` is the number of skills.
         Key::PresetSkillCount => ("{n} 个 skill", "{n} skill(s)"),
@@ -347,6 +450,87 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
             "D（预览）         去掉 agent 自己目录中与通用目录重复的 skill",
             "D (preview)       drop the skills an agent would load from both its own directory and ~/.agents/skills",
         ),
+        Key::HelpRowEsc => (
+            "Esc               关闭弹窗；没有弹窗时与 q 相同",
+            "Esc               close the popup; the same as q when none is open",
+        ),
+        Key::HelpRowSearch => (
+            "/                 搜索 skill：按名称和描述实时过滤；Enter 保留，Esc 清除",
+            "/                 search skills by name or description as you type; Enter keeps the filter, Esc clears it",
+        ),
+        Key::HelpRowTags => (
+            "t                 按标签筛选：Space 多选，匹配任一标签；与搜索同时生效",
+            "t                 filter by tag: Space picks several, any of them matches; combines with the search",
+        ),
+        Key::HelpRowDetail => (
+            "Enter（Skills）   查看当前 skill 的详情",
+            "Enter (Skills)    show the details of the current skill",
+        ),
+        Key::HelpRowPreviewEnter => (
+            "Enter（预览）     执行当前计划",
+            "Enter (preview)   run the plan",
+        ),
+        Key::HelpRowPreviewSkip => (
+            "s（预览）         跳过有冲突的 target，或不安全的删除",
+            "s (preview)       skip the blocked targets, or the unsafe removals",
+        ),
+        Key::HelpRowPreviewForce => (
+            "F（确认删除）     强制删除含有库中没有内容的副本",
+            "F (confirm)       force the removals that could lose content",
+        ),
+        Key::HelpRowPreviewScroll => (
+            "↑↓ / PgUp PgDn（弹窗）滚动",
+            "↑↓ / PgUp PgDn (popups) scroll",
+        ),
+        // Two paragraphs at the end of the help: what each mode means, and
+        // what the `.agents` directory is.
+        Key::HelpModes => (
+            "项目模式：在已注册的工作区（仓库）中启动，为这个工作区里各 agent 的目录配置 skill，只影响该工作区。全局模式：在主目录中启动，或加 --global，为各 agent 的主目录配置 skill，对所有项目生效。",
+            "Project mode: started in a registered workspace, it configures the skill directories of that workspace's agents and affects that workspace only. Global mode: started in the home directory or with --global, it configures every agent's home directory, which applies to every project.",
+        ),
+        Key::HelpUniversal => (
+            "<工作区>/.agents/skills 和 ~/.agents/skills 是通用目录：Antigravity、Cline、Warp 等多个 agent 都会读取它。在这里配置一次，等于为所有读取它的 agent 配置。",
+            "<workspace>/.agents/skills and ~/.agents/skills are universal directories: several agents (Antigravity, Cline and Warp among others) read them. Configuring one once configures it for every agent that reads it.",
+        ),
+        Key::SearchPrompt => ("筛选: ", "filter: "),
+        Key::SearchKeys => (
+            "Enter 保留   Esc 清除   Ctrl-U 清空",
+            "Enter keep   Esc clear   Ctrl-U wipe",
+        ),
+        Key::SkillsFilterLabel => ("筛选", "filter"),
+        Key::SkillsTagsLabel => ("标签", "tags"),
+        Key::Untagged => ("无标签", "untagged"),
+        Key::NoMatches => (
+            "没有匹配的 skill。按 / 再按 Esc 清除筛选。",
+            "No skill matches. Press / then Esc to clear the filter.",
+        ),
+        Key::TagFilterTitle => ("按标签筛选", "Filter by tag"),
+        Key::TagFilterKeys => (
+            "Space 选择   Enter 应用   Esc 取消   ↑↓ 移动",
+            "Space toggle   Enter apply   Esc cancel   ↑↓ move",
+        ),
+        Key::TagFilterAny => (
+            "列出带有任一所选标签的 skill；和搜索同时生效。",
+            "Lists the skills carrying any of the selected tags; the search applies at the same time.",
+        ),
+        Key::DetailTitle => ("Skill 详情", "Skill details"),
+        Key::DetailDescription => ("描述", "description"),
+        Key::DetailTags => ("标签", "tags"),
+        Key::DetailSource => ("来源", "source"),
+        Key::DetailLibraryPath => ("库路径", "library path"),
+        Key::DetailTargets => ("各 target 上的状态", "status on every target"),
+        Key::DetailDeployed => ("已部署", "deployed"),
+        Key::DetailNotDeployed => ("未部署", "not deployed"),
+        Key::DetailDisabledSlot => ("禁用槽", "disabled slot"),
+        Key::DetailInSync => ("同步", "in sync"),
+        Key::DetailLink => ("link", "link"),
+        Key::DetailCopy => ("copy", "copy"),
+        Key::DetailForeignLink => ("外部链接", "foreign link"),
+        Key::DetailUnknownLink => ("未知", "unknown"),
+        // `{n}` is the number of lines shown.
+        Key::DetailDoc => ("SKILL.md 前 {n} 行", "first {n} lines of SKILL.md"),
+        Key::DetailDocMissing => ("无法读取 SKILL.md", "could not read SKILL.md"),
+        Key::DetailNone => ("（无）", "(none)"),
     };
     match lang {
         Lang::Zh => zh,
@@ -367,6 +551,23 @@ pub fn trf(lang: Lang, key: Key, values: &[(&str, &str)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every key says something in both languages. `ALL` comes from the
+    /// same list as the enum, so a key missing here is missing everywhere.
+    #[test]
+    fn every_key_is_translated_in_both_languages() {
+        assert!(Key::ALL.len() > 100, "{} keys", Key::ALL.len());
+        let mut seen: Vec<Key> = Vec::new();
+        for key in Key::ALL {
+            assert!(!seen.contains(key), "{key:?} is listed twice");
+            seen.push(*key);
+            for lang in [Lang::Zh, Lang::En] {
+                let text = tr(lang, *key);
+                assert!(!text.trim().is_empty(), "{key:?} is empty in {lang:?}");
+                assert!(!text.contains('\n'), "{key:?} in {lang:?} is one line");
+            }
+        }
+    }
 
     #[test]
     fn trf_fills_every_placeholder() {

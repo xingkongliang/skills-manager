@@ -8,7 +8,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
 use crate::app::{App, ScrollView};
-use crate::backend::{BatchPreview, DuplicateWarning, Preview, Warning};
+use crate::backend::{BatchPreview, DuplicateWarning, Note, Preview, Warning};
 use crate::i18n::{tr, trf, Key};
 use crate::model::SyncModeLabel;
 use crate::ui::{centered, display_width, truncate, wrap};
@@ -103,7 +103,12 @@ fn batch_lines(app: &App, batch: &BatchPreview, width: usize) -> Vec<Line<'stati
         let mut line = format!("  − {}  {}", removal.skill, removal.path.display());
         if !removal.safe {
             line.push_str("  ⚠ ");
-            line.push_str(removal.sync_status.as_deref().unwrap_or("unsynced"));
+            line.push_str(
+                removal
+                    .sync_status
+                    .as_deref()
+                    .unwrap_or(tr(app.lang, Key::PreviewUnknownSync)),
+            );
         }
         lines.push(Line::from(line));
     }
@@ -130,7 +135,10 @@ fn batch_lines(app: &App, batch: &BatchPreview, width: usize) -> Vec<Line<'stati
         )));
     }
     for note in &batch.notes {
-        lines.extend(note_lines(note, width));
+        let text = match note {
+            Note::Preserved => tr(app.lang, Key::PreviewPreserved),
+        };
+        lines.extend(note_lines(text, width));
     }
     for warning in &batch.warnings {
         let note = match warning {
@@ -218,7 +226,7 @@ pub fn render(
 }
 
 /// The columns a line of the popup has to itself.
-fn popup_inner_width(area: Rect) -> usize {
+pub(crate) fn popup_inner_width(area: Rect) -> usize {
     (area.width.saturating_sub(4).max(40) - 2) as usize
 }
 
@@ -246,7 +254,10 @@ pub fn render_force(
         body.push(Line::from(""));
         body.push(Line::from(batch.target_label.clone()));
         for removal in batch.unsafe_removals() {
-            let status = removal.sync_status.as_deref().unwrap_or("unsynced");
+            let status = removal
+                .sync_status
+                .as_deref()
+                .unwrap_or(tr(app.lang, Key::PreviewUnknownSync));
             body.push(Line::from(format!(
                 "  − {}  {}  ⚠ {status}",
                 removal.skill,
@@ -323,8 +334,8 @@ pub fn render_confirm_quit(frame: &mut Frame<'_>, area: Rect, app: &App) {
 }
 
 /// A scrolling popup with a title, a body and a footer hint, nearly the whole
-/// screen: a plan can be long.
-fn draw(
+/// screen: a plan, or the help, can be long.
+pub fn draw(
     frame: &mut Frame<'_>,
     area: Rect,
     title: &str,

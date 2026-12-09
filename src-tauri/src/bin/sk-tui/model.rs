@@ -73,7 +73,7 @@ impl LinkKind {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     pub sync_mode: SyncModeLabel,
     pub targets: Vec<TargetRow>,
@@ -84,6 +84,9 @@ pub struct Snapshot {
     pub project_only: Vec<ProjectOnlyRow>,
     /// Loaded for M5; nothing in M3 reads it.
     pub presets: Vec<PresetRow>,
+    /// Where the library is, as the header shows it (`~` for the home
+    /// directory), so the user can tell which library is in use.
+    pub library_label: String,
 }
 
 impl Snapshot {
@@ -130,6 +133,9 @@ pub struct SkillRow {
     pub description: Option<String>,
     pub tags: Vec<String>,
     pub source_type: String,
+    /// What `source_type` refers to: a URL, a path, a repository. `None` for
+    /// a skill that was imported without one.
+    pub source_ref: Option<String>,
     /// M4 derives the deployment directory name from this.
     pub central_path: PathBuf,
     /// Keyed by [`TargetRow::id`].

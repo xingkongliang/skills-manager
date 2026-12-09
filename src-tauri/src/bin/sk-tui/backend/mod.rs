@@ -91,14 +91,26 @@ pub struct BatchPreview {
     /// `(path, reason)`, from `AppError::TargetConflict`.
     pub conflicts: Vec<(PathBuf, String)>,
     pub error: Option<String>,
-    pub notes: Vec<String>,
     /// M6: what the popup words in the interface language, and what a key
     /// can act on (`D` acts on every [`Warning::Duplicate`]).
     pub warnings: Vec<Warning>,
+    /// M4: what the popup words in the interface language and no key acts
+    /// on. Structured for the same reason as [`BatchPreview::warnings`]: the
+    /// backend does not know the interface language.
+    pub notes: Vec<Note>,
 }
 
-/// A note the plan preview shows in the interface language. Unlike
-/// [`BatchPreview::notes`], these are structured, because a key acts on them.
+/// A note the plan preview words in the interface language.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Note {
+    /// A removal in global mode: a copy that no longer matches the recorded
+    /// deployment is not deleted.
+    Preserved,
+}
+
+/// A note the plan preview shows in the interface language. Structured, not
+/// worded: the backend does not know the language, and `D` acts on every
+/// [`Warning::Duplicate`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Warning {
     /// Project mode: the universal directory is written as links, although
@@ -404,6 +416,7 @@ where
             description: skill.description.clone(),
             tags: tags.get(&skill.id).cloned().unwrap_or_default(),
             source_type: skill.source_type.clone(),
+            source_ref: skill.source_ref.clone(),
             central_path: PathBuf::from(&skill.central_path),
             cells: targets
                 .iter()
@@ -472,6 +485,17 @@ pub(crate) fn home_label(path: &Path, home: &Path) -> String {
     }
 }
 
+/// Where the library is, as the header shows it: `central_repo::skills_dir()`
+/// with the home directory written as `~`. Read on every snapshot, since the
+/// user can relocate the library in the desktop app while the TUI is open.
+pub(crate) fn library_label() -> String {
+    let dir = app_lib::core::central_repo::skills_dir();
+    match dirs::home_dir() {
+        Some(home) => home_label(&dir, &home),
+        None => display_path(&dir),
+    }
+}
+
 #[cfg(test)]
 pub mod fake {
     //! A backend that answers from a snapshot the test wrote by hand.
@@ -496,6 +520,7 @@ pub mod fake {
         mode: ModeInfo,
         snapshot: Snapshot,
         calls: Rc<Calls>,
+        broken: bool,
     }
 
     impl FakeBackend {
@@ -511,9 +536,21 @@ pub mod fake {
                     mode,
                     snapshot,
                     calls: calls.clone(),
+                    broken: false,
                 }),
                 calls,
             )
+        }
+
+        /// A backend whose snapshot cannot be read: a library that is not
+        /// available when the app starts.
+        pub fn broken(mode: ModeInfo) -> Box<dyn Backend> {
+            Box::new(Self {
+                mode,
+                snapshot: Snapshot::default(),
+                calls: Rc::new(Calls::default()),
+                broken: true,
+            })
         }
     }
 
@@ -523,7 +560,11 @@ pub mod fake {
         }
 
         fn snapshot(&self) -> anyhow::Result<Snapshot> {
-            Ok(self.snapshot.clone())
+            if self.broken {
+                Err(anyhow::anyhow!("database is locked"))
+            } else {
+                Ok(self.snapshot.clone())
+            }
         }
 
         fn preview(&self, batches: &[Batch]) -> Preview {
@@ -752,6 +793,7 @@ pub mod fake {
                     description: None,
                     tags: Vec::new(),
                     source_type: "local".to_string(),
+                    source_ref: None,
                     central_path: PathBuf::from("/library/brainstorming"),
                     cells,
                 },
@@ -761,6 +803,7 @@ pub mod fake {
                     description: None,
                     tags: Vec::new(),
                     source_type: "local".to_string(),
+                    source_ref: None,
                     central_path: PathBuf::from("/library/code-review"),
                     cells: half,
                 },
@@ -772,6 +815,7 @@ pub mod fake {
                 path: PathBuf::from("/home/me/code/foo/.claude/skills/my-local-skill"),
             }],
             presets: Vec::new(),
+            library_label: "~/.skills-manager/skills".to_string(),
         }
     }
 
@@ -812,8 +856,18 @@ pub mod fake {
         snapshot: Snapshot,
     ) -> (crate::app::App, Rc<Calls>) {
         let (backend, calls) = FakeBackend::counted(mode.clone(), snapshot);
-        let app = crate::app::App::new(backend, lang).expect("fake snapshot");
-        (app, calls)
+        (started(backend, lang), calls)
+    }
+
+    /// An app whose first frame was drawn and whose first snapshot was read,
+    /// as it is once the event loop has started: what a test wants to send
+    /// keys to. Works over a real backend too.
+    pub fn started(backend: Box<dyn Backend>, lang: crate::i18n::Lang) -> crate::app::App {
+        let mut app = crate::app::App::new(backend, lang).expect("no snapshot read yet");
+        if let Some(job) = app.take_job() {
+            app.run_job(job);
+        }
+        app
     }
 
     /// An app with the two presets of [`preset_snapshot`].
@@ -826,6 +880,6 @@ pub mod fake {
             record: project_record("foo"),
             via_ancestor: true,
         };
-        crate::app::App::new(FakeBackend::boxed(mode, snapshot()), lang).expect("fake snapshot")
+        started(FakeBackend::boxed(mode, snapshot()), lang)
     }
 }

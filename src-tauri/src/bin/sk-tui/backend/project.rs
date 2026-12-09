@@ -10,10 +10,10 @@ use app_lib::core::tool_service::{self, ToolInfo};
 use app_lib::core::workspace_ops;
 
 use super::{
-    conflicts_of, display_path, library_rows, load_last_targets, merged_keys, preset_batches,
-    presets, project_write_mode, record_error, resolve_targets, save_last_targets, settings_key,
-    sync_mode, target_label, unavailable, Backend, Batch, BatchPreview, ExecutePlan, ModeInfo,
-    Outcome, PlannedRemoval, PresetRequest, Preview, Warning, DEPLOY_OPTIONS, NO_AGENTS,
+    conflicts_of, display_path, library_label, library_rows, load_last_targets, merged_keys,
+    preset_batches, presets, project_write_mode, record_error, resolve_targets, save_last_targets,
+    settings_key, sync_mode, target_label, unavailable, Backend, Batch, BatchPreview, ExecutePlan,
+    ModeInfo, Outcome, PlannedRemoval, PresetRequest, Preview, Warning, DEPLOY_OPTIONS, NO_AGENTS,
 };
 use crate::model::{DeployedCell, LinkKind, ProjectOnlyRow, Snapshot, TargetRow, Unavailable};
 use crate::universal;
@@ -137,6 +137,7 @@ impl Backend for ProjectBackend {
             skills,
             project_only,
             presets: presets(store)?,
+            library_label: library_label(),
         })
     }
 
@@ -818,8 +819,10 @@ mod tests {
         }
     }
 
+    /// An app over the real backend, as once the event loop has drawn its
+    /// first frame and read the snapshot.
     fn app(fx: &Fx) -> crate::app::App {
-        crate::app::App::new(Box::new(backend(fx)), crate::i18n::Lang::Zh).expect("snapshot")
+        crate::backend::fake::started(Box::new(backend(fx)), crate::i18n::Lang::Zh)
     }
 
     fn press(app: &mut crate::app::App, code: ratatui::crossterm::event::KeyCode) {

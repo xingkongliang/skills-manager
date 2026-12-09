@@ -10,18 +10,14 @@ use app_lib::core::tool_service::{self, ToolInfo};
 use app_lib::core::workspace_ops;
 
 use super::{
-    agent_facts, conflicts_of, global_write_mode, home_label, library_rows, load_last_targets,
-    merged_keys, preset_batches, presets, record_error, resolve_targets, save_last_targets,
-    settings_key, sync_mode, target_label, unavailable, Backend, Batch, BatchPreview, ExecutePlan,
-    ModeInfo, Outcome, PlannedRemoval, PresetRequest, Preview, Warning, NO_AGENTS,
+    agent_facts, conflicts_of, global_write_mode, home_label, library_label, library_rows,
+    load_last_targets, merged_keys, preset_batches, presets, record_error, resolve_targets,
+    save_last_targets, settings_key, sync_mode, target_label, unavailable, Backend, Batch,
+    BatchPreview, ExecutePlan, ModeInfo, Note, Outcome, PlannedRemoval, PresetRequest, Preview,
+    Warning, NO_AGENTS,
 };
 use crate::model::{Cell, DeployedCell, LinkKind, Snapshot, TargetRow, Unavailable};
 use crate::universal;
-
-/// The M4 note on a removal: the global API never deletes what is no longer
-/// the deployment it recorded.
-const PRESERVED_NOTE: &str =
-    "Content that no longer matches the recorded deployment is not deleted; it is preserved.";
 
 pub struct GlobalBackend {
     store: Arc<SkillStore>,
@@ -135,6 +131,7 @@ impl Backend for GlobalBackend {
             skills,
             project_only: Vec::new(),
             presets: presets(store)?,
+            library_label: library_label(),
         })
     }
 
@@ -288,7 +285,7 @@ impl Backend for GlobalBackend {
                 }
             }
             if !req.deploy && !batch.removes.is_empty() {
-                batch.notes.push(PRESERVED_NOTE.to_string());
+                batch.notes.push(Note::Preserved);
             }
         }
         if !req.deploy {
@@ -528,7 +525,7 @@ fn preview_batch(
         }
     }
     if !preview.removes.is_empty() {
-        preview.notes.push(PRESERVED_NOTE.to_string());
+        preview.notes.push(Note::Preserved);
     }
 
     preview
@@ -1260,7 +1257,7 @@ mod tests {
             false,
         )
         .unwrap();
-        let mut app = App::new(Box::new(backend(&fx)), Lang::Zh).expect("snapshot");
+        let mut app = crate::backend::fake::started(Box::new(backend(&fx)), Lang::Zh);
         app.selected_targets = vec!["cline".to_string()];
         app.focus = Pane::Skills;
         press(&mut app, ratatui::crossterm::event::KeyCode::Char(' '));
