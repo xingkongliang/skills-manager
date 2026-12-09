@@ -142,9 +142,17 @@ git diff --color-moved=dimmed-zebra feat/sk-tui -- src-tauri/src/bin/skills-mana
 ## 验收标准
 
 - [ ] 三个平台的 CI 全绿，测试数量不变。
-- [ ] 黄金对比结果为 IDENTICAL。
-- [ ] `workspace_ops` 中除表中注明“私有”的项之外，其余都是 `pub`，报告结构的字段都是 `pub`。
-- [ ] 函数体与移动前逐行一致；唯一允许的差异是 `use` 路径和可见性。
+- [x] 黄金对比结果为 IDENTICAL。
+- [x] `workspace_ops` 中除表中注明“私有”的项之外，其余都是 `pub`，报告结构的字段都是 `pub`。
+- [x] 函数体与移动前逐行一致；唯一允许的差异是 `use` 路径和可见性。
+
+### 验收记录（2026-12-09 review）
+
+- 黄金对比在 CNB 云端重跑：build `cnb-ou4-1k9cbe43a`（临时分支 `tui/m0-m2-verify`，`scripts/ci-golden-m1.sh` 为本文件黄金脚本的逐字副本），OLD = `09a9e62`（M1 之前的 feat/sk-tui 顶端，即 `a2829b7^`）、NEW = `bcf0a36`，输出 `GOLDEN: IDENTICAL`。
+- 静态核对：从 CLI 移出的 742 行在 `workspace_ops.rs` 中逐字再现，仅有的差异是 `pub` 关键字与 `app_lib::` → `crate::`；四个报告结构的字段顺序不变（serde 字段顺序即 JSON 字段顺序）；`map_app_err` 按计划复制而非移动，CLI 保留自己那份；CLI 的 `mod tests` / `mod project_tests` 一行未动。
+- clippy：`--bin sk-tui` 的全部 33 条警告都位于 M1 未触碰的既有 lib 文件（`commands/`、`core/`），`workspace_ops.rs` 与 `src/bin/sk-tui/` 均为零。
+- CI：CNB Linux 流水线绿，测试数不变（718 + 25 = 743，与 M0 合并后相同）；但三个平台的 CI 至今没有任何 macOS/Windows 记录，第一项因此未勾，见 M0-findings 的「验收状态」。
+
 
 ## 不做
 

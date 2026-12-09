@@ -110,3 +110,8 @@ M2 之后 sk-tui 会调用 `app_state::initialize_cli_store()`（`src-tauri/src/
 ## 对 M1 的提示
 
 `src-tauri/Cargo.toml` 里的 `[[bin]]` 是 M0 的额外改动；M9 发布时 `prepare-release.mjs` 仍只改 `[package] version`，不需要为它做特殊处理。CI 的 `cargo test` 会自动编译这条 bin 的测试。
+
+## 验收状态（M0–M2 review，2026-12-09）
+
+- 「三个平台的 CI 全部通过」在 M0/M1/M2 都无法勾选：GitHub fork `lekai63/skills-manager` 上从来没有 Actions 运行记录（PR 也都在 CNB 上），目前唯一存在的 CI 是 CNB 的 Linux 测试（push 触发）。M0（b097311）、M1（a2829b7）、M2（bcf0a36）三个提交的 Linux 流水线全部绿，测试数分别为 743、743、777（M2 新增 sk-tui 的 34 个测试；lib 718 与 CLI 25 始终不变）。
+- M1 黄金对比、clippy 归属检查与 M2 的四个手动检查由 review 用的临时分支 `tui/m0-m2-verify` 在云端复跑（build `cnb-ou4-1k9cbe43a`），结果见 M1/M2 文档的验收记录；远端分支已删，验证脚本留在本地同名分支上。

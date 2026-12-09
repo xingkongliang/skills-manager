@@ -201,10 +201,21 @@ match launch:
 
 ## 验收标准
 
-- [ ] 上述测试全部通过；`clippy -D warnings` 无警告。
-- [ ] 手动检查（在 PR 描述中贴出输出）：
+- [x] 上述测试全部通过；`clippy -D warnings` 无警告。
+- [x] 手动检查（在 PR 描述中贴出输出）：
   - `cd ~ && sk-tui --print-context` → global
   - `cd <已注册仓库>/src && sk-tui --print-context` → project, via_ancestor
   - `cd /tmp/newdir && sk-tui` → 出现注册提示，选 q 后没有任何变化
   - `cd ~/.claude && sk-tui` → 拒绝，并提示使用 `--global`
 - [ ] 注册后，桌面端的项目列表中能看到这个工作区（如果手边有桌面端）。
+
+### 验收记录（2026-12-09 review）
+
+M1、M2 直接推到了 `feat/sk-tui`（无 PR），四项手动检查在 CNB 云端跑（build `cnb-ou4-1k9cbe43a`，临时分支 `tui/m0-m2-verify`：隔离 HOME + 自定义 agent + 已注册仓库的 fixture，用 `script` 伪终端进入交互提示）：
+
+- `cd ~ && sk-tui --print-context` → `{"mode":"global"}`，退出码 0。
+- `cd <已注册仓库>/src && sk-tui --print-context` → `{"mode":"project","id":…,"name":"repo","path":…,"workspace_type":"project","via_ancestor":true}`，退出码 0。
+- 未注册目录：出现 `[1]/[2]/[q]` 注册提示，输入 `q` 后退出码 0；目录内没有创建 `.claude`，库中项目数仍为 1。
+- `cd ~/.claude && sk-tui` → `The start directory is inside a directory skills-manager manages … / Claude Code: ~/.claude`，末行提示使用 `--global`，退出码 2。
+
+测试与 clippy（CNB Linux，`bcf0a36`）：`cargo test` 绿——lib 718 中 711 过 7 忽略、sk-tui 34 全过、CLI 25 全过；`cargo clippy --bin sk-tui` 的 33 条警告全部位于 M0–M2 未触碰的既有 lib 文件（见 M0-findings「本地验收记录」的既有 lint 说明），`src/bin/sk-tui/` 为零。桌面端一项无环境，未验证（注册走的是桌面端自己的 `add_project_internal`，测试已验证入库）。
