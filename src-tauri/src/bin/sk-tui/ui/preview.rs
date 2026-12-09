@@ -8,7 +8,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
 use crate::app::{App, ScrollView};
-use crate::backend::{BatchPreview, DuplicateWarning, Note, Preview, Warning};
+use crate::backend::{BatchPreview, DuplicateWarning, EnableRequest, Note, Preview, Warning};
 use crate::i18n::{tr, trf, Key};
 use crate::model::SyncModeLabel;
 use crate::ui::{centered, display_width, truncate, wrap};
@@ -324,6 +324,29 @@ pub fn render_notice(frame: &mut Frame<'_>, area: Rect, title: &str, body: &str)
         return;
     }
     frame.render_widget(Paragraph::new(body.to_string()), inner);
+}
+
+/// "Disable alpha (.claude/skills)? y/N": the directory is spelled as the
+/// Targets pane spells it.
+pub fn render_confirm_toggle(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    app: &App,
+    request: &EnableRequest,
+    skill_name: &str,
+) {
+    let target = app
+        .snapshot
+        .target(&request.target_id)
+        .map(|target| target.dir_label.as_str())
+        .unwrap_or_else(|| request.target_id.as_str());
+    let key = if request.enable {
+        Key::ConfirmEnable
+    } else {
+        Key::ConfirmDisable
+    };
+    let body = trf(app.lang, key, &[("name", skill_name), ("target", target)]);
+    render_notice(frame, area, tr(app.lang, Key::ConfirmToggleTitle), &body);
 }
 
 /// "Changes are pending — quit anyway?" with the counts.

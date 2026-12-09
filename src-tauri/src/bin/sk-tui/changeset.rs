@@ -191,6 +191,7 @@ mod tests {
                     let cell = if *deployed {
                         Cell::Deployed(DeployedCell {
                             path: PathBuf::from(format!("/repo/{target_id}/{id}")),
+                            relative_path: Some(id.to_string()),
                             sync_status: Some("in_sync".to_string()),
                             enabled: true,
                             link: LinkKind::Link,

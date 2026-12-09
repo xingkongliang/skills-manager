@@ -125,6 +125,10 @@ pub fn render(frame: &mut Frame<'_>, app: &App) {
             tr(app.lang, Key::LoadingText),
         ),
         Some(Modal::ConfirmQuit) => preview::render_confirm_quit(frame, area, app),
+        Some(Modal::ConfirmToggle {
+            request,
+            skill_name,
+        }) => preview::render_confirm_toggle(frame, area, app, request, skill_name),
         Some(Modal::PresetPicker { view }) => presets::render_picker(frame, area, app, view),
         Some(Modal::PresetMembers { preset, view }) => {
             presets::render_members(frame, area, app, preset, view)
@@ -269,6 +273,7 @@ fn footer_hints(app: &App, width: usize) -> String {
             hints.push(hint(Key::HintToggleSkill, 3));
             hints.push(hint(Key::HintSearch, 2));
             hints.push(hint(Key::HintTags, 2));
+            hints.push(hint(Key::HintToggleEnabled, 2));
         }
         Pane::Presets => hints.push(hint(Key::HintPresetKeys, 3)),
     }

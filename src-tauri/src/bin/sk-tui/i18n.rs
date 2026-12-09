@@ -87,6 +87,7 @@ keys! {
     HintSearch,
     HintTags,
     HintPresetKeys,
+    HintToggleEnabled,
     // Status line.
     StatusReloaded,
     StatusTargetNotInstalled,
@@ -95,6 +96,14 @@ keys! {
     StatusNothingToExecute,
     StatusPreviewBlocked,
     StatusNoTags,
+    StatusToggleProjectOnly,
+    StatusToggleNeedsOne,
+    StatusToggleNeedsDeployed,
+    StatusSkillDisabled,
+    StatusSkillEnabled,
+    ConfirmToggleTitle,
+    ConfirmDisable,
+    ConfirmEnable,
     StatusNoPresets,
     StatusPresetNeedsEmptyChangeset,
     StatusPresetEmpty,
@@ -158,6 +167,7 @@ keys! {
     HelpRowOnlyThis,
     HelpRowSpaceSkill,
     HelpRowDetail,
+    HelpRowToggleEnabled,
     HelpRowApply,
     HelpRowClear,
     HelpRowPresets,
@@ -297,6 +307,28 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
             "There are conflicts, so nothing can run. Press s to skip the blocked targets, or Esc to go back.",
         ),
         Key::StatusNoTags => ("库中的 skill 都没有标签", "No skill in the library carries a tag"),
+        Key::StatusToggleProjectOnly => (
+            "启用/禁用只适用于项目模式",
+            "Enabling and disabling is for project mode only",
+        ),
+        Key::StatusToggleNeedsOne => (
+            "启用/禁用需要正好选中一个 target",
+            "Enable or disable with exactly one target selected",
+        ),
+        Key::StatusToggleNeedsDeployed => (
+            "当前 skill 在所选 target 上没有已部署的副本",
+            "The current skill has no deployed copy on the selected target",
+        ),
+        // `{name}` is the skill.
+        Key::StatusSkillDisabled => ("已禁用 {name}", "{name} disabled"),
+        Key::StatusSkillEnabled => ("已启用 {name}", "{name} enabled"),
+        Key::ConfirmToggleTitle => ("启用/禁用", "Enable or disable"),
+        // `{name}` the skill, `{target}` the directory it is copied in.
+        Key::ConfirmDisable => (
+            "禁用 {name}（{target}）？y/N",
+            "Disable {name} on {target}? y/N",
+        ),
+        Key::ConfirmEnable => ("启用 {name}（{target}）？y/N", "Enable {name} on {target}? y/N"),
         Key::ConfirmQuit => ("有未执行的变更，确定退出？y/N", "Changes are pending — quit anyway? y/N"),
         Key::ConfirmQuitTitle => ("退出", "Quit"),
         Key::ResultTitle => ("执行结果", "Result"),
@@ -371,6 +403,7 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         Key::HintSearch => ("/ 搜索", "/ search"),
         Key::HintTags => ("t 标签", "t tags"),
         Key::HintPresetKeys => ("Enter 部署  u 撤销  v 成员", "Enter deploy  u undeploy  v members"),
+        Key::HintToggleEnabled => ("e 启用/禁用", "e enable/disable"),
         Key::PanePresets => ("Presets", "Presets"),
         // `{n}` is the number of skills.
         Key::PresetSkillCount => ("{n} 个 skill", "{n} skill(s)"),
@@ -465,6 +498,10 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         Key::HelpRowDetail => (
             "Enter（Skills）   查看当前 skill 的详情",
             "Enter (Skills)    show the details of the current skill",
+        ),
+        Key::HelpRowToggleEnabled => (
+            "e（Skills）      启用或禁用当前 skill 在所选 target 上的副本（仅项目模式，需正好选中一个 target）",
+            "e (Skills)       enable or disable the current skill's copy on the selected target (project mode, exactly one target selected)",
         ),
         Key::HelpRowPreviewEnter => (
             "Enter（预览）     执行当前计划",
