@@ -1,5 +1,6 @@
 //! The Skills pane: the library, with one dot per selected target, and below
-//! it the skills that only exist in the workspace.
+//! it the skills that only exist in the workspace. The search and the tag
+//! filter (M7) decide which library skills are listed; the title says so.
 
 use ratatui::layout::Rect;
 use ratatui::text::Line;
@@ -35,15 +36,12 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
         (app.snapshot.project_only.len() as u16 + 1).min(inner.height / 2)
     };
 
+    // The library rows that pass the filter; the cursor indexes these.
+    let rows = app.skill_rows();
     // The workspace-only block follows the last skill row rather than being
     // pinned to the bottom, so a short library reads top-down.
     let available = inner.height.saturating_sub(only_height) as usize;
-    let (start, end) = visible_window(
-        app.skill_cursor,
-        app.snapshot.skills.len(),
-        available,
-        &app.skill_scroll,
-    );
+    let (start, end) = visible_window(app.skill_cursor, rows.len(), available, &app.skill_scroll);
     app.skills_page.set(available.max(1));
     let drawn = (end - start) as u16;
     let list_area = Rect::new(inner.x, inner.y, inner.width, drawn);
@@ -54,16 +52,56 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
         inner.height.saturating_sub(drawn),
     );
 
-    render_library(frame, list_area, app, focused, start, end);
+    if rows.is_empty() && app.filter.is_active() {
+        // Nothing passes the filter: say so, and the way back, instead of
+        // leaving an empty pane under a title that explains nothing.
+        frame.render_widget(
+            Paragraph::new(wrapped(app, Key::NoMatches, inner.width as usize)),
+            inner,
+        );
+        return;
+    }
+    render_library(frame, list_area, app, focused, &rows[start..end], start);
     render_project_only(frame, only_area, app);
 }
 
+/// The pane's title, and while a filter is on, how much of the library it
+/// leaves and what it is:
+///
+/// ```text
+/// Skills  12/128  筛选: pdf  标签: rust, 无标签
+/// ```
 fn title(app: &App) -> String {
-    format!(
-        "{}  {}",
+    let total = app.snapshot.skills.len();
+    let mut title = format!("{}  {}", tr(app.lang, Key::PaneSkills), total);
+    if !app.filter.is_active() {
+        return title;
+    }
+    title = format!(
+        "{}  {}/{}",
         tr(app.lang, Key::PaneSkills),
-        app.snapshot.skills.len()
-    )
+        app.skill_rows().len(),
+        total
+    );
+    if !app.filter.query.trim().is_empty() {
+        title.push_str(&format!(
+            "  {}: {}",
+            tr(app.lang, Key::SkillsFilterLabel),
+            app.filter.query.trim()
+        ));
+    }
+    if let Some(tags) = app.filter.tags_label(app.lang) {
+        title.push_str(&format!("  {}: {tags}", tr(app.lang, Key::SkillsTagsLabel)));
+    }
+    title
+}
+
+/// A message broken to the pane's width, so all of it is read.
+fn wrapped(app: &App, key: Key, width: usize) -> Vec<Line<'static>> {
+    crate::ui::wrap(tr(app.lang, key), width)
+        .into_iter()
+        .map(Line::from)
+        .collect()
 }
 
 fn render_library(
@@ -71,21 +109,29 @@ fn render_library(
     area: Rect,
     app: &App,
     focused: bool,
+    rows: &[usize],
     start: usize,
-    end: usize,
 ) {
     if area.is_empty() {
         return;
     }
-    let name_column = name_column(app, area.width as usize);
+    // Only the names on screen matter for the column: a long name the filter
+    // hides must not push the dots of everything else to the right.
+    let name_column = name_column_for(
+        rows.iter()
+            .map(|index| display_width(&app.snapshot.skills[*index].name)),
+        app.selected_targets.len(),
+        area.width as usize,
+    );
 
-    for (position, skill) in app.snapshot.skills.iter().enumerate().take(end).skip(start) {
+    for (offset, index) in rows.iter().enumerate() {
+        let position = start + offset;
         let at_cursor = position == app.skill_cursor;
-        let row = Rect::new(area.x, area.y + (position - start) as u16, area.width, 1);
+        let row = Rect::new(area.x, area.y + offset as u16, area.width, 1);
         frame.render_widget(
             Paragraph::new(skill_line(
                 app,
-                skill,
+                &app.snapshot.skills[*index],
                 at_cursor,
                 name_column,
                 area.width as usize,
@@ -94,19 +140,6 @@ fn render_library(
             row,
         );
     }
-}
-
-/// Names line up in a column so the dots do too, as long as the pane has room
-/// for the widest name and one dot per selected target.
-fn name_column(app: &App, width: usize) -> usize {
-    name_column_for(
-        app.snapshot
-            .skills
-            .iter()
-            .map(|skill| display_width(&skill.name)),
-        app.selected_targets.len(),
-        width,
-    )
 }
 
 /// The width of the name column for rows that list `names`, each followed by

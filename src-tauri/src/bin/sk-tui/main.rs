@@ -6,8 +6,10 @@ mod app;
 mod backend;
 mod changeset;
 mod context;
+mod filter;
 mod i18n;
 mod model;
+mod skill_doc;
 mod ui;
 mod universal;
 
@@ -137,6 +139,9 @@ fn main() -> anyhow::Result<()> {
         std::process::exit(2);
     }
 
+    // The snapshot is not read here: the first frame says "loading…", and
+    // the loop reads it after that frame, so a slow workspace does not look
+    // like a hang before anything is on screen.
     let mut app = App::new(backend::for_mode(store.clone(), &mode), lang)?;
     let mut terminal = ratatui::init();
     // `init` installed a panic hook that restores the terminal, so a panic
@@ -150,8 +155,8 @@ fn main() -> anyhow::Result<()> {
 /// next draw paints.
 ///
 /// A queued job runs after the frame that announced it was drawn and before
-/// the next event is read, so the user sees "working…" while the deployment
-/// blocks.
+/// the next event is read, so the user sees "loading…" or "working…" while
+/// the backend blocks.
 fn event_loop(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> anyhow::Result<()> {
     loop {
         terminal.draw(|frame| app.render(frame))?;
@@ -166,7 +171,12 @@ fn event_loop(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> anyhow:
             }
         }
         if app.should_quit {
-            return Ok(());
+            // A start that could not read the snapshot ends here; its
+            // message is for the terminal, after it is restored.
+            return match app.take_exit_error() {
+                Some(error) => Err(anyhow!(error)),
+                None => Ok(()),
+            };
         }
     }
 }

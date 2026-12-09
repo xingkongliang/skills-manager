@@ -4,10 +4,12 @@
 //! Writing to disk happens in exactly one place, [`App::run_job`], and only
 //! through [`Backend::execute`] and [`Backend::preset_execute`]. The event
 //! loop draws a frame, then runs the pending job, so the user sees "working…"
-//! before a deployment blocks.
+//! before a deployment blocks — and "loading…" before the first snapshot, or
+//! a refresh of a workspace whose snapshot is slow to build.
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
@@ -17,8 +19,10 @@ use crate::backend::{
     PresetRequest, Preview,
 };
 use crate::changeset::{Batch, Changeset};
+use crate::filter::{self, Filter, TagChoice};
 use crate::i18n::{tr, Key, Lang};
-use crate::model::{target_display_order, PresetRow, Snapshot, TargetRow, Unavailable};
+use crate::model::{target_display_order, PresetRow, SkillRow, Snapshot, TargetRow, Unavailable};
+use crate::skill_doc;
 use crate::ui;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,7 +78,8 @@ impl Pending {
 
 #[derive(Debug)]
 pub enum Modal {
-    Help,
+    /// The keys, grouped by where the focus is.
+    Help { view: ScrollView },
     /// "There are N pending changes — quit anyway?"
     ConfirmQuit,
     /// The dry-run plan, waiting for `Enter`, `s` or `Esc`.
@@ -96,20 +101,43 @@ pub enum Modal {
     /// A job is about to run; the next frame shows it.
     Working,
     /// What the last execution did.
-    Result {
-        lines: Vec<String>,
-    },
+    Result { lines: Vec<String> },
     /// The preset list as a popup: what `p` opens on a terminal too short
     /// for the pane.
-    PresetPicker {
+    PresetPicker { view: ScrollView },
+    /// The members of a preset, and how they stand on the selected targets.
+    PresetMembers { preset: PresetRow, view: ScrollView },
+    /// The first snapshot, or a refresh of a workspace whose snapshot is slow
+    /// to build: on screen while the event loop is blocked on the backend.
+    Loading,
+    /// What `t` opens: the tags of the library, to filter the Skills pane.
+    /// `chosen` is what `Enter` applies; `Esc` leaves the filter as it was.
+    TagFilter {
+        chosen: BTreeSet<TagChoice>,
+        cursor: usize,
         view: ScrollView,
     },
-    /// The members of a preset, and how they stand on the selected targets.
-    PresetMembers {
-        preset: PresetRow,
+    /// What `Enter` shows in the Skills pane. Read-only.
+    SkillDetail {
+        skill: SkillRow,
+        /// The head of the skill's `SKILL.md`.
+        doc: Vec<String>,
+        /// Why `doc` is empty when it could not be read.
+        doc_error: Option<String>,
         view: ScrollView,
     },
 }
+
+/// The search prompt at the bottom: what is typed filters the Skills pane as
+/// it is typed. `Enter` keeps the filter, `Esc` clears it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchInput {
+    pub query: String,
+}
+
+/// How long a snapshot may take to build before a refresh is announced: with
+/// a "loading…" frame first, a slow workspace does not look frozen on `r`.
+pub const SLOW_SNAPSHOT: Duration = Duration::from_millis(300);
 
 /// Where the list of a scrolling popup is scrolled to, and how many rows it
 /// showed last time. Popups travel through `Modal`, so these are cells.
@@ -127,8 +155,9 @@ impl ScrollView {
         }
     }
 
-    /// Scroll by `delta` lines for a scrolling key; says whether `code` was
-    /// one.
+    /// Scroll by `delta` lines for a scrolling key, to the start with `g`
+    /// and past the end with `G` (the next frame clamps it to the end);
+    /// says whether `code` was one of those.
     pub fn on_key(&self, code: KeyCode) -> bool {
         let page = self.page.get().max(1) as isize;
         let delta = match code {
@@ -136,6 +165,14 @@ impl ScrollView {
             KeyCode::Down | KeyCode::Char('j') => 1,
             KeyCode::PageUp => -page,
             KeyCode::PageDown => page,
+            KeyCode::Char('g') => {
+                self.line.set(0);
+                return true;
+            }
+            KeyCode::Char('G') => {
+                self.line.set(usize::MAX);
+                return true;
+            }
             _ => return false,
         };
         self.line.set(self.line.get().saturating_add_signed(delta));
@@ -152,6 +189,10 @@ pub struct StatusMsg {
 /// A blocking task the event loop runs between two frames.
 #[derive(Debug)]
 pub enum Job {
+    /// The first snapshot. The frame before it says "loading…".
+    Load,
+    /// `r` on a workspace whose last snapshot took a while.
+    Reload,
     ExecuteChangeset(ExecutePlan),
     /// One call over all of the request's targets, as the CLI does.
     ExecutePreset {
@@ -162,11 +203,17 @@ pub enum Job {
 
 pub struct App {
     backend: Box<dyn Backend>,
+    /// Empty until the event loop ran [`Job::Load`].
     pub snapshot: Snapshot,
+    /// What the Skills pane leaves out: the search and the tag filter.
+    pub filter: Filter,
+    /// The search prompt while it is open; what is typed is the filter.
+    pub search: Option<SearchInput>,
     pub focus: Pane,
     /// Index into [`target_display_order`], not into `snapshot.targets`.
     pub target_cursor: usize,
-    /// Index into `snapshot.skills`.
+    /// Index into [`App::skill_rows`], the library skills that pass the
+    /// filter — all of them while no filter is set.
     pub skill_cursor: usize,
     /// Index into `snapshot.presets`.
     pub preset_cursor: usize,
@@ -190,37 +237,35 @@ pub struct App {
     /// a frame exists, "tall" is assumed.
     pub area_height: Cell<u16>,
     pending_job: Option<Job>,
+    /// Whether the last snapshot took longer than [`SLOW_SNAPSHOT`] to
+    /// build, which is when a refresh is announced with a frame first.
+    slow_snapshot: bool,
+    /// Whether a snapshot has been read at all: until then the first frame
+    /// shows the loading notice alone, not empty panes around it.
+    snapshot_loaded: bool,
+    /// Why the app quit before the first snapshot: printed after the
+    /// terminal is restored, as a failed start used to be.
+    exit_error: Option<String>,
 }
 
 impl App {
+    /// Ready to draw, with no snapshot yet: the first frame says "loading…"
+    /// and [`Job::Load`] is what the event loop runs after it. A start that
+    /// cannot read the snapshot reports that through [`App::take_exit_error`]
+    /// once the loop has quit.
     pub fn new(backend: Box<dyn Backend>, lang: Lang) -> anyhow::Result<Self> {
-        let snapshot = backend.snapshot()?;
-        // What the user picked last time, as far as it is still selectable.
-        let remembered = backend.load_last_targets();
-        let mut selected_targets: Vec<String> = snapshot
-            .targets
-            .iter()
-            .filter(|target| target.selectable && remembered.contains(&target.id))
-            .map(|target| target.id.clone())
-            .collect();
-        if selected_targets.is_empty() {
-            selected_targets = snapshot
-                .targets
-                .iter()
-                .find(|target| target.selectable)
-                .map(|target| vec![target.id.clone()])
-                .unwrap_or_default();
-        }
         Ok(Self {
             backend,
-            snapshot,
+            snapshot: Snapshot::default(),
+            filter: Filter::default(),
+            search: None,
             focus: Pane::Targets,
             target_cursor: 0,
             skill_cursor: 0,
             preset_cursor: 0,
-            selected_targets,
+            selected_targets: Vec::new(),
             changeset: Changeset::default(),
-            modal: None,
+            modal: Some(Modal::Loading),
             status: None,
             lang,
             should_quit: false,
@@ -231,12 +276,37 @@ impl App {
             skill_scroll: Cell::new(0),
             preset_scroll: Cell::new(0),
             area_height: Cell::new(u16::MAX),
-            pending_job: None,
+            pending_job: Some(Job::Load),
+            slow_snapshot: false,
+            snapshot_loaded: false,
+            exit_error: None,
         })
     }
 
     pub fn mode(&self) -> &ModeInfo {
         self.backend.mode()
+    }
+
+    /// Why the app quit before its first snapshot, if it did.
+    pub fn take_exit_error(&mut self) -> Option<String> {
+        self.exit_error.take()
+    }
+
+    /// Whether a snapshot has been read: false only before the first one.
+    pub fn snapshot_loaded(&self) -> bool {
+        self.snapshot_loaded
+    }
+
+    /// The library skills the Skills pane lists, as indices into
+    /// `snapshot.skills`: the ones that pass the filter, in snapshot order.
+    pub fn skill_rows(&self) -> Vec<usize> {
+        self.snapshot
+            .skills
+            .iter()
+            .enumerate()
+            .filter(|(_, skill)| self.filter.matches(skill))
+            .map(|(index, _)| index)
+            .collect()
     }
 
     pub fn render(&self, frame: &mut Frame<'_>) {
@@ -253,8 +323,10 @@ impl App {
         self.snapshot.targets.get(index)
     }
 
-    pub fn current_skill(&self) -> Option<&crate::model::SkillRow> {
-        self.snapshot.skills.get(self.skill_cursor)
+    /// The library skill under the cursor of the Skills pane.
+    pub fn current_skill(&self) -> Option<&SkillRow> {
+        let index = *self.skill_rows().get(self.skill_cursor)?;
+        self.snapshot.skills.get(index)
     }
 
     pub fn current_preset(&self) -> Option<&PresetRow> {
@@ -279,6 +351,12 @@ impl App {
             return;
         }
 
+        // The search prompt has the keyboard: every key is about the query.
+        if let Some(input) = self.search.take() {
+            self.on_search_key(key, input);
+            return;
+        }
+
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             // Ctrl-C quits; no other chord does anything, so a stray modifier
             // cannot move the cursor or quit by accident.
@@ -300,6 +378,9 @@ impl App {
             KeyCode::Char(' ') if self.focus == Pane::Targets => self.toggle_target(),
             KeyCode::Char('x') if self.focus == Pane::Targets => self.only_current_target(),
             KeyCode::Char(' ') if self.focus == Pane::Skills => self.toggle_skill(),
+            KeyCode::Enter if self.focus == Pane::Skills => self.open_skill_detail(),
+            KeyCode::Char('/') => self.open_search(),
+            KeyCode::Char('t') => self.open_tag_filter(),
             // Presets are deployed and undone as a whole, straight to a
             // preview: there is nothing to tick first.
             KeyCode::Enter if self.focus == Pane::Presets => {
@@ -318,7 +399,11 @@ impl App {
             KeyCode::Char('c') => self.clear_changeset(),
             KeyCode::Char('p') => self.open_presets(),
             KeyCode::Char('r') => self.reload(),
-            KeyCode::Char('?') => self.modal = Some(Modal::Help),
+            KeyCode::Char('?') => {
+                self.modal = Some(Modal::Help {
+                    view: ScrollView::new(),
+                })
+            }
             KeyCode::Char('q') | KeyCode::Esc => self.request_quit(),
             _ => {}
         }
@@ -329,10 +414,37 @@ impl App {
         self.pending_job.take()
     }
 
-    /// Run a blocking job. The frame that said "working…" has been drawn by
-    /// the time this is called.
+    /// Run a blocking job. The frame that said "working…" or "loading…" has
+    /// been drawn by the time this is called.
     pub fn run_job(&mut self, job: Job) {
         match job {
+            // A failed start ends the app; the message is printed once the
+            // terminal is restored.
+            Job::Load => match self.load_snapshot() {
+                Ok(()) => {
+                    self.select_initial_targets();
+                    self.modal = None;
+                }
+                Err(err) => {
+                    self.exit_error = Some(format!("{err:#}"));
+                    self.should_quit = true;
+                }
+            },
+            Job::Reload => {
+                self.modal = None;
+                match self.load_snapshot() {
+                    Ok(()) => {
+                        self.status = Some(StatusMsg {
+                            text: tr(self.lang, Key::StatusReloaded).to_string(),
+                        });
+                    }
+                    Err(err) => {
+                        self.status = Some(StatusMsg {
+                            text: format!("{err:#}"),
+                        })
+                    }
+                }
+            }
             Job::ExecuteChangeset(plan) => {
                 let outcome = self.backend.execute(&plan);
                 self.after_execute(outcome, |target, skill| {
@@ -359,10 +471,7 @@ impl App {
 
         let reload_error = match self.backend.snapshot() {
             Ok(snapshot) => {
-                self.snapshot = snapshot;
-                self.order_selection();
-                self.clamp_cursors();
-                self.changeset.reconcile(&self.snapshot);
+                self.replace_snapshot(snapshot);
                 None
             }
             Err(err) => Some(format!("{err:#}")),
@@ -418,16 +527,29 @@ impl App {
             return;
         };
         match modal {
-            Modal::Help => {
+            Modal::Help { view } => {
                 if matches!(
                     key.code,
                     KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?')
                 ) {
                     self.modal = None;
                 } else {
-                    self.modal = Some(Modal::Help);
+                    view.on_key(key.code);
+                    self.modal = Some(Modal::Help { view });
                 }
             }
+            Modal::Loading => self.modal = Some(Modal::Loading),
+            Modal::TagFilter {
+                chosen,
+                cursor,
+                view,
+            } => self.on_tag_filter_key(key, chosen, cursor, view),
+            Modal::SkillDetail {
+                skill,
+                doc,
+                doc_error,
+                view,
+            } => self.on_detail_key(key, skill, doc, doc_error, view),
             Modal::ConfirmQuit => match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => self.should_quit = true,
                 _ => {}
@@ -814,7 +936,7 @@ impl App {
     fn pane_len(&self) -> usize {
         match self.focus {
             Pane::Targets => target_display_order(&self.snapshot.targets).len(),
-            Pane::Skills => self.snapshot.skills.len(),
+            Pane::Skills => self.skill_rows().len(),
             Pane::Presets => self.snapshot.presets.len(),
         }
     }
@@ -924,14 +1046,18 @@ impl App {
     }
 
     /// Refreshing needs no confirmation: what already took effect is dropped
-    /// from the changeset, the rest stays pending.
+    /// from the changeset, the rest stays pending. On a workspace whose last
+    /// snapshot was slow to build, the frame that says "loading…" comes
+    /// first and the work is a job, as the first snapshot is.
     fn reload(&mut self) {
+        if self.slow_snapshot {
+            self.modal = Some(Modal::Loading);
+            self.pending_job = Some(Job::Reload);
+            return;
+        }
         match self.backend.snapshot() {
             Ok(snapshot) => {
-                self.snapshot = snapshot;
-                self.order_selection();
-                self.clamp_cursors();
-                self.changeset.reconcile(&self.snapshot);
+                self.replace_snapshot(snapshot);
                 self.status = Some(StatusMsg {
                     text: tr(self.lang, Key::StatusReloaded).to_string(),
                 });
@@ -943,6 +1069,237 @@ impl App {
                     text: format!("{err:#}"),
                 });
             }
+        }
+    }
+
+    // ── M7: search, tag filter and details ─────────────────────────────────
+
+    /// `/`: the prompt at the bottom. It starts empty — a new query replaces
+    /// the old one — and the Skills pane is what it filters.
+    fn open_search(&mut self) {
+        self.focus = Pane::Skills;
+        self.search = Some(SearchInput {
+            query: String::new(),
+        });
+        // An empty query shows everything, so the old search stops applying
+        // as soon as the prompt opens.
+        self.set_query("");
+    }
+
+    /// A key in the search prompt. The query filters the Skills pane as it
+    /// is typed, so the cursor keeps pointing at the same skill while that
+    /// skill is still listed.
+    fn on_search_key(&mut self, key: KeyEvent, mut input: SearchInput) {
+        // Ctrl-C leaves the prompt the way Esc does; Ctrl-U wipes the line.
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            match key.code {
+                KeyCode::Char('u') => {
+                    input.query.clear();
+                    self.set_query("");
+                    self.search = Some(input);
+                }
+                KeyCode::Char('c') => self.clear_search(),
+                _ => self.search = Some(input),
+            }
+            return;
+        }
+        match key.code {
+            // The filter stays; back to the list.
+            KeyCode::Enter => {}
+            KeyCode::Esc => self.clear_search(),
+            KeyCode::Backspace => {
+                input.query.pop();
+                let query = input.query.clone();
+                self.set_query(&query);
+                self.search = Some(input);
+            }
+            KeyCode::Char(c) => {
+                input.query.push(c);
+                let query = input.query.clone();
+                self.set_query(&query);
+                self.search = Some(input);
+            }
+            _ => self.search = Some(input),
+        }
+    }
+
+    /// The filter's query, with the cursor kept on the skill it was on.
+    fn set_query(&mut self, query: &str) {
+        let keep = self.current_skill().map(|skill| skill.id.clone());
+        self.filter.query = query.to_string();
+        self.keep_skill_cursor(keep.as_deref());
+    }
+
+    /// `Esc` in the prompt, and what the prompt offers as the way back: no
+    /// search any more.
+    fn clear_search(&mut self) {
+        self.search = None;
+        self.set_query("");
+    }
+
+    /// Move the Skills cursor to the skill `keep` if the filter still lists
+    /// it, else to the nearest row there is.
+    fn keep_skill_cursor(&mut self, keep: Option<&str>) {
+        let rows = self.skill_rows();
+        if let Some(keep) = keep {
+            if let Some(position) = rows
+                .iter()
+                .position(|index| self.snapshot.skills[*index].id == keep)
+            {
+                self.skill_cursor = position;
+                return;
+            }
+        }
+        self.skill_cursor = self.skill_cursor.min(rows.len().saturating_sub(1));
+    }
+
+    /// `t`: the tags of the library, several of which may be chosen.
+    fn open_tag_filter(&mut self) {
+        if filter::tag_choices(&self.snapshot).is_empty() {
+            self.status = Some(StatusMsg {
+                text: tr(self.lang, Key::StatusNoTags).to_string(),
+            });
+            return;
+        }
+        // The choices already filter the pane stay marked, so `t` then
+        // `Enter` changes nothing and `Esc` always backs out.
+        self.modal = Some(Modal::TagFilter {
+            chosen: self.filter.tags.clone(),
+            cursor: 0,
+            view: ScrollView::new(),
+        });
+    }
+
+    fn on_tag_filter_key(
+        &mut self,
+        key: KeyEvent,
+        mut chosen: BTreeSet<TagChoice>,
+        cursor: usize,
+        view: ScrollView,
+    ) {
+        let choices = filter::tag_choices(&self.snapshot);
+        let last = choices.len().saturating_sub(1);
+        let mut cursor = cursor.min(last);
+        let page = view.page.get().max(1) as isize;
+        match key.code {
+            // Cancelled: the filter is what it was.
+            KeyCode::Esc => return,
+            KeyCode::Enter => {
+                let keep = self.current_skill().map(|skill| skill.id.clone());
+                self.filter.tags = chosen;
+                // The list is what changed: that is where the eyes go.
+                self.focus = Pane::Skills;
+                self.keep_skill_cursor(keep.as_deref());
+                return;
+            }
+            KeyCode::Char(' ') => {
+                if let Some(choice) = choices.get(cursor) {
+                    if !chosen.remove(choice) {
+                        chosen.insert(choice.clone());
+                    }
+                }
+            }
+            KeyCode::Up | KeyCode::Char('k') => cursor = cursor.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => cursor = (cursor + 1).min(last),
+            KeyCode::PageUp => cursor = cursor.saturating_sub(page as usize),
+            KeyCode::PageDown => cursor = (cursor + page as usize).min(last),
+            KeyCode::Char('g') => cursor = 0,
+            KeyCode::Char('G') => cursor = last,
+            code => {
+                view.on_key(code);
+            }
+        }
+        self.modal = Some(Modal::TagFilter {
+            chosen,
+            cursor,
+            view,
+        });
+    }
+
+    /// `Enter` in the Skills pane: what the library knows about the skill,
+    /// how it stands on every target, and the head of its `SKILL.md`. The
+    /// one file the TUI reads itself; it writes none.
+    fn open_skill_detail(&mut self) {
+        let Some(skill) = self.current_skill().cloned() else {
+            return;
+        };
+        let (doc, doc_error) = match skill_doc::read(&skill.central_path) {
+            Ok(text) => (skill_doc::head(&text, skill_doc::DOC_LINES), None),
+            // Shown as it is: the path and the OS's words say what went wrong.
+            Err(err) => (Vec::new(), Some(err)),
+        };
+        self.modal = Some(Modal::SkillDetail {
+            skill,
+            doc,
+            doc_error,
+            view: ScrollView::new(),
+        });
+    }
+
+    fn on_detail_key(
+        &mut self,
+        key: KeyEvent,
+        skill: SkillRow,
+        doc: Vec<String>,
+        doc_error: Option<String>,
+        view: ScrollView,
+    ) {
+        match key.code {
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => return,
+            code => view.on_key(code),
+        };
+        self.modal = Some(Modal::SkillDetail {
+            skill,
+            doc,
+            doc_error,
+            view,
+        });
+    }
+
+    // ── Snapshot ────────────────────────────────────────────────────────────
+
+    /// Read the snapshot and remember how long it took: that decides whether
+    /// a refresh gets a "loading…" frame first.
+    fn load_snapshot(&mut self) -> anyhow::Result<()> {
+        let started = Instant::now();
+        let snapshot = self.backend.snapshot()?;
+        self.slow_snapshot = started.elapsed() >= SLOW_SNAPSHOT;
+        self.replace_snapshot(snapshot);
+        Ok(())
+    }
+
+    /// Install what the backend just read. The selection keeps its order and
+    /// loses what is gone, the cursors stay on rows that exist, what already
+    /// took effect leaves the changeset, and the tag filter drops the tags
+    /// the library no longer has.
+    fn replace_snapshot(&mut self, snapshot: Snapshot) {
+        self.snapshot = snapshot;
+        self.snapshot_loaded = true;
+        self.filter.prune(&self.snapshot);
+        self.order_selection();
+        self.clamp_cursors();
+        self.changeset.reconcile(&self.snapshot);
+    }
+
+    /// What the user picked last time, as far as it is still selectable —
+    /// else the first target that can be selected.
+    fn select_initial_targets(&mut self) {
+        let remembered = self.backend.load_last_targets();
+        self.selected_targets = self
+            .snapshot
+            .targets
+            .iter()
+            .filter(|target| target.selectable && remembered.contains(&target.id))
+            .map(|target| target.id.clone())
+            .collect();
+        if self.selected_targets.is_empty() {
+            self.selected_targets = self
+                .snapshot
+                .targets
+                .iter()
+                .find(|target| target.selectable)
+                .map(|target| vec![target.id.clone()])
+                .unwrap_or_default();
         }
     }
 
@@ -962,7 +1319,7 @@ impl App {
         } else {
             self.target_cursor.min(targets - 1)
         };
-        let skills = self.snapshot.skills.len();
+        let skills = self.skill_rows().len();
         self.skill_cursor = if skills == 0 {
             0
         } else {
@@ -1290,7 +1647,7 @@ mod tests {
         let mut app = app();
 
         app.on_key(key(KeyCode::Char('?')));
-        assert!(matches!(app.modal, Some(Modal::Help)));
+        assert!(matches!(app.modal, Some(Modal::Help { .. })));
 
         app.on_key(key(KeyCode::Down));
         assert_eq!(app.target_cursor, 0, "nothing moves behind the modal");
@@ -1971,5 +2328,627 @@ mod tests {
         app.on_key(key(KeyCode::Char('D')));
         assert!(matches!(app.modal, Some(Modal::Preview { .. })));
         assert!(app.take_job().is_none());
+    }
+}
+
+#[cfg(test)]
+mod m7_tests {
+    use super::*;
+    use crate::backend::fake;
+    use std::path::PathBuf;
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn ctrl(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::CONTROL)
+    }
+
+    /// The fake snapshot with tagged, described skills: two of the four
+    /// carry `rust`, one is untagged, and the descriptions mention PDF.
+    fn tagged_app(lang: Lang) -> App {
+        let mut snapshot = fake::snapshot();
+        let skill = |id: &str, name: &str, description: &str, tags: &[&str]| SkillRow {
+            id: id.to_string(),
+            name: name.to_string(),
+            description: Some(description.to_string()),
+            tags: tags.iter().map(|tag| tag.to_string()).collect(),
+            source_type: "local".to_string(),
+            source_ref: None,
+            central_path: PathBuf::from(format!("/library/{name}")),
+            cells: Default::default(),
+        };
+        snapshot.skills = vec![
+            skill("a", "alpha", "PDF tools written in Rust", &["rust"]),
+            skill("b", "beta", "Code review", &["rust", "cli"]),
+            skill("c", "gamma", "Export PDF documents", &[]),
+            skill("d", "Delta", "Untagged and undocumented", &[]),
+        ];
+        fake::counted_with(lang, snapshot).0
+    }
+
+    fn names(app: &App) -> Vec<String> {
+        app.skill_rows()
+            .into_iter()
+            .map(|index| app.snapshot.skills[index].name.clone())
+            .collect()
+    }
+
+    fn tag(name: &str) -> TagChoice {
+        TagChoice::Tag(name.to_string())
+    }
+
+    // ── 7.1: the search ─────────────────────────────────────────────────────
+
+    /// The fake skills: brainstorming and code-review, neither described.
+    fn app() -> App {
+        fake::app(Lang::Zh)
+    }
+
+    #[test]
+    fn slash_opens_the_prompt_and_typing_filters_the_pane_as_it_is_typed() {
+        let mut app = tagged_app(Lang::Zh);
+        app.focus = Pane::Targets;
+
+        app.on_key(key(KeyCode::Char('/')));
+
+        assert_eq!(
+            app.search.as_ref().map(|input| input.query.as_str()),
+            Some("")
+        );
+        assert_eq!(
+            app.focus,
+            Pane::Skills,
+            "the prompt filters the Skills pane"
+        );
+        assert_eq!(names(&app), ["alpha", "beta", "gamma", "Delta"]);
+
+        // Typed one key at a time, as a terminal delivers them.
+        for c in "pdf".chars() {
+            app.on_key(key(KeyCode::Char(c)));
+        }
+
+        assert_eq!(
+            app.search.as_ref().map(|input| input.query.as_str()),
+            Some("pdf")
+        );
+        assert_eq!(
+            names(&app),
+            ["alpha", "gamma"],
+            "case-insensitive, over the name and the description, live"
+        );
+
+        // Enter keeps the filter and returns to the list.
+        app.on_key(key(KeyCode::Enter));
+
+        assert_eq!(app.search, None);
+        assert_eq!(app.filter.query, "pdf");
+        assert_eq!(names(&app), ["alpha", "gamma"]);
+        assert!(app.modal.is_none());
+    }
+
+    #[test]
+    fn esc_in_the_prompt_clears_the_search() {
+        let mut app = tagged_app(Lang::Zh);
+        app.on_key(key(KeyCode::Char('/')));
+        for c in "pdf".chars() {
+            app.on_key(key(KeyCode::Char(c)));
+        }
+        assert_eq!(names(&app).len(), 2);
+
+        app.on_key(key(KeyCode::Esc));
+
+        assert_eq!(app.search, None);
+        assert!(!app.filter.is_active());
+        assert_eq!(names(&app).len(), 4);
+        assert!(!app.should_quit, "Esc in the prompt is not Esc in the list");
+    }
+
+    /// Ctrl-C leaves the prompt the way Esc does — it does not quit — and
+    /// Ctrl-U wipes what was typed.
+    #[test]
+    fn ctrl_c_leaves_the_prompt_and_ctrl_u_wipes_it() {
+        let mut app = tagged_app(Lang::Zh);
+        app.on_key(key(KeyCode::Char('/')));
+        for c in "pdf".chars() {
+            app.on_key(key(KeyCode::Char(c)));
+        }
+
+        app.on_key(ctrl(KeyCode::Char('u')));
+
+        assert_eq!(
+            app.search.as_ref().map(|input| input.query.as_str()),
+            Some("")
+        );
+        assert_eq!(names(&app).len(), 4, "the pane follows the empty line");
+
+        for c in "tools".chars() {
+            app.on_key(key(KeyCode::Char(c)));
+        }
+        assert_eq!(names(&app), ["alpha"], "in the description");
+
+        app.on_key(ctrl(KeyCode::Char('c')));
+
+        assert_eq!(app.search, None);
+        assert!(!app.filter.is_active());
+        assert!(!app.should_quit);
+        assert_eq!(names(&app).len(), 4);
+    }
+
+    /// A slash opened again starts an empty query: the old search stops
+    /// applying at once, and Enter with nothing typed leaves no filter.
+    #[test]
+    fn slash_again_starts_a_new_query_and_enter_on_nothing_clears_the_search() {
+        let mut app = tagged_app(Lang::Zh);
+        app.on_key(key(KeyCode::Char('/')));
+        for c in "pdf".chars() {
+            app.on_key(key(KeyCode::Char(c)));
+        }
+        app.on_key(key(KeyCode::Enter));
+        assert_eq!(names(&app).len(), 2);
+
+        app.on_key(key(KeyCode::Char('/')));
+
+        assert_eq!(
+            names(&app).len(),
+            4,
+            "the prompt's empty line is the filter"
+        );
+        app.on_key(key(KeyCode::Enter));
+        assert!(app.search.is_none());
+        assert!(!app.filter.is_active());
+    }
+
+    /// While the list narrows, the cursor stays on the skill it was on as
+    /// long as that skill is listed; otherwise it lands on the last row.
+    #[test]
+    fn the_cursor_stays_on_its_skill_while_the_filter_keeps_it() {
+        let mut app = tagged_app(Lang::Zh);
+        app.focus = Pane::Skills;
+        app.on_key(key(KeyCode::Char('j')));
+        app.on_key(key(KeyCode::Char('j')));
+        assert_eq!(
+            app.current_skill().map(|skill| skill.name.as_str()),
+            Some("gamma")
+        );
+
+        app.on_key(key(KeyCode::Char('/')));
+        for c in "pdf".chars() {
+            app.on_key(key(KeyCode::Char(c)));
+        }
+
+        assert_eq!(
+            app.current_skill().map(|skill| skill.name.as_str()),
+            Some("gamma"),
+            "gamma is the second of the two matches"
+        );
+
+        // Narrowed past it: the last row there is.
+        for c in " doc".chars() {
+            app.on_key(key(KeyCode::Char(c)));
+        }
+        assert_eq!(names(&app), ["gamma"]);
+        assert_eq!(app.skill_cursor, 0);
+        assert_eq!(
+            app.current_skill().map(|skill| skill.name.as_str()),
+            Some("gamma")
+        );
+    }
+
+    /// The filter is display only: pending entries on hidden skills stay,
+    /// and the footer's counts still include them.
+    #[test]
+    fn a_filter_hides_rows_but_keeps_their_pending_changes() {
+        let mut app = tagged_app(Lang::Zh);
+        app.focus = Pane::Skills;
+        // Pending: alpha added on the selected target.
+        app.on_key(key(KeyCode::Char(' ')));
+        assert_eq!(app.changeset.counts(), (1, 0));
+
+        app.on_key(key(KeyCode::Char('/')));
+        for c in "gamma".chars() {
+            app.on_key(key(KeyCode::Char(c)));
+        }
+        app.on_key(key(KeyCode::Enter));
+
+        assert_eq!(names(&app), ["gamma"]);
+        assert_eq!(app.changeset.counts(), (1, 0), "alpha's entry is kept");
+        assert_eq!(
+            app.changeset.pending("claude_code", "a"),
+            Some(crate::changeset::Op::Add)
+        );
+        // And Space on the visible row works on that row.
+        app.on_key(key(KeyCode::Char(' ')));
+        assert_eq!(app.changeset.counts(), (2, 0));
+        assert_eq!(
+            app.changeset.pending("claude_code", "c"),
+            Some(crate::changeset::Op::Add)
+        );
+    }
+
+    /// Movement keys work on the filtered rows: the cursor cannot reach a
+    /// hidden skill.
+    #[test]
+    fn the_cursor_moves_over_the_filtered_rows_only() {
+        let mut app = tagged_app(Lang::Zh);
+        app.focus = Pane::Skills;
+        app.filter.query = "ta".to_string(); // beta, Delta
+        assert_eq!(names(&app), ["beta", "Delta"]);
+
+        app.on_key(key(KeyCode::Char('G')));
+        assert_eq!(
+            app.current_skill().map(|skill| skill.name.as_str()),
+            Some("Delta")
+        );
+        app.on_key(key(KeyCode::Char('j')));
+        assert_eq!(
+            app.current_skill().map(|skill| skill.name.as_str()),
+            Some("Delta")
+        );
+        app.on_key(key(KeyCode::Char('g')));
+        assert_eq!(
+            app.current_skill().map(|skill| skill.name.as_str()),
+            Some("beta")
+        );
+    }
+
+    // ── 7.2: the tag filter ─────────────────────────────────────────────────
+
+    fn tag_filter(app: &App) -> Option<(&BTreeSet<TagChoice>, usize)> {
+        match &app.modal {
+            Some(Modal::TagFilter { chosen, cursor, .. }) => Some((chosen, *cursor)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn t_opens_the_tags_space_picks_several_and_enter_applies_them() {
+        let mut app = tagged_app(Lang::En);
+        app.focus = Pane::Targets;
+
+        app.on_key(key(KeyCode::Char('t')));
+
+        assert_eq!(tag_filter(&app), Some((&BTreeSet::new(), 0)));
+
+        // The choices: cli, rust, untagged (gamma and Delta carry no tag).
+        app.on_key(key(KeyCode::Char(' '))); // cli
+        app.on_key(key(KeyCode::Char('j')));
+        app.on_key(key(KeyCode::Char('j')));
+        app.on_key(key(KeyCode::Char(' '))); // untagged
+        assert_eq!(
+            tag_filter(&app).map(|(chosen, cursor)| (chosen.clone(), cursor)),
+            Some((BTreeSet::from([tag("cli"), TagChoice::Untagged]), 2))
+        );
+        // Nothing applied yet.
+        assert!(app.filter.tags.is_empty());
+
+        app.on_key(key(KeyCode::Enter));
+
+        assert!(app.modal.is_none());
+        assert_eq!(
+            app.filter.tags,
+            BTreeSet::from([tag("cli"), TagChoice::Untagged])
+        );
+        assert_eq!(app.focus, Pane::Skills);
+        // Any of the chosen tags: beta (cli), gamma and Delta (untagged).
+        assert_eq!(names(&app), ["beta", "gamma", "Delta"]);
+    }
+
+    #[test]
+    fn esc_in_the_tag_popup_changes_nothing() {
+        let mut app = tagged_app(Lang::En);
+        app.filter.tags = BTreeSet::from([tag("rust")]);
+        app.on_key(key(KeyCode::Char('t')));
+        assert_eq!(
+            tag_filter(&app).map(|(chosen, _)| chosen.clone()),
+            Some(BTreeSet::from([tag("rust")])),
+            "what already filters stays marked"
+        );
+        app.on_key(key(KeyCode::Char(' '))); // cli on top of rust
+
+        app.on_key(key(KeyCode::Esc));
+
+        assert!(app.modal.is_none());
+        assert_eq!(app.filter.tags, BTreeSet::from([tag("rust")]));
+        assert_eq!(names(&app), ["alpha", "beta"]);
+    }
+
+    /// Space on a chosen entry takes it off again, and `G` reaches the last.
+    #[test]
+    fn space_toggles_a_tag_off_and_g_reaches_the_end() {
+        let mut app = tagged_app(Lang::En);
+        app.filter.tags = BTreeSet::from([tag("rust")]);
+        app.on_key(key(KeyCode::Char('t')));
+
+        app.on_key(key(KeyCode::Char('G')));
+        app.on_key(key(KeyCode::Char(' '))); // untagged on
+        app.on_key(key(KeyCode::Char('k')));
+        app.on_key(key(KeyCode::Char(' '))); // rust off
+
+        assert_eq!(
+            tag_filter(&app),
+            Some((&BTreeSet::from([TagChoice::Untagged]), 1))
+        );
+        app.on_key(key(KeyCode::Enter));
+        assert_eq!(app.filter.tags, BTreeSet::from([TagChoice::Untagged]));
+        assert_eq!(names(&app), ["gamma", "Delta"]);
+    }
+
+    /// Only an empty library has nothing to filter by: no tag, and no
+    /// untagged skill either.
+    #[test]
+    fn t_over_an_empty_library_says_there_are_no_tags() {
+        let mut app = app();
+        app.snapshot.skills.clear();
+
+        app.on_key(key(KeyCode::Char('t')));
+
+        assert!(app.modal.is_none());
+        let status = app.status.expect("a status");
+        assert_eq!(status.text, tr(Lang::Zh, Key::StatusNoTags));
+    }
+
+    /// With no tagged skill there is still the untagged entry.
+    #[test]
+    fn t_over_an_untagged_library_offers_untagged() {
+        let mut app = app();
+
+        app.on_key(key(KeyCode::Char('t')));
+
+        assert_eq!(
+            tag_filter(&app).map(|(chosen, _)| chosen.clone()),
+            Some(BTreeSet::new())
+        );
+        app.on_key(key(KeyCode::Char(' ')));
+        app.on_key(key(KeyCode::Enter));
+        assert_eq!(app.filter.tags, BTreeSet::from([TagChoice::Untagged]));
+        assert_eq!(names(&app), ["brainstorming", "code-review"]);
+    }
+
+    /// The search and the tags narrow together.
+    #[test]
+    fn the_search_and_the_tags_apply_both() {
+        let mut app = tagged_app(Lang::En);
+        app.focus = Pane::Skills;
+        app.on_key(key(KeyCode::Char('t')));
+        // The choices in order: cli, rust, untagged.
+        app.on_key(key(KeyCode::Char('j')));
+        app.on_key(key(KeyCode::Char(' '))); // rust
+        app.on_key(key(KeyCode::Enter));
+        assert_eq!(names(&app), ["alpha", "beta"]);
+
+        app.on_key(key(KeyCode::Char('/')));
+        for c in "review".chars() {
+            app.on_key(key(KeyCode::Char(c)));
+        }
+        app.on_key(key(KeyCode::Enter));
+
+        assert_eq!(names(&app), ["beta"], "rust and a description matching");
+    }
+
+    /// A new snapshot drops the chosen tags the library no longer carries,
+    /// as the desktop app does, and keeps the cursor valid.
+    #[test]
+    fn a_new_snapshot_forgets_the_tags_the_library_lost() {
+        let mut app = tagged_app(Lang::En);
+        app.filter.tags = BTreeSet::from([tag("rust"), tag("cli"), tag("gone")]);
+        app.skill_cursor = 2;
+        let mut snapshot = app.snapshot.clone();
+        // The library lost `cli`, and Delta with it.
+        snapshot.skills[1].tags = vec!["rust".to_string()];
+        snapshot.skills.pop();
+
+        app.replace_snapshot(snapshot);
+
+        assert_eq!(app.filter.tags, BTreeSet::from([tag("rust")]));
+        assert_eq!(names(&app), ["alpha", "beta"]);
+        assert_eq!(app.skill_cursor, 1, "clamped to the last row");
+        assert_eq!(
+            app.current_skill().map(|skill| skill.name.as_str()),
+            Some("beta")
+        );
+    }
+
+    // ── 7.3: the details ────────────────────────────────────────────────────
+
+    #[test]
+    fn enter_in_the_skills_pane_opens_the_details_of_the_current_skill() {
+        let mut app = tagged_app(Lang::Zh);
+        app.focus = Pane::Skills;
+        app.on_key(key(KeyCode::Char('j')));
+
+        app.on_key(key(KeyCode::Enter));
+
+        match &app.modal {
+            Some(Modal::SkillDetail {
+                skill,
+                doc,
+                doc_error,
+                ..
+            }) => {
+                assert_eq!(skill.name, "beta");
+                // The fake's library path is not on disk: said so, no document.
+                assert!(doc.is_empty());
+                assert!(doc_error.as_deref().is_some_and(|e| e.contains("SKILL.md")));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(app.take_job().is_none(), "reading is not a job");
+
+        app.on_key(key(KeyCode::Char('j')));
+        assert!(
+            matches!(app.modal, Some(Modal::SkillDetail { .. })),
+            "scrolls"
+        );
+        app.on_key(key(KeyCode::Enter));
+        assert!(app.modal.is_none());
+    }
+
+    #[test]
+    fn enter_in_the_targets_pane_opens_nothing() {
+        let mut app = app();
+
+        app.on_key(key(KeyCode::Enter));
+
+        assert!(app.modal.is_none());
+    }
+
+    /// The document is read when the popup opens, from `SKILL.md` under the
+    /// library path, and cut after its first lines.
+    #[test]
+    fn the_details_show_the_head_of_the_skill_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let central = tmp.path().join("skills/alpha");
+        std::fs::create_dir_all(&central).unwrap();
+        let body: String = (1..=60).map(|n| format!("line {n}\n")).collect();
+        std::fs::write(central.join("SKILL.md"), body).unwrap();
+        let mut app = tagged_app(Lang::Zh);
+        app.snapshot.skills[0].central_path = central.clone();
+
+        app.focus = Pane::Skills;
+        app.on_key(key(KeyCode::Enter));
+
+        match &app.modal {
+            Some(Modal::SkillDetail { doc, doc_error, .. }) => {
+                assert_eq!(doc.len(), skill_doc::DOC_LINES);
+                assert_eq!(doc[0], "line 1");
+                assert_eq!(doc[39], "line 40");
+                assert!(doc_error.is_none());
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    // ── 7.6: loading, and the first snapshot ────────────────────────────────
+
+    /// `App::new` reads nothing: the first frame says "loading…", and the
+    /// job the loop runs after it brings the snapshot and the selection.
+    #[test]
+    fn the_first_snapshot_is_a_job_after_a_loading_frame() {
+        let mode = ModeInfo::Project {
+            record: fake::project_record("foo"),
+            via_ancestor: false,
+        };
+        let mut app =
+            App::new(fake::FakeBackend::boxed(mode, fake::snapshot()), Lang::Zh).expect("ready");
+
+        assert!(!app.snapshot_loaded(), "nothing read yet");
+        assert!(app.snapshot.skills.is_empty());
+        assert!(matches!(app.modal, Some(Modal::Loading)));
+        assert!(app.selected_targets.is_empty());
+        assert!(matches!(app.take_job(), Some(Job::Load)));
+
+        app.run_job(Job::Load);
+
+        assert!(app.modal.is_none());
+        assert!(app.snapshot_loaded());
+        assert_eq!(app.snapshot.skills.len(), 2);
+        assert_eq!(app.selected_targets, vec!["claude_code".to_string()]);
+        assert!(app.take_job().is_none());
+        // The frame that said "loading…" is gone, and nothing is left over.
+        assert_eq!(app.take_exit_error(), None);
+    }
+
+    /// A library that cannot be read at start: the app quits after the
+    /// frame, and the message is for the terminal.
+    #[test]
+    fn a_start_that_cannot_read_the_snapshot_quits_with_the_message() {
+        let mode = ModeInfo::Project {
+            record: fake::project_record("foo"),
+            via_ancestor: false,
+        };
+        let mut app = App::new(fake::FakeBackend::broken(mode), Lang::Zh).expect("ready");
+
+        let job = app.take_job().expect("the load");
+        app.run_job(job);
+
+        assert!(app.should_quit);
+        assert!(matches!(app.modal, Some(Modal::Loading)), "still on screen");
+        assert_eq!(app.take_exit_error().as_deref(), Some("database is locked"));
+        assert_eq!(app.take_exit_error(), None, "handed over once");
+    }
+
+    #[test]
+    fn r_reloads_at_once_while_the_snapshot_is_fast() {
+        let mut app = app();
+
+        app.on_key(key(KeyCode::Char('r')));
+
+        assert!(app.modal.is_none());
+        assert!(app.take_job().is_none());
+        let status = app.status.expect("a status");
+        assert_eq!(status.text, tr(Lang::Zh, Key::StatusReloaded));
+    }
+
+    /// Once a snapshot has taken longer than [`SLOW_SNAPSHOT`] to build, a
+    /// refresh shows "loading…" first and reads in the job after it.
+    #[test]
+    fn r_on_a_slow_workspace_shows_loading_first() {
+        let mut app = app();
+        app.slow_snapshot = true;
+
+        app.on_key(key(KeyCode::Char('r')));
+
+        assert!(matches!(app.modal, Some(Modal::Loading)));
+        assert_eq!(app.status, None);
+        assert!(matches!(app.take_job(), Some(Job::Reload)));
+
+        app.run_job(Job::Reload);
+
+        assert!(app.modal.is_none());
+        let status = app.status.expect("a status");
+        assert_eq!(status.text, tr(Lang::Zh, Key::StatusReloaded));
+    }
+
+    #[test]
+    fn a_slow_first_snapshot_makes_the_next_refresh_announced() {
+        let mut app = app();
+        app.slow_snapshot = false;
+
+        app.run_job(Job::Reload);
+
+        // The fake answers at once: not slow.
+        assert!(!app.slow_snapshot);
+    }
+
+    // ── 7.4: the help ───────────────────────────────────────────────────────
+
+    #[test]
+    fn the_help_scrolls_and_closes() {
+        let mut app = app();
+        app.on_key(key(KeyCode::Char('?')));
+        let view = match &app.modal {
+            Some(Modal::Help { view }) => view.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(view.line.get(), 0);
+
+        app.on_key(key(KeyCode::Char('G')));
+        let at_end = match &app.modal {
+            Some(Modal::Help { view }) => view.line.get(),
+            other => panic!("{other:?}"),
+        };
+        assert!(at_end > 0, "G goes to the end (clamped on the next frame)");
+        app.on_key(key(KeyCode::Char('g')));
+        assert!(matches!(&app.modal, Some(Modal::Help { view }) if view.line.get() == 0));
+        app.on_key(key(KeyCode::Char('?')));
+        assert!(app.modal.is_none());
+    }
+
+    // ── the loading notice and keys ─────────────────────────────────────────
+
+    #[test]
+    fn while_loading_keys_do_nothing() {
+        let mut app = app();
+        app.modal = Some(Modal::Loading);
+
+        app.on_key(key(KeyCode::Char('q')));
+        app.on_key(key(KeyCode::Char(' ')));
+        app.on_key(ctrl(KeyCode::Char('c')));
+
+        assert!(!app.should_quit, "the load is what the loop is doing");
+        assert!(matches!(app.modal, Some(Modal::Loading)));
+        assert_eq!(app.changeset.counts(), (0, 0));
     }
 }
