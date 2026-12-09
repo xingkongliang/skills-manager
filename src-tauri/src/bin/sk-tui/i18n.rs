@@ -101,6 +101,25 @@ pub enum Key {
     HelpRowQuit,
     HintApply,
     HintClear,
+    PanePresets,
+    PresetSkillCount,
+    PresetCoverage,
+    StatusNoPresets,
+    HintPresets,
+    StatusPresetNeedsEmptyChangeset,
+    StatusPresetEmpty,
+    StatusPresetNoAgents,
+    PreviewDeployPreset,
+    PreviewUndeployPreset,
+    PresetPickerTitle,
+    PresetPickerKeys,
+    PresetMembersTitle,
+    PresetMemberMissing,
+    ForceSkipTargets,
+    HelpRowPresets,
+    HelpRowPresetDeploy,
+    HelpRowPresetUndeploy,
+    HelpRowPresetMembers,
 }
 
 pub fn tr(lang: Lang, key: Key) -> &'static str {
@@ -215,8 +234,8 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         Key::HelpTitle => ("按键", "Keys"),
         Key::HelpClose => ("Esc / q 关闭", "Esc / q to close"),
         Key::HelpRowTab => (
-            "Tab / Shift-Tab   在 Targets 和 Skills 之间切换焦点",
-            "Tab / Shift-Tab   switch focus between Targets and Skills",
+            "Tab / Shift-Tab   在 Targets、Skills 和 Presets 之间切换焦点",
+            "Tab / Shift-Tab   switch focus between Targets, Skills and Presets",
         ),
         Key::HelpRowMove => ("↑ ↓ / k j         移动", "↑ ↓ / k j         move"),
         Key::HelpRowPage => ("PgUp / PgDn       翻页", "PgUp / PgDn       page"),
@@ -240,6 +259,56 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         Key::HelpRowQuit => ("q / Ctrl-C        退出", "q / Ctrl-C        quit"),
         Key::HintApply => ("a 预览并执行", "a preview and execute"),
         Key::HintClear => ("c 清空变更", "c clear changes"),
+        Key::PanePresets => ("Presets", "Presets"),
+        // `{n}` is the number of skills.
+        Key::PresetSkillCount => ("{n} 个 skill", "{n} skill(s)"),
+        // `{deployed}/{total}`: skills of the preset, and how many of them
+        // every selected target already has.
+        Key::PresetCoverage => ("所选 targets：{deployed}/{total}", "selected targets: {deployed}/{total}"),
+        Key::StatusNoPresets => ("没有 preset", "There are no presets"),
+        Key::HintPresets => ("p Presets", "p Presets"),
+        Key::StatusPresetNeedsEmptyChangeset => (
+            "请先执行（a）或清空（c）待执行的变更",
+            "Apply (a) or clear (c) the pending changes first",
+        ),
+        Key::StatusPresetEmpty => ("preset 为空", "The preset has no skills"),
+        Key::StatusPresetNoAgents => (
+            "所选 targets 没有可用的 agent",
+            "No selected target has an agent to deploy to",
+        ),
+        // `{name}` is the preset, `{count}` the number of targets.
+        Key::PreviewDeployPreset => (
+            "部署 Preset「{name}」到 {count} 个 target",
+            "Deploy preset \"{name}\" to {count} target(s)",
+        ),
+        Key::PreviewUndeployPreset => (
+            "从 {count} 个 target 撤销 Preset「{name}」",
+            "Undeploy preset \"{name}\" from {count} target(s)",
+        ),
+        Key::PresetPickerTitle => ("Presets", "Presets"),
+        Key::PresetPickerKeys => (
+            "Enter / d 部署   u 撤销   v 成员   Esc 关闭   ↑↓ 移动",
+            "Enter / d deploy   u undeploy   v members   Esc close   ↑↓ move",
+        ),
+        Key::PresetMembersTitle => ("Preset「{name}」  {n} 个 skill", "Preset \"{name}\"  {n} skill(s)"),
+        Key::PresetMemberMissing => ("不在库中", "not in the library"),
+        Key::ForceSkipTargets => ("s 跳过这些 target", "s skip these targets"),
+        Key::HelpRowPresets => (
+            "p                 焦点切到 Presets 栏（终端较矮时改为打开列表弹窗）",
+            "p                 focus the Presets pane (opens its list as a popup on a short terminal)",
+        ),
+        Key::HelpRowPresetDeploy => (
+            "d（Presets）      把当前 preset 部署到所选 targets，先预览（Enter 相同）",
+            "d (Presets)       deploy the current preset to the selected targets, preview first (Enter too)",
+        ),
+        Key::HelpRowPresetUndeploy => (
+            "u（Presets）      从所选 targets 撤销当前 preset，先预览",
+            "u (Presets)       undeploy the current preset from the selected targets, preview first",
+        ),
+        Key::HelpRowPresetMembers => (
+            "v（Presets）      查看当前 preset 的成员",
+            "v (Presets)       show the members of the current preset",
+        ),
     };
     match lang {
         Lang::Zh => zh,
@@ -247,9 +316,39 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
     }
 }
 
+/// `tr` with `{name}` placeholders filled in. Only the few strings that
+/// carry a value; everything else stays a `&'static str`.
+pub fn trf(lang: Lang, key: Key, values: &[(&str, &str)]) -> String {
+    let mut text = tr(lang, key).to_string();
+    for (name, value) in values {
+        text = text.replace(&format!("{{{name}}}"), value);
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trf_fills_every_placeholder() {
+        assert_eq!(
+            trf(
+                Lang::En,
+                Key::PresetCoverage,
+                &[("deployed", "8"), ("total", "12")]
+            ),
+            "selected targets: 8/12"
+        );
+        assert_eq!(
+            trf(
+                Lang::Zh,
+                Key::PreviewDeployPreset,
+                &[("name", "Web"), ("count", "2")]
+            ),
+            "部署 Preset「Web」到 2 个 target"
+        );
+    }
 
     #[test]
     fn detect_lang_prefers_the_flag_then_the_setting_then_the_environment() {

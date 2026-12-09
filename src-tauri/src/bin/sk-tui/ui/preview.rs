@@ -1,15 +1,13 @@
 //! The plan preview: what a dry run says would happen, per target, and the
 //! keys that decide what to do with it. Nothing here writes anything.
 
-use std::cell::Cell;
-
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
-use crate::app::App;
+use crate::app::{App, ScrollView};
 use crate::backend::{BatchPreview, Preview};
 use crate::i18n::{tr, Key};
 use crate::model::SyncModeLabel;
@@ -109,15 +107,34 @@ fn preview_footer(app: &App, preview: &Preview) -> String {
     )
 }
 
+/// `body`, with the heading a preset preview starts with: what the plan is
+/// about, since its title stays the one the changeset uses.
+fn with_heading(heading: Option<&str>, body: Vec<Line<'static>>) -> Vec<Line<'static>> {
+    match heading {
+        Some(heading) => {
+            let mut lines = vec![
+                Line::from(Span::styled(
+                    heading.to_string(),
+                    Style::default().add_modifier(Modifier::BOLD),
+                )),
+                Line::from(""),
+            ];
+            lines.extend(body);
+            lines
+        }
+        None => body,
+    }
+}
+
 pub fn render(
     frame: &mut Frame<'_>,
     area: Rect,
     app: &App,
     preview: &Preview,
-    scroll: &Cell<usize>,
-    page: &Cell<usize>,
+    heading: Option<&str>,
+    view: &ScrollView,
 ) {
-    let body = lines(app, preview);
+    let body = with_heading(heading, lines(app, preview));
     let footer = preview_footer(app, preview);
     draw(
         frame,
@@ -125,20 +142,21 @@ pub fn render(
         tr(app.lang, Key::PreviewTitle),
         &body,
         &footer,
-        scroll,
-        page,
+        view,
     );
 }
 
 /// The second confirmation: the copies whose removal could lose content.
+/// `skip_targets` is for a preset, where `s` leaves out the whole target
+/// instead of single skills: the preset is deployed and undone as one.
 pub fn render_force(
     frame: &mut Frame<'_>,
     area: Rect,
     app: &App,
     preview: &Preview,
     targets: &[String],
-    scroll: &Cell<usize>,
-    page: &Cell<usize>,
+    skip_targets: bool,
+    view: &ScrollView,
 ) {
     let mut body: Vec<Line<'static>> = vec![Line::from(Span::styled(
         tr(app.lang, Key::ForceWarning).to_string(),
@@ -162,7 +180,11 @@ pub fn render_force(
     }
     let footer = [
         tr(app.lang, Key::ForceDelete),
-        tr(app.lang, Key::ForceSkip),
+        if skip_targets {
+            tr(app.lang, Key::ForceSkipTargets)
+        } else {
+            tr(app.lang, Key::ForceSkip)
+        },
         tr(app.lang, Key::ForceCancel),
     ]
     .join("  ");
@@ -172,8 +194,7 @@ pub fn render_force(
         tr(app.lang, Key::ForceTitle),
         &body,
         &footer,
-        scroll,
-        page,
+        view,
     );
 }
 
@@ -225,21 +246,59 @@ pub fn render_confirm_quit(frame: &mut Frame<'_>, area: Rect, app: &App) {
     render_notice(frame, area, tr(app.lang, Key::ConfirmQuitTitle), &body);
 }
 
-/// A scrolling popup with a title, a body and a footer hint.
+/// A scrolling popup with a title, a body and a footer hint, nearly the whole
+/// screen: a plan can be long.
 fn draw(
     frame: &mut Frame<'_>,
     area: Rect,
     title: &str,
     body: &[Line<'static>],
     footer: &str,
-    scroll: &Cell<usize>,
-    page: &Cell<usize>,
+    view: &ScrollView,
 ) {
-    let popup = centered(
+    draw_popup(
+        frame,
         area,
-        area.width.saturating_sub(4).max(40),
+        title,
+        body,
+        footer,
+        view,
         area.height.saturating_sub(2).max(8),
     );
+}
+
+/// The same popup, only as tall as its body: for short lists that should not
+/// cover the status line. Never taller than `max_height`.
+pub fn draw_fit(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: &str,
+    body: &[Line<'static>],
+    footer: &str,
+    view: &ScrollView,
+    max_height: u16,
+) {
+    draw_popup(
+        frame,
+        area,
+        title,
+        body,
+        footer,
+        view,
+        (body.len() as u16 + 4).clamp(3, max_height.max(3)),
+    );
+}
+
+fn draw_popup(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: &str,
+    body: &[Line<'static>],
+    footer: &str,
+    view: &ScrollView,
+    height: u16,
+) {
+    let popup = centered(area, area.width.saturating_sub(4).max(40), height);
     frame.render_widget(Clear, popup);
     let block = Block::bordered().title(title.to_string());
     let inner = block.inner(popup);
@@ -252,9 +311,9 @@ fn draw(
         Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).areas(inner);
 
     let visible = list_area.height as usize;
-    page.set(visible.max(1));
-    let start = scroll.get().min(body.len().saturating_sub(visible));
-    scroll.set(start);
+    view.page.set(visible.max(1));
+    let start = view.line.get().min(body.len().saturating_sub(visible));
+    view.line.set(start);
 
     let shown: Vec<Line<'static>> = body.iter().skip(start).take(visible).cloned().collect();
     frame.render_widget(Paragraph::new(shown), list_area);
@@ -313,9 +372,8 @@ mod tests {
                     ..BatchPreview::default()
                 }],
             },
-            batches: vec![batch("claude_code")],
-            scroll: Cell::new(0),
-            page: Cell::new(1),
+            pending: crate::app::Pending::Changeset(vec![batch("claude_code")]),
+            view: ScrollView::new(),
         });
 
         let text = render_text(&app, 100, 30);
@@ -342,9 +400,8 @@ mod tests {
                     ..BatchPreview::default()
                 }],
             },
-            batches: vec![batch("claude_code")],
-            scroll: Cell::new(0),
-            page: Cell::new(1),
+            pending: crate::app::Pending::Changeset(vec![batch("claude_code")]),
+            view: ScrollView::new(),
         });
 
         let text = render_text(&app, 100, 30);

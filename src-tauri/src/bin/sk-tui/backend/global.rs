@@ -10,11 +10,17 @@ use app_lib::core::tool_service::{self, ToolInfo};
 use app_lib::core::workspace_ops;
 
 use super::{
-    conflicts_of, global_write_mode, home_label, library_rows, load_last_targets, presets,
-    save_last_targets, settings_key, sync_mode, unavailable, Backend, Batch, BatchPreview,
-    ExecutePlan, ModeInfo, Outcome, PlannedRemoval, Preview,
+    conflicts_of, global_write_mode, home_label, library_rows, load_last_targets, merged_keys,
+    preset_batches, presets, record_error, resolve_targets, save_last_targets, settings_key,
+    sync_mode, target_label, unavailable, Backend, Batch, BatchPreview, ExecutePlan, ModeInfo,
+    Outcome, PlannedRemoval, PresetRequest, Preview, NO_AGENTS,
 };
 use crate::model::{Cell, DeployedCell, LinkKind, Snapshot, TargetRow};
+
+/// The M4 note on a removal: the global API never deletes what is no longer
+/// the deployment it recorded.
+const PRESERVED_NOTE: &str =
+    "Content that no longer matches the recorded deployment is not deleted; it is preserved.";
 
 pub struct GlobalBackend {
     store: Arc<SkillStore>,
@@ -181,6 +187,155 @@ impl Backend for GlobalBackend {
         }
     }
 
+    // ── M5: presets ─────────────────────────────────────────────────────────
+
+    fn preset_preview(&self, req: &PresetRequest) -> Preview {
+        let store = self.store.as_ref();
+        let snapshot = self.snapshot().ok();
+        let configured = store.get_setting("sync_mode").ok().flatten();
+        let targets = resolve_targets(snapshot.as_ref(), &req.targets);
+        let mut preview = Preview {
+            batches: preset_batches(&targets, &req.targets, |target| {
+                global_write_mode(&target.member_keys, configured.as_deref())
+            }),
+        };
+        let Some(snapshot) = snapshot else {
+            preview.fail_all("could not read the current state");
+            return preview;
+        };
+        let members = match store.get_skills_for_scenario(&req.preset_id) {
+            // Only members the library still has: the API skips the others.
+            Ok(members) if !members.is_empty() => members,
+            Ok(_) => {
+                preview.fail_all(preset_empty(store, &req.preset_id));
+                return preview;
+            }
+            Err(err) => {
+                preview.fail_all(format!("{err:#}"));
+                return preview;
+            }
+        };
+
+        // What is already there, and what a removal would take away, both come
+        // from the snapshot: the global API has no dry run that reports paths.
+        for batch in &mut preview.batches {
+            let Some(target) = snapshot.target(&batch.target_id) else {
+                continue;
+            };
+            for member in &members {
+                let Some(row) = snapshot.skills.iter().find(|skill| skill.id == member.id) else {
+                    continue;
+                };
+                match row.cells.get(&target.id).and_then(Cell::deployed) {
+                    Some(cell) if !req.deploy => batch.removes.push(PlannedRemoval {
+                        skill_id: row.id.clone(),
+                        skill: row.name.clone(),
+                        path: cell.path.clone(),
+                        sync_status: cell.sync_status.clone(),
+                        safe: true,
+                    }),
+                    Some(_) => batch.already.push(row.name.clone()),
+                    None if req.deploy => batch.creates.push((
+                        row.name.clone(),
+                        target
+                            .dir
+                            .join(sync_engine::target_dir_name(&row.central_path, &row.name)),
+                    )),
+                    None => batch.not_deployed.push(row.name.clone()),
+                }
+            }
+            if !req.deploy && !batch.removes.is_empty() {
+                batch.notes.push(PRESERVED_NOTE.to_string());
+            }
+        }
+        if !req.deploy {
+            return preview;
+        }
+
+        // Deployment needs the keys that can be written to; an empty list
+        // would mean "every installed agent" to the API.
+        let agents = merged_keys(&request_rows(req, &snapshot), |target| &target.deploy_keys);
+        if agents.is_empty() {
+            preview.fail_all(NO_AGENTS);
+            return preview;
+        }
+        // The dry run is what checks ownership of the target paths; a refusal
+        // here is the same one the real deployment would hit.
+        match workspace_ops::run_preset_deployment(store, &req.preset_id, &agents, true, true) {
+            Ok(_) => {}
+            // The batch was refused as a whole and names only the paths in the
+            // way. Dry-run each target on its own, so every batch says what
+            // belongs to it.
+            Err(err) if conflicts_of(&err).is_some() => {
+                for batch in &mut preview.batches {
+                    let Some(target) = snapshot.target(&batch.target_id) else {
+                        continue;
+                    };
+                    if target.deploy_keys.is_empty() {
+                        continue;
+                    }
+                    if let Err(err) = workspace_ops::run_preset_deployment(
+                        store,
+                        &req.preset_id,
+                        &target.deploy_keys,
+                        true,
+                        true,
+                    ) {
+                        record_error(batch, err);
+                    }
+                }
+            }
+            Err(err) => preview.fail_all(format!("{err:#}")),
+        }
+        preview
+    }
+
+    fn preset_execute(&self, req: &PresetRequest, _force_remove: bool) -> Outcome {
+        let store = self.store.as_ref();
+        let snapshot = match self.snapshot() {
+            Ok(snapshot) => snapshot,
+            Err(err) => return failed_whole(format!("{err:#}")),
+        };
+        let rows = request_rows(req, &snapshot);
+        // Removal passes every member key, so records of members that are no
+        // longer installed are cleaned up too (as in M4).
+        let agents = if req.deploy {
+            merged_keys(&rows, |target| &target.deploy_keys)
+        } else {
+            merged_keys(&rows, |target| &target.member_keys)
+        };
+        if agents.is_empty() {
+            return failed_whole(NO_AGENTS.to_string());
+        }
+        match workspace_ops::run_preset_deployment(
+            store,
+            &req.preset_id,
+            &agents,
+            req.deploy,
+            false,
+        ) {
+            Ok(report) => {
+                let skill_ids: Vec<String> = store
+                    .get_skills_for_scenario(&req.preset_id)
+                    .map(|skills| skills.into_iter().map(|skill| skill.id).collect())
+                    .unwrap_or_default();
+                Outcome {
+                    done: rows
+                        .iter()
+                        .flat_map(|target| {
+                            skill_ids
+                                .iter()
+                                .map(move |skill| (target.id.clone(), skill.clone()))
+                        })
+                        .collect(),
+                    failed: None,
+                    preserved: report.preserved,
+                }
+            }
+            Err(err) => failed_whole(format!("{err:#}")),
+        }
+    }
+
     fn load_last_targets(&self) -> Vec<String> {
         load_last_targets(self.store.as_ref(), &settings_key(&self.mode))
     }
@@ -200,13 +355,7 @@ fn preview_batch(
     let mut preview = BatchPreview {
         target_id: batch.target_id.clone(),
         target_label: target
-            .map(|target| {
-                format!(
-                    "{}  ({})",
-                    target.dir_label,
-                    target.member_names.join(" / ")
-                )
-            })
+            .map(target_label)
             .unwrap_or_else(|| batch.target_id.clone()),
         write_mode: global_write_mode(&batch.member_keys, configured_mode),
         ..BatchPreview::default()
@@ -243,10 +392,7 @@ fn preview_batch(
         if let Err(err) =
             workspace_ops::run_skill_deployment(store, &batch.add, &batch.deploy_keys, true, true)
         {
-            match conflicts_of(&err) {
-                Some(conflicts) => preview.conflicts.extend(conflicts),
-                None => preview.error = Some(format!("{err:#}")),
-            }
+            record_error(&mut preview, err);
         }
     }
 
@@ -266,13 +412,33 @@ fn preview_batch(
         }
     }
     if !preview.removes.is_empty() {
-        preview.notes.push(
-            "Content that no longer matches the recorded deployment is not deleted; it is preserved."
-                .to_string(),
-        );
+        preview.notes.push(PRESERVED_NOTE.to_string());
     }
 
     preview
+}
+
+/// The rows a preset request names, in request order.
+fn request_rows<'a>(req: &PresetRequest, snapshot: &'a Snapshot) -> Vec<&'a TargetRow> {
+    resolve_targets(Some(snapshot), &req.targets)
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// What the API says of a preset without members, so the preview says it too.
+fn preset_empty(store: &SkillStore, preset_id: &str) -> String {
+    let name = store
+        .get_all_scenarios()
+        .ok()
+        .and_then(|scenarios| {
+            scenarios
+                .into_iter()
+                .find(|scenario| scenario.id == preset_id)
+                .map(|scenario| scenario.name)
+        })
+        .unwrap_or_else(|| preset_id.to_string());
+    format!("preset has no skills: {name}")
 }
 
 fn failed(
@@ -285,6 +451,15 @@ fn failed(
         done,
         failed: Some((batch.target_id.clone(), format!("{err:#}"))),
         preserved,
+    }
+}
+
+/// A failure of the whole request, not of one target: an empty target id.
+fn failed_whole(message: String) -> Outcome {
+    Outcome {
+        done: Vec::new(),
+        failed: Some((String::new(), message)),
+        preserved: Vec::new(),
     }
 }
 
@@ -509,5 +684,177 @@ mod tests {
 
         assert!(preview.batches[0].is_blocked(), "{:?}", preview.batches[0]);
         assert!(!preview.batches[0].conflicts.is_empty());
+    }
+
+    // ── M5: presets ─────────────────────────────────────────────────────────
+
+    use app_lib::core::skill_store::ScenarioRecord;
+
+    /// The fixture, plus the preset "Web" holding `demo`.
+    fn preset_fixture() -> Fx {
+        let fx = fixture();
+        fx.store
+            .insert_scenario(&ScenarioRecord {
+                id: "preset-web".to_string(),
+                name: "Web".to_string(),
+                description: None,
+                icon: None,
+                sort_order: 0,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .unwrap();
+        fx.store
+            .add_skill_to_scenario("preset-web", "skill-demo")
+            .unwrap();
+        fx
+    }
+
+    fn request(deploy: bool, targets: &[&str]) -> PresetRequest {
+        PresetRequest {
+            preset_id: "preset-web".to_string(),
+            deploy,
+            targets: targets.iter().map(|id| id.to_string()).collect(),
+        }
+    }
+
+    fn audit_actions(fx: &Fx) -> Vec<String> {
+        fx.store
+            .list_audit(None)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.action)
+            .collect()
+    }
+
+    /// R4: one shared directory, one entry on disk, a record for every
+    /// member, and the preset's own audit action.
+    #[test]
+    fn a_preset_deploy_records_every_member_under_its_own_action() {
+        let fx = preset_fixture();
+        let backend = backend(&fx);
+        let request = request(true, &["agent_a"]);
+
+        let preview = backend.preset_preview(&request);
+        assert_eq!(preview.batches.len(), 1);
+        assert!(!preview.batches[0].is_blocked(), "{:?}", preview.batches[0]);
+        assert_eq!(
+            preview.batches[0].creates,
+            vec![("demo".to_string(), fx.home.join(".agents/skills/demo"))]
+        );
+
+        let outcome = backend.preset_execute(&request, false);
+
+        assert_eq!(outcome.failed, None);
+        assert_eq!(
+            outcome.done,
+            vec![("agent_a".to_string(), "skill-demo".to_string())]
+        );
+        let records = fx.store.get_all_targets().unwrap();
+        for key in ["agent_a", "agent_b"] {
+            assert!(
+                records
+                    .iter()
+                    .any(|record| record.tool == key && record.status == "ok"),
+                "no ok record for {key}: {records:?}"
+            );
+        }
+        let entries: Vec<_> = fs::read_dir(fx.home.join(".agents/skills"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(entries, vec![fx.home.join(".agents/skills/demo")]);
+        let actions = audit_actions(&fx);
+        assert_eq!(actions.len(), 2, "{actions:?}");
+        assert!(actions.iter().all(|action| action == "deploy_preset"));
+    }
+
+    #[test]
+    fn a_preset_undeploy_takes_the_records_and_the_entry_with_it() {
+        let fx = preset_fixture();
+        let backend = backend(&fx);
+        backend
+            .preset_execute(&request(true, &["agent_a"]), false)
+            .failed
+            .is_none()
+            .then_some(())
+            .expect("deployed");
+        let request = request(false, &["agent_a"]);
+
+        let preview = backend.preset_preview(&request);
+        let batch = &preview.batches[0];
+        assert_eq!(batch.removes.len(), 1);
+        assert!(batch.removes[0].safe);
+        assert!(batch.removes[0].path.ends_with("demo"));
+        assert!(!batch.notes.is_empty(), "the preserved note");
+        assert!(batch.not_deployed.is_empty());
+
+        let outcome = backend.preset_execute(&request, false);
+
+        assert_eq!(outcome.failed, None);
+        assert_eq!(
+            outcome.done,
+            vec![("agent_a".to_string(), "skill-demo".to_string())]
+        );
+        assert!(fx.store.get_all_targets().unwrap().is_empty());
+        assert!(!fx.home.join(".agents/skills/demo").exists());
+        let actions = audit_actions(&fx);
+        assert_eq!(actions.len(), 4, "{actions:?}");
+        assert!(actions[..2]
+            .iter()
+            .all(|action| action == "undeploy_preset"));
+        assert!(actions[2..].iter().all(|action| action == "deploy_preset"));
+        assert_eq!(
+            fx.store.get_skill_ids_for_scenario("preset-web").unwrap(),
+            vec!["skill-demo".to_string()],
+            "membership is not the deployment"
+        );
+    }
+
+    #[test]
+    fn a_foreign_directory_blocks_the_preset_preview() {
+        let fx = preset_fixture();
+        let occupied = fx.home.join(".agents/skills/demo");
+        fs::create_dir_all(&occupied).unwrap();
+        fs::write(occupied.join("notes.txt"), "someone else's files").unwrap();
+        let backend = backend(&fx);
+
+        let preview = backend.preset_preview(&request(true, &["agent_a"]));
+
+        assert!(preview.batches[0].is_blocked(), "{:?}", preview.batches[0]);
+        assert!(
+            preview.batches[0]
+                .conflicts
+                .iter()
+                .any(|(path, _)| *path == occupied),
+            "{:?}",
+            preview.batches[0]
+        );
+        let outcome = backend.preset_execute(&request(true, &["agent_a"]), false);
+        assert!(outcome.failed.is_some());
+        assert!(fx.store.get_all_targets().unwrap().is_empty());
+        assert_eq!(
+            fs::read_to_string(occupied.join("notes.txt")).unwrap(),
+            "someone else's files"
+        );
+    }
+
+    /// An empty agent list would mean every installed agent to the API: a
+    /// request without a usable target is refused before it.
+    #[test]
+    fn a_preset_request_without_a_usable_target_is_refused_before_the_api() {
+        let fx = preset_fixture();
+        let backend = backend(&fx);
+        let request = request(true, &[]);
+
+        let preview = backend.preset_preview(&request);
+        assert!(preview.batches.is_empty());
+
+        let outcome = backend.preset_execute(&request, false);
+
+        assert!(outcome.failed.is_some());
+        assert!(outcome.done.is_empty());
+        assert!(fx.store.get_all_targets().unwrap().is_empty());
+        assert!(!fx.home.join(".agents/skills/demo").exists());
     }
 }

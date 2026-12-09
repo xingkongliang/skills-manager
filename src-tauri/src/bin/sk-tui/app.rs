@@ -2,8 +2,9 @@
 //! only entry point for input and [`App::render`] hands the frame to `ui`.
 //!
 //! Writing to disk happens in exactly one place, [`App::run_job`], and only
-//! through [`Backend::execute`]. The event loop draws a frame, then runs the
-//! pending job, so the user sees "working…" before a deployment blocks.
+//! through [`Backend::execute`] and [`Backend::preset_execute`]. The event
+//! loop draws a frame, then runs the pending job, so the user sees "working…"
+//! before a deployment blocks.
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -11,18 +12,66 @@ use std::collections::BTreeSet;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
 
-use crate::backend::{Backend, ExecutePlan, ModeInfo, Outcome, Preview};
-use crate::changeset::Changeset;
+use crate::backend::{
+    merged_keys, Backend, ExecutePlan, ModeInfo, Outcome, PresetRequest, Preview,
+};
+use crate::changeset::{Batch, Changeset};
 use crate::i18n::{tr, Key, Lang};
-use crate::model::{target_display_order, Snapshot, TargetRow, Unavailable};
+use crate::model::{target_display_order, PresetRow, Snapshot, TargetRow, Unavailable};
 use crate::ui;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pane {
     Targets,
     Skills,
+    /// Below the skills: the presets.
+    Presets,
 }
 
+/// What a preview, and the execution that may follow it, is about. A preset
+/// does not go through the changeset (M5), so the two travel side by side.
+#[derive(Clone, Debug)]
+pub enum Pending {
+    /// The changeset, batched per target.
+    Changeset(Vec<Batch>),
+    /// A preset operation on the selected targets.
+    Preset(PresetRequest),
+}
+
+impl Pending {
+    /// The targets it still acts on.
+    fn target_ids(&self) -> Vec<String> {
+        match self {
+            Pending::Changeset(batches) => batches
+                .iter()
+                .map(|batch| batch.target_id.clone())
+                .collect(),
+            Pending::Preset(request) => request.targets.clone(),
+        }
+    }
+
+    /// The same with the targets in `skip` left out, or `None` when nothing
+    /// is left.
+    fn without_targets(&self, skip: &[String]) -> Option<Pending> {
+        match self {
+            Pending::Changeset(batches) => {
+                let kept: Vec<Batch> = batches
+                    .iter()
+                    .filter(|batch| !skip.contains(&batch.target_id))
+                    .cloned()
+                    .collect();
+                (!kept.is_empty()).then_some(Pending::Changeset(kept))
+            }
+            Pending::Preset(request) => {
+                let mut request = request.clone();
+                request.targets.retain(|id| !skip.contains(id));
+                (!request.targets.is_empty()).then_some(Pending::Preset(request))
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
 pub enum Modal {
     Help,
     /// "There are N pending changes — quit anyway?"
@@ -30,20 +79,18 @@ pub enum Modal {
     /// The dry-run plan, waiting for `Enter`, `s` or `Esc`.
     Preview {
         preview: Preview,
-        /// The batches the preview was generated from, so a partial execution
+        /// What the preview was generated from, so a partial execution
         /// executes what the user was shown.
-        batches: Vec<crate::changeset::Batch>,
-        scroll: Cell<usize>,
-        page: Cell<usize>,
+        pending: Pending,
+        view: ScrollView,
     },
     /// Project mode: removals that could lose content, before they are forced.
     ConfirmForce {
         preview: Preview,
-        batches: Vec<crate::changeset::Batch>,
+        pending: Pending,
         /// Targets whose unsafe removals are in question.
         targets: Vec<String>,
-        scroll: Cell<usize>,
-        page: Cell<usize>,
+        view: ScrollView,
     },
     /// A job is about to run; the next frame shows it.
     Working,
@@ -51,6 +98,48 @@ pub enum Modal {
     Result {
         lines: Vec<String>,
     },
+    /// The preset list as a popup: what `p` opens on a terminal too short
+    /// for the pane.
+    PresetPicker {
+        view: ScrollView,
+    },
+    /// The members of a preset, and how they stand on the selected targets.
+    PresetMembers {
+        preset: PresetRow,
+        view: ScrollView,
+    },
+}
+
+/// Where the list of a scrolling popup is scrolled to, and how many rows it
+/// showed last time. Popups travel through `Modal`, so these are cells.
+#[derive(Debug, Default, Clone)]
+pub struct ScrollView {
+    pub line: Cell<usize>,
+    pub page: Cell<usize>,
+}
+
+impl ScrollView {
+    pub fn new() -> Self {
+        Self {
+            line: Cell::new(0),
+            page: Cell::new(1),
+        }
+    }
+
+    /// Scroll by `delta` lines for a scrolling key; says whether `code` was
+    /// one.
+    pub fn on_key(&self, code: KeyCode) -> bool {
+        let page = self.page.get().max(1) as isize;
+        let delta = match code {
+            KeyCode::Up | KeyCode::Char('k') => -1,
+            KeyCode::Down | KeyCode::Char('j') => 1,
+            KeyCode::PageUp => -page,
+            KeyCode::PageDown => page,
+            _ => return false,
+        };
+        self.line.set(self.line.get().saturating_add_signed(delta));
+        true
+    }
 }
 
 /// One line at the bottom; the next key press clears it.
@@ -60,8 +149,14 @@ pub struct StatusMsg {
 }
 
 /// A blocking task the event loop runs between two frames.
+#[derive(Debug)]
 pub enum Job {
-    Execute(ExecutePlan),
+    ExecuteChangeset(ExecutePlan),
+    /// One call over all of the request's targets, as the CLI does.
+    ExecutePreset {
+        request: PresetRequest,
+        force: bool,
+    },
 }
 
 pub struct App {
@@ -72,6 +167,8 @@ pub struct App {
     pub target_cursor: usize,
     /// Index into `snapshot.skills`.
     pub skill_cursor: usize,
+    /// Index into `snapshot.presets`.
+    pub preset_cursor: usize,
     /// Target ids, in `snapshot.targets` order.
     pub selected_targets: Vec<String>,
     pub changeset: Changeset,
@@ -83,8 +180,14 @@ pub struct App {
     /// scrolled to. `render` takes `&self`, so these are cells.
     pub targets_page: Cell<usize>,
     pub skills_page: Cell<usize>,
+    pub presets_page: Cell<usize>,
     pub target_scroll: Cell<usize>,
     pub skill_scroll: Cell<usize>,
+    pub preset_scroll: Cell<usize>,
+    /// The terminal's height at the last frame. The loop draws before it
+    /// reads a key, so `p` always knows whether the terminal is short; until
+    /// a frame exists, "tall" is assumed.
+    pub area_height: Cell<u16>,
     pending_job: Option<Job>,
 }
 
@@ -113,6 +216,7 @@ impl App {
             focus: Pane::Targets,
             target_cursor: 0,
             skill_cursor: 0,
+            preset_cursor: 0,
             selected_targets,
             changeset: Changeset::default(),
             modal: None,
@@ -121,8 +225,11 @@ impl App {
             should_quit: false,
             targets_page: Cell::new(1),
             skills_page: Cell::new(1),
+            presets_page: Cell::new(1),
             target_scroll: Cell::new(0),
             skill_scroll: Cell::new(0),
+            preset_scroll: Cell::new(0),
+            area_height: Cell::new(u16::MAX),
             pending_job: None,
         })
     }
@@ -147,6 +254,10 @@ impl App {
 
     pub fn current_skill(&self) -> Option<&crate::model::SkillRow> {
         self.snapshot.skills.get(self.skill_cursor)
+    }
+
+    pub fn current_preset(&self) -> Option<&PresetRow> {
+        self.snapshot.presets.get(self.preset_cursor)
     }
 
     /// The selected targets, as the changeset wants them.
@@ -177,8 +288,8 @@ impl App {
         }
 
         match key.code {
-            KeyCode::Tab => self.focus = other_pane(self.focus),
-            KeyCode::BackTab => self.focus = other_pane(self.focus),
+            KeyCode::Tab => self.focus = next_pane(self.focus),
+            KeyCode::BackTab => self.focus = previous_pane(self.focus),
             KeyCode::Up | KeyCode::Char('k') => self.move_cursor(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_cursor(1),
             KeyCode::PageUp => self.move_cursor(-(self.page() as isize)),
@@ -188,8 +299,23 @@ impl App {
             KeyCode::Char(' ') if self.focus == Pane::Targets => self.toggle_target(),
             KeyCode::Char('x') if self.focus == Pane::Targets => self.only_current_target(),
             KeyCode::Char(' ') if self.focus == Pane::Skills => self.toggle_skill(),
+            // Presets are deployed and undone as a whole, straight to a
+            // preview: there is nothing to tick first.
+            KeyCode::Enter if self.focus == Pane::Presets => {
+                self.preset_action(PresetAction::Deploy);
+            }
+            KeyCode::Char('d') if self.focus == Pane::Presets => {
+                self.preset_action(PresetAction::Deploy);
+            }
+            KeyCode::Char('u') if self.focus == Pane::Presets => {
+                self.preset_action(PresetAction::Undeploy);
+            }
+            KeyCode::Char('v') if self.focus == Pane::Presets => {
+                self.preset_action(PresetAction::Members);
+            }
             KeyCode::Char('a') => self.open_preview(),
             KeyCode::Char('c') => self.clear_changeset(),
+            KeyCode::Char('p') => self.open_presets(),
             KeyCode::Char('r') => self.reload(),
             KeyCode::Char('?') => self.modal = Some(Modal::Help),
             KeyCode::Char('q') | KeyCode::Esc => self.request_quit(),
@@ -206,20 +332,28 @@ impl App {
     /// the time this is called.
     pub fn run_job(&mut self, job: Job) {
         match job {
-            Job::Execute(plan) => self.run_execute(plan),
+            Job::ExecuteChangeset(plan) => {
+                let outcome = self.backend.execute(&plan);
+                self.after_execute(outcome, |target, skill| {
+                    plan.batches.iter().any(|batch| {
+                        batch.target_id == target && batch.add.iter().any(|id| id == skill)
+                    })
+                });
+            }
+            Job::ExecutePreset { request, force } => {
+                let outcome = self.backend.preset_execute(&request, force);
+                self.after_execute(outcome, |_, _| request.deploy);
+            }
         }
-    }
-
-    fn run_execute(&mut self, plan: ExecutePlan) {
-        let outcome = self.backend.execute(&plan);
-        self.after_execute(&plan, outcome);
     }
 
     /// Reload, drop what took effect, remember the selection, and say what
     /// happened. The disk and the database decide what completed — not
     /// `Outcome::done`, because a refused global deployment still applied its
     /// other pairs.
-    fn after_execute(&mut self, plan: &ExecutePlan, outcome: Outcome) {
+    ///
+    /// `was_add` tells a deployment from a removal for a completed pair.
+    fn after_execute(&mut self, outcome: Outcome, was_add: impl Fn(&str, &str) -> bool) {
         let mut lines = Vec::new();
 
         let reload_error = match self.backend.snapshot() {
@@ -240,11 +374,7 @@ impl App {
         let mut adds = 0usize;
         let mut removes = 0usize;
         for (target, skill) in &outcome.done {
-            let was_add = plan
-                .batches
-                .iter()
-                .any(|batch| &batch.target_id == target && batch.add.contains(skill));
-            if was_add {
+            if was_add(target, skill) {
                 adds += 1;
             } else {
                 removes += 1;
@@ -255,12 +385,17 @@ impl App {
             tr(self.lang, Key::ResultDone)
         ));
         if let Some((target, message)) = &outcome.failed {
-            let label = self
-                .snapshot
-                .target(target)
-                .map(|target| target.dir_label.clone())
-                .unwrap_or_else(|| target.clone());
-            lines.push(format!("{label}: {message}"));
+            // An empty target is a failure of the whole request, a preset's.
+            if target.is_empty() {
+                lines.push(message.clone());
+            } else {
+                let label = self
+                    .snapshot
+                    .target(target)
+                    .map(|target| target.dir_label.clone())
+                    .unwrap_or_else(|| target.clone());
+                lines.push(format!("{label}: {message}"));
+            }
         }
         if !outcome.preserved.is_empty() {
             lines.push(tr(self.lang, Key::ResultPreserved).to_string());
@@ -306,17 +441,17 @@ impl App {
             }
             Modal::Preview {
                 preview,
-                batches,
-                scroll,
-                page,
-            } => self.on_preview_key(key, preview, batches, scroll, page),
+                pending,
+                view,
+            } => self.on_preview_key(key, preview, pending, view),
             Modal::ConfirmForce {
                 preview,
-                batches,
+                pending,
                 targets,
-                scroll,
-                page,
-            } => self.on_confirm_force_key(key, preview, batches, targets, scroll, page),
+                view,
+            } => self.on_confirm_force_key(key, preview, pending, targets, view),
+            Modal::PresetPicker { view } => self.on_picker_key(key, view),
+            Modal::PresetMembers { preset, view } => self.on_members_key(key, preset, view),
         }
     }
 
@@ -324,48 +459,11 @@ impl App {
         &mut self,
         key: KeyEvent,
         preview: Preview,
-        batches: Vec<crate::changeset::Batch>,
-        scroll: Cell<usize>,
-        page: Cell<usize>,
+        pending: Pending,
+        view: ScrollView,
     ) {
         match key.code {
-            KeyCode::Esc => {}
-            KeyCode::Up | KeyCode::Char('k') => {
-                scroll.set(scroll.get().saturating_sub(1));
-                self.modal = Some(Modal::Preview {
-                    preview,
-                    batches,
-                    scroll,
-                    page,
-                });
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                scroll.set(scroll.get() + 1);
-                self.modal = Some(Modal::Preview {
-                    preview,
-                    batches,
-                    scroll,
-                    page,
-                });
-            }
-            KeyCode::PageUp => {
-                scroll.set(scroll.get().saturating_sub(page.get().max(1)));
-                self.modal = Some(Modal::Preview {
-                    preview,
-                    batches,
-                    scroll,
-                    page,
-                });
-            }
-            KeyCode::PageDown => {
-                scroll.set(scroll.get() + page.get().max(1));
-                self.modal = Some(Modal::Preview {
-                    preview,
-                    batches,
-                    scroll,
-                    page,
-                });
-            }
+            KeyCode::Esc => return,
             KeyCode::Enter => {
                 if preview.batches.iter().any(|batch| batch.is_blocked()) {
                     // A blocked plan cannot be executed; `s` is the way to run
@@ -373,52 +471,41 @@ impl App {
                     self.status = Some(StatusMsg {
                         text: tr(self.lang, Key::StatusPreviewBlocked).to_string(),
                     });
-                    self.modal = Some(Modal::Preview {
-                        preview,
-                        batches,
-                        scroll,
-                        page,
-                    });
                 } else {
-                    self.confirm_or_execute(preview, batches, None);
+                    self.confirm_or_execute(preview, pending, None);
+                    return;
                 }
             }
             // `s` means "skip the blocked targets", so it does nothing when
             // there are none: a stray key press must not start a deployment.
             KeyCode::Char('s') if preview.batches.iter().any(|batch| batch.is_blocked()) => {
-                let clear: Vec<crate::changeset::Batch> = batches
+                let blocked: Vec<String> = preview
+                    .batches
                     .iter()
-                    .filter(|batch| {
-                        !preview
-                            .batches
-                            .iter()
-                            .any(|p| p.target_id == batch.target_id && p.is_blocked())
-                    })
-                    .cloned()
+                    .filter(|batch| batch.is_blocked())
+                    .map(|batch| batch.target_id.clone())
                     .collect();
-                if clear.is_empty() {
-                    self.status = Some(StatusMsg {
-                        text: tr(self.lang, Key::StatusNothingToExecute).to_string(),
-                    });
-                    self.modal = Some(Modal::Preview {
-                        preview,
-                        batches,
-                        scroll,
-                        page,
-                    });
-                } else {
-                    self.confirm_or_execute(preview, clear, None);
+                match pending.without_targets(&blocked) {
+                    Some(clear) => {
+                        self.confirm_or_execute(preview, clear, None);
+                        return;
+                    }
+                    None => {
+                        self.status = Some(StatusMsg {
+                            text: tr(self.lang, Key::StatusNothingToExecute).to_string(),
+                        })
+                    }
                 }
             }
-            _ => {
-                self.modal = Some(Modal::Preview {
-                    preview,
-                    batches,
-                    scroll,
-                    page,
-                });
+            code => {
+                view.on_key(code);
             }
-        }
+        };
+        self.modal = Some(Modal::Preview {
+            preview,
+            pending,
+            view,
+        });
     }
 
     /// Unsafe removals need a second, explicit confirmation before anything
@@ -426,132 +513,264 @@ impl App {
     fn confirm_or_execute(
         &mut self,
         preview: Preview,
-        batches: Vec<crate::changeset::Batch>,
+        pending: Pending,
         force: Option<BTreeSet<String>>,
     ) {
-        if force.is_none() && self.has_unsafe_removals(&preview, &batches) {
-            let targets: Vec<String> = batches
-                .iter()
-                .filter(|batch| {
-                    preview
-                        .batches
-                        .iter()
-                        .any(|p| p.target_id == batch.target_id && !p.unsafe_removals().is_empty())
-                })
-                .map(|batch| batch.target_id.clone())
-                .collect();
-            self.modal = Some(Modal::ConfirmForce {
-                preview,
-                batches,
-                targets,
-                scroll: Cell::new(0),
-                page: Cell::new(1),
-            });
-            return;
+        if force.is_none() {
+            let targets = self.targets_with_unsafe_removals(&preview, &pending);
+            if !targets.is_empty() {
+                self.modal = Some(Modal::ConfirmForce {
+                    preview,
+                    pending,
+                    targets,
+                    view: ScrollView::new(),
+                });
+                return;
+            }
         }
-        self.start_execute(batches, force.unwrap_or_default());
+        self.start_execute(pending, force.unwrap_or_default());
     }
 
-    fn has_unsafe_removals(&self, preview: &Preview, batches: &[crate::changeset::Batch]) -> bool {
-        batches.iter().any(|batch| {
-            preview
-                .batches
-                .iter()
-                .any(|p| p.target_id == batch.target_id && !p.unsafe_removals().is_empty())
-        })
+    /// The targets `pending` still acts on whose plan holds a removal that
+    /// could lose content.
+    fn targets_with_unsafe_removals(&self, preview: &Preview, pending: &Pending) -> Vec<String> {
+        pending
+            .target_ids()
+            .into_iter()
+            .filter(|id| {
+                preview
+                    .batches
+                    .iter()
+                    .any(|batch| &batch.target_id == id && !batch.unsafe_removals().is_empty())
+            })
+            .collect()
     }
 
     fn on_confirm_force_key(
         &mut self,
         key: KeyEvent,
         preview: Preview,
-        batches: Vec<crate::changeset::Batch>,
+        pending: Pending,
         targets: Vec<String>,
-        scroll: Cell<usize>,
-        page: Cell<usize>,
+        view: ScrollView,
     ) {
         match key.code {
             // Upper case on purpose: forcing a deletion must not be one
             // stray key press away.
             KeyCode::Char('F') => {
                 let force: BTreeSet<String> = targets.iter().cloned().collect();
-                self.start_execute(batches, force);
+                self.start_execute(pending, force);
             }
-            KeyCode::Char('s') => {
-                let mut kept = Vec::new();
-                for mut batch in batches {
-                    let unsafe_ids: Vec<String> = preview
-                        .batches
-                        .iter()
-                        .filter(|p| p.target_id == batch.target_id)
-                        .flat_map(|p| p.unsafe_removals())
-                        .map(|removal| removal.skill_id.clone())
-                        .collect();
-                    batch.remove.retain(|id| !unsafe_ids.contains(id));
-                    if !batch.add.is_empty() || !batch.remove.is_empty() {
-                        kept.push(batch);
-                    }
-                }
-                if kept.is_empty() {
+            // With every target in question skipped there is nothing left to
+            // run: back to the plan, which is what `Esc` does too.
+            KeyCode::Char('s') => match skip_unsafe(&pending, &preview, &targets) {
+                Some(kept) => self.start_execute(kept, BTreeSet::new()),
+                None => {
                     self.status = Some(StatusMsg {
                         text: tr(self.lang, Key::StatusNothingToExecute).to_string(),
                     });
-                } else {
-                    self.start_execute(kept, BTreeSet::new());
+                    self.modal = Some(Modal::Preview {
+                        preview,
+                        pending,
+                        view,
+                    });
                 }
-            }
+            },
+            // Back to the plan.
             KeyCode::Esc => {
                 self.modal = Some(Modal::Preview {
                     preview,
-                    batches,
-                    scroll,
-                    page,
-                });
+                    pending,
+                    view,
+                })
             }
-            KeyCode::Up | KeyCode::Char('k') => {
-                scroll.set(scroll.get().saturating_sub(1));
+            code => {
+                view.on_key(code);
                 self.modal = Some(Modal::ConfirmForce {
                     preview,
-                    batches,
+                    pending,
                     targets,
-                    scroll,
-                    page,
-                });
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                scroll.set(scroll.get() + 1);
-                self.modal = Some(Modal::ConfirmForce {
-                    preview,
-                    batches,
-                    targets,
-                    scroll,
-                    page,
-                });
-            }
-            _ => {
-                self.modal = Some(Modal::ConfirmForce {
-                    preview,
-                    batches,
-                    targets,
-                    scroll,
-                    page,
+                    view,
                 });
             }
         }
     }
 
-    fn start_execute(&mut self, batches: Vec<crate::changeset::Batch>, force: BTreeSet<String>) {
+    /// The preset list as a popup. It shares the pane's cursor, so closing
+    /// and reopening it keeps the place, and acts on the same keys.
+    fn on_picker_key(&mut self, key: KeyEvent, view: ScrollView) {
+        // A refusal only sets the status line, which the popup leaves visible:
+        // the list stays open for another try.
+        let picker = |view: &ScrollView| Modal::PresetPicker { view: view.clone() };
+        let mut move_by: Option<isize> = None;
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('p') => return,
+            KeyCode::Up | KeyCode::Char('k') => move_by = Some(-1),
+            KeyCode::Down | KeyCode::Char('j') => move_by = Some(1),
+            KeyCode::PageUp => move_by = Some(-(view.page.get().max(1) as isize)),
+            KeyCode::PageDown => move_by = Some(view.page.get().max(1) as isize),
+            KeyCode::Char('g') => self.preset_cursor = 0,
+            KeyCode::Char('G') => {
+                self.preset_cursor = usize::MAX;
+                self.clamp_preset_cursor();
+            }
+            KeyCode::Enter | KeyCode::Char('d') => {
+                if !self.preset_action(PresetAction::Deploy) {
+                    self.modal = Some(picker(&view));
+                }
+                return;
+            }
+            KeyCode::Char('u') => {
+                if !self.preset_action(PresetAction::Undeploy) {
+                    self.modal = Some(picker(&view));
+                }
+                return;
+            }
+            KeyCode::Char('v') => {
+                if !self.preset_action(PresetAction::Members) {
+                    self.modal = Some(picker(&view));
+                }
+                return;
+            }
+            _ => {}
+        }
+        if let Some(delta) = move_by {
+            let len = self.snapshot.presets.len();
+            self.preset_cursor = if len == 0 {
+                0
+            } else {
+                (self.preset_cursor as isize + delta).clamp(0, len as isize - 1) as usize
+            };
+        }
+        self.modal = Some(picker(&view));
+    }
+
+    fn on_members_key(&mut self, key: KeyEvent, preset: PresetRow, view: ScrollView) {
+        match key.code {
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => return,
+            code => {
+                view.on_key(code);
+            }
+        };
+        self.modal = Some(Modal::PresetMembers { preset, view });
+    }
+
+    fn start_execute(&mut self, pending: Pending, force: BTreeSet<String>) {
         self.modal = Some(Modal::Working);
-        self.pending_job = Some(Job::Execute(ExecutePlan {
-            batches,
-            force_remove_targets: force,
-        }));
+        self.pending_job = Some(match pending {
+            Pending::Changeset(batches) => Job::ExecuteChangeset(ExecutePlan {
+                batches,
+                force_remove_targets: force,
+            }),
+            Pending::Preset(request) => Job::ExecutePreset {
+                request,
+                force: !force.is_empty(),
+            },
+        });
+    }
+
+    // ── M5: presets ─────────────────────────────────────────────────────────
+
+    /// `p`: the pane on a terminal with room for it, its list as a popup on
+    /// a short one.
+    fn open_presets(&mut self) {
+        if self.snapshot.presets.is_empty() {
+            self.status = Some(StatusMsg {
+                text: tr(self.lang, Key::StatusNoPresets).to_string(),
+            });
+            return;
+        }
+        if self.area_height.get() < ui::presets::SHORT_TERMINAL {
+            self.modal = Some(Modal::PresetPicker {
+                view: ScrollView::new(),
+            });
+        } else {
+            self.focus = Pane::Presets;
+        }
+    }
+
+    /// Act on the preset under the cursor. Returns whether a modal took
+    /// over; a refusal only sets the status line.
+    fn preset_action(&mut self, action: PresetAction) -> bool {
+        let Some(preset) = self.current_preset().cloned() else {
+            self.status = Some(StatusMsg {
+                text: tr(self.lang, Key::StatusNoPresets).to_string(),
+            });
+            return false;
+        };
+        if action == PresetAction::Members {
+            self.modal = Some(Modal::PresetMembers {
+                preset,
+                view: ScrollView::new(),
+            });
+            return true;
+        }
+        let deploy = action == PresetAction::Deploy;
+        // Two kinds of operation do not mix: what is pending has to be
+        // executed or dropped first.
+        if !self.changeset.is_empty() {
+            self.status = Some(StatusMsg {
+                text: tr(self.lang, Key::StatusPresetNeedsEmptyChangeset).to_string(),
+            });
+            return false;
+        }
+        if self.selected_targets.is_empty() {
+            self.status = Some(StatusMsg {
+                text: tr(self.lang, Key::SelectTargetsHint).to_string(),
+            });
+            return false;
+        }
+        if preset.skill_ids.is_empty() {
+            self.status = Some(StatusMsg {
+                text: tr(self.lang, Key::StatusPresetEmpty).to_string(),
+            });
+            return false;
+        }
+        // Deployment needs an agent to write to; a removal passes every
+        // member of the directory (global mode), so that is what it needs.
+        let keys = merged_keys(&self.selected_target_rows(), |target| {
+            if deploy {
+                &target.deploy_keys
+            } else {
+                &target.member_keys
+            }
+        });
+        if keys.is_empty() {
+            // An empty list would deploy to every installed agent.
+            self.status = Some(StatusMsg {
+                text: tr(self.lang, Key::StatusPresetNoAgents).to_string(),
+            });
+            return false;
+        }
+
+        let request = PresetRequest {
+            preset_id: preset.id,
+            deploy,
+            targets: self.selected_targets.clone(),
+        };
+        let preview = self.backend.preset_preview(&request);
+        self.modal = Some(Modal::Preview {
+            preview,
+            pending: Pending::Preset(request),
+            view: ScrollView::new(),
+        });
+        true
+    }
+
+    fn clamp_preset_cursor(&mut self) {
+        let len = self.snapshot.presets.len();
+        self.preset_cursor = if len == 0 {
+            0
+        } else {
+            self.preset_cursor.min(len - 1)
+        };
     }
 
     fn page(&self) -> usize {
         match self.focus {
             Pane::Targets => self.targets_page.get().max(1),
             Pane::Skills => self.skills_page.get().max(1),
+            Pane::Presets => self.presets_page.get().max(1),
         }
     }
 
@@ -559,6 +778,7 @@ impl App {
         match self.focus {
             Pane::Targets => target_display_order(&self.snapshot.targets).len(),
             Pane::Skills => self.snapshot.skills.len(),
+            Pane::Presets => self.snapshot.presets.len(),
         }
     }
 
@@ -567,6 +787,7 @@ impl App {
         let current = match self.focus {
             Pane::Targets => self.target_cursor,
             Pane::Skills => self.skill_cursor,
+            Pane::Presets => self.preset_cursor,
         };
         let next = if len == 0 {
             0
@@ -582,6 +803,7 @@ impl App {
         match self.focus {
             Pane::Targets => self.target_cursor = index,
             Pane::Skills => self.skill_cursor = index,
+            Pane::Presets => self.preset_cursor = index,
         }
     }
 
@@ -646,9 +868,8 @@ impl App {
         let preview = self.backend.preview(&batches);
         self.modal = Some(Modal::Preview {
             preview,
-            batches,
-            scroll: Cell::new(0),
-            page: Cell::new(1),
+            pending: Pending::Changeset(batches),
+            view: ScrollView::new(),
         });
     }
 
@@ -710,13 +931,56 @@ impl App {
         } else {
             self.skill_cursor.min(skills - 1)
         };
+        self.clamp_preset_cursor();
     }
 }
 
-fn other_pane(pane: Pane) -> Pane {
+fn next_pane(pane: Pane) -> Pane {
     match pane {
         Pane::Targets => Pane::Skills,
+        Pane::Skills => Pane::Presets,
+        Pane::Presets => Pane::Targets,
+    }
+}
+
+fn previous_pane(pane: Pane) -> Pane {
+    match pane {
+        Pane::Targets => Pane::Presets,
         Pane::Skills => Pane::Targets,
+        Pane::Presets => Pane::Skills,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PresetAction {
+    Deploy,
+    Undeploy,
+    Members,
+}
+
+/// What is left of `pending` when the copies in question are left alone: the
+/// changeset drops the unsafe skills, a preset skips the whole target, since
+/// it is deployed and undone as one.
+fn skip_unsafe(pending: &Pending, preview: &Preview, targets: &[String]) -> Option<Pending> {
+    match pending {
+        Pending::Preset(_) => pending.without_targets(targets),
+        Pending::Changeset(batches) => {
+            let mut kept = Vec::new();
+            for mut batch in batches.clone() {
+                let unsafe_ids: Vec<String> = preview
+                    .batches
+                    .iter()
+                    .filter(|p| p.target_id == batch.target_id)
+                    .flat_map(|p| p.unsafe_removals())
+                    .map(|removal| removal.skill_id.clone())
+                    .collect();
+                batch.remove.retain(|id| !unsafe_ids.contains(id));
+                if !batch.add.is_empty() || !batch.remove.is_empty() {
+                    kept.push(batch);
+                }
+            }
+            (!kept.is_empty()).then_some(Pending::Changeset(kept))
+        }
     }
 }
 
@@ -734,6 +998,9 @@ fn unavailable_status(lang: Lang, reason: Option<Unavailable>) -> StatusMsg {
 mod tests {
     use super::*;
     use crate::backend::fake;
+    use crate::backend::{BatchPreview, Outcome, PlannedRemoval};
+    use std::path::PathBuf;
+    use std::rc::Rc;
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
@@ -756,13 +1023,20 @@ mod tests {
     }
 
     #[test]
-    fn tab_moves_the_focus_between_the_two_panes() {
+    fn tab_cycles_the_focus_through_the_three_panes() {
         let mut app = app();
 
         app.on_key(key(KeyCode::Tab));
         assert_eq!(app.focus, Pane::Skills);
-        app.on_key(key(KeyCode::BackTab));
+        app.on_key(key(KeyCode::Tab));
+        assert_eq!(app.focus, Pane::Presets);
+        app.on_key(key(KeyCode::Tab));
         assert_eq!(app.focus, Pane::Targets);
+
+        app.on_key(key(KeyCode::BackTab));
+        assert_eq!(app.focus, Pane::Presets);
+        app.on_key(key(KeyCode::BackTab));
+        assert_eq!(app.focus, Pane::Skills);
     }
 
     #[test]
@@ -890,7 +1164,8 @@ mod tests {
 
         app.on_key(key(KeyCode::Char('a')));
 
-        assert!(matches!(app.modal, Some(Modal::Preview { .. })));
+        let (_, pending) = preview_of(&app);
+        assert!(matches!(pending, Pending::Changeset(_)));
     }
 
     #[test]
@@ -903,7 +1178,7 @@ mod tests {
         app.on_key(key(KeyCode::Enter));
 
         assert!(matches!(app.modal, Some(Modal::Working)));
-        assert!(app.take_job().is_some(), "the loop runs it after drawing");
+        assert!(matches!(app.take_job(), Some(Job::ExecuteChangeset(_))));
     }
 
     #[test]
@@ -999,5 +1274,491 @@ mod tests {
         app.on_key(key(KeyCode::Down));
 
         assert_eq!(app.status, None);
+    }
+
+    // ── M5: presets ─────────────────────────────────────────────────────────
+
+    fn app_with_presets() -> App {
+        fake::preset_app(Lang::Zh)
+    }
+
+    /// The preview that is open, and what it is about.
+    fn preview_of(app: &App) -> (&Preview, &Pending) {
+        match &app.modal {
+            Some(Modal::Preview {
+                preview, pending, ..
+            }) => (preview, pending),
+            other => panic!("no preview open: {other:?}"),
+        }
+    }
+
+    /// The request of a preset preview.
+    fn preset_request(pending: &Pending) -> &PresetRequest {
+        match pending {
+            Pending::Preset(request) => request,
+            Pending::Changeset(_) => panic!("not a preset preview"),
+        }
+    }
+
+    /// The preset `id` under the cursor of the Presets pane.
+    fn focus_preset(app: &mut App, id: &str) {
+        app.preset_cursor = app
+            .snapshot
+            .presets
+            .iter()
+            .position(|preset| preset.id == id)
+            .unwrap();
+        app.focus = Pane::Presets;
+    }
+
+    /// A counted app whose only preset holds brainstorming.
+    fn counted_with_preset() -> (App, Rc<fake::Calls>) {
+        let mut snapshot = fake::snapshot();
+        snapshot.presets = vec![fake::preset("p1", "Web Dev", &["skill-brainstorming"])];
+        fake::counted_with(Lang::Zh, snapshot)
+    }
+
+    #[test]
+    fn p_focuses_the_presets_pane_when_the_terminal_has_room() {
+        let mut app = app_with_presets();
+        app.area_height.set(30);
+
+        app.on_key(key(KeyCode::Char('p')));
+
+        assert_eq!(app.focus, Pane::Presets);
+        assert!(app.modal.is_none());
+        app.on_key(key(KeyCode::Char('j')));
+        assert_eq!(app.preset_cursor, 1);
+        app.on_key(key(KeyCode::Char('j')));
+        assert_eq!(app.preset_cursor, 1, "the last preset stays put");
+    }
+
+    #[test]
+    fn p_opens_the_list_as_a_popup_on_a_short_terminal() {
+        let mut app = app_with_presets();
+        app.area_height.set(29);
+
+        app.on_key(key(KeyCode::Char('p')));
+
+        assert!(
+            matches!(app.modal, Some(Modal::PresetPicker { .. })),
+            "{:?}",
+            app.modal
+        );
+        assert_eq!(app.focus, Pane::Targets, "the pane is not focused");
+
+        app.on_key(key(KeyCode::Char('j')));
+        assert_eq!(app.preset_cursor, 1);
+        assert!(matches!(app.modal, Some(Modal::PresetPicker { .. })));
+
+        app.on_key(key(KeyCode::Esc));
+        assert!(app.modal.is_none());
+        assert_eq!(app.preset_cursor, 1, "the place is kept");
+    }
+
+    #[test]
+    fn p_without_presets_says_so() {
+        let mut app = app();
+
+        app.on_key(key(KeyCode::Char('p')));
+
+        assert_eq!(app.focus, Pane::Targets);
+        let status = app.status.expect("a status");
+        assert!(status.text.contains("没有 preset"), "{status:?}");
+    }
+
+    #[test]
+    fn d_opens_the_deploy_preview_of_the_current_preset() {
+        let mut app = app_with_presets();
+
+        focus_preset(&mut app, "p1");
+        app.on_key(key(KeyCode::Char('d')));
+
+        let (preview, pending) = preview_of(&app);
+        let request = preset_request(pending);
+        assert!(request.deploy);
+        assert_eq!(request.preset_id, "p1");
+        assert_eq!(request.targets, vec!["claude_code".to_string()]);
+        assert_eq!(preview.batches.len(), 1);
+        assert_eq!(preview.batches[0].creates.len(), 2);
+        assert!(
+            app.changeset.is_empty(),
+            "a preset never touches the changeset"
+        );
+    }
+
+    #[test]
+    fn enter_is_another_way_to_deploy() {
+        let mut app = app_with_presets();
+        focus_preset(&mut app, "p1");
+
+        app.on_key(key(KeyCode::Enter));
+
+        assert!(preset_request(preview_of(&app).1).deploy);
+    }
+
+    #[test]
+    fn u_opens_the_undeploy_preview() {
+        let mut app = app_with_presets();
+        focus_preset(&mut app, "p1");
+
+        app.on_key(key(KeyCode::Char('u')));
+
+        let (preview, pending) = preview_of(&app);
+        assert!(!preset_request(pending).deploy);
+        assert_eq!(preview.batches[0].removes.len(), 2);
+    }
+
+    #[test]
+    fn v_shows_the_members_without_a_preview() {
+        let mut app = app_with_presets();
+        focus_preset(&mut app, "p1");
+
+        app.on_key(key(KeyCode::Char('v')));
+
+        match &app.modal {
+            Some(Modal::PresetMembers { preset, .. }) => {
+                assert_eq!(preset.name, "Web Dev");
+                assert_eq!(preset.skill_ids.len(), 2);
+            }
+            other => panic!("no members popup: {other:?}"),
+        }
+        assert!(app.take_job().is_none());
+        app.on_key(key(KeyCode::Esc));
+        assert!(app.modal.is_none());
+    }
+
+    #[test]
+    fn v_works_even_with_pending_changes() {
+        let mut app = app_with_presets();
+        app.on_key(key(KeyCode::Tab));
+        app.on_key(key(KeyCode::Char(' ')));
+        assert!(!app.changeset.is_empty());
+
+        focus_preset(&mut app, "p1");
+        app.on_key(key(KeyCode::Char('v')));
+
+        assert!(matches!(app.modal, Some(Modal::PresetMembers { .. })));
+    }
+
+    #[test]
+    fn enter_in_the_preset_preview_queues_one_preset_execution() {
+        let mut app = app_with_presets();
+        focus_preset(&mut app, "p1");
+        app.on_key(key(KeyCode::Char('d')));
+
+        app.on_key(key(KeyCode::Enter));
+
+        assert!(matches!(app.modal, Some(Modal::Working)));
+        match app.take_job().expect("Enter queues the execution") {
+            Job::ExecutePreset { request, force } => {
+                assert_eq!(request.preset_id, "p1");
+                assert!(request.deploy);
+                assert!(!force);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_preset_execution_ends_in_a_result_and_leaves_the_changeset_alone() {
+        let (mut app, calls) = counted_with_preset();
+        focus_preset(&mut app, "p1");
+        app.on_key(key(KeyCode::Char('d')));
+        app.on_key(key(KeyCode::Enter));
+        let job = app.take_job().expect("Enter queues the execution");
+
+        app.run_job(job);
+
+        assert_eq!(calls.preset_preview.get(), 1);
+        assert_eq!(calls.preset_execute.get(), 1);
+        assert_eq!(calls.execute.get(), 0, "the changeset was not executed");
+        assert!(app.changeset.is_empty());
+        match &app.modal {
+            Some(Modal::Result { lines }) => {
+                assert_eq!(lines, &["已完成  +1  −0".to_string()], "{lines:?}");
+            }
+            other => panic!("{other:?}"),
+        }
+
+        // An undeploy of the same preset counts a removal.
+        app.on_key(key(KeyCode::Enter));
+        app.on_key(key(KeyCode::Char('u')));
+        app.on_key(key(KeyCode::Enter));
+        let job = app.take_job().expect("Enter queues the undeploy");
+
+        app.run_job(job);
+
+        match &app.modal {
+            Some(Modal::Result { lines }) => assert_eq!(lines[0], "已完成  +0  −1"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// R5: a pending changeset and a preset operation do not mix, and the
+    /// backend is never asked.
+    #[test]
+    fn a_pending_changeset_refuses_a_preset_operation_before_the_backend() {
+        for pressed in [KeyCode::Char('d'), KeyCode::Char('u'), KeyCode::Enter] {
+            let (mut app, calls) = counted_with_preset();
+            app.on_key(key(KeyCode::Tab));
+            app.on_key(key(KeyCode::Char(' ')));
+            assert!(!app.changeset.is_empty());
+            focus_preset(&mut app, "p1");
+
+            app.on_key(key(pressed));
+
+            assert!(app.modal.is_none(), "{pressed:?} opens no preview");
+            let status = app.status.expect("{pressed:?} says why");
+            assert!(status.text.contains("请先执行"), "{status:?}");
+            assert_eq!(calls.preset_preview.get(), 0);
+            assert_eq!(calls.preset_execute.get(), 0);
+            assert!(!app.changeset.is_empty(), "the pending changes stay");
+        }
+    }
+
+    #[test]
+    fn a_pending_changeset_refuses_d_from_the_picker_too() {
+        let (mut app, calls) = counted_with_preset();
+        app.on_key(key(KeyCode::Tab));
+        app.on_key(key(KeyCode::Char(' ')));
+        app.area_height.set(24);
+        app.focus = Pane::Targets;
+        app.on_key(key(KeyCode::Char('p')));
+
+        app.on_key(key(KeyCode::Char('d')));
+
+        assert!(matches!(app.modal, Some(Modal::PresetPicker { .. })));
+        let status = app.status.expect("the status line, below the popup");
+        assert!(status.text.contains("请先执行"), "{status:?}");
+        assert_eq!(calls.preset_preview.get(), 0);
+    }
+
+    #[test]
+    fn d_from_the_picker_opens_the_preview_of_the_preset_under_the_cursor() {
+        let mut app = app_with_presets();
+        app.area_height.set(24);
+        app.on_key(key(KeyCode::Char('p')));
+        app.on_key(key(KeyCode::Char('j')));
+
+        app.on_key(key(KeyCode::Char('d')));
+
+        let request = preset_request(preview_of(&app).1);
+        assert_eq!(request.preset_id, "p2");
+        assert!(request.deploy);
+    }
+
+    /// R6: targets without an agent to deploy to are refused before the
+    /// backend, which would otherwise deploy to every installed agent.
+    #[test]
+    fn selected_targets_without_deploy_keys_are_refused_before_the_backend() {
+        let (mut app, calls) = counted_with_preset();
+        for target in &mut app.snapshot.targets {
+            target.deploy_keys.clear();
+        }
+        focus_preset(&mut app, "p1");
+
+        app.on_key(key(KeyCode::Char('d')));
+
+        assert!(app.modal.is_none());
+        let status = app.status.expect("a status");
+        assert!(status.text.contains("没有可用的 agent"), "{status:?}");
+        assert_eq!(calls.preset_preview.get(), 0);
+        assert_eq!(calls.preset_execute.get(), 0);
+    }
+
+    #[test]
+    fn without_a_selected_target_a_preset_is_refused() {
+        let (mut app, calls) = counted_with_preset();
+        app.selected_targets.clear();
+        focus_preset(&mut app, "p1");
+
+        app.on_key(key(KeyCode::Char('d')));
+
+        assert!(app.modal.is_none());
+        assert!(app.status.is_some());
+        assert_eq!(calls.preset_preview.get(), 0);
+    }
+
+    #[test]
+    fn an_empty_preset_is_refused() {
+        let (mut app, calls) = counted_with_preset();
+        app.snapshot.presets[0].skill_ids.clear();
+        focus_preset(&mut app, "p1");
+
+        app.on_key(key(KeyCode::Char('d')));
+
+        assert!(app.modal.is_none());
+        let status = app.status.expect("a status");
+        assert!(status.text.contains("preset 为空"), "{status:?}");
+        assert_eq!(calls.preset_preview.get(), 0);
+    }
+
+    #[test]
+    fn enter_on_a_blocked_preset_preview_writes_nothing_and_s_runs_the_rest() {
+        let mut app = app_with_presets();
+        app.modal = Some(Modal::Preview {
+            preview: Preview {
+                batches: vec![
+                    BatchPreview {
+                        target_id: "claude_code".to_string(),
+                        creates: vec![("brainstorming".to_string(), PathBuf::from("/new/b"))],
+                        ..BatchPreview::default()
+                    },
+                    BatchPreview {
+                        target_id: "kiro".to_string(),
+                        conflicts: vec![(PathBuf::from("/new/x"), "in the way".to_string())],
+                        ..BatchPreview::default()
+                    },
+                ],
+            },
+            pending: Pending::Preset(PresetRequest {
+                preset_id: "p1".to_string(),
+                deploy: true,
+                targets: vec!["claude_code".to_string(), "kiro".to_string()],
+            }),
+            view: ScrollView::new(),
+        });
+
+        app.on_key(key(KeyCode::Enter));
+        assert!(app.take_job().is_none(), "Enter on a blocked plan");
+        assert!(app.status.is_some());
+
+        app.on_key(key(KeyCode::Char('s')));
+        match app.take_job().expect("s queues the clear target") {
+            Job::ExecutePreset { request, force } => {
+                assert_eq!(request.targets, vec!["claude_code".to_string()]);
+                assert!(request.deploy);
+                assert!(!force);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_unsafe_preset_removal_asks_first_and_s_skips_the_whole_target() {
+        let mut app = app_with_presets();
+        let open_undeploy_preview = |app: &mut App| {
+            app.modal = Some(Modal::Preview {
+                preview: Preview {
+                    batches: vec![BatchPreview {
+                        target_id: "claude_code".to_string(),
+                        removes: vec![PlannedRemoval {
+                            skill_id: "skill-brainstorming".to_string(),
+                            skill: "brainstorming".to_string(),
+                            path: PathBuf::from("/old/b"),
+                            sync_status: Some("diverged".to_string()),
+                            safe: false,
+                        }],
+                        ..BatchPreview::default()
+                    }],
+                },
+                pending: Pending::Preset(PresetRequest {
+                    preset_id: "p1".to_string(),
+                    deploy: false,
+                    targets: vec!["claude_code".to_string()],
+                }),
+                view: ScrollView::new(),
+            });
+        };
+
+        open_undeploy_preview(&mut app);
+        app.on_key(key(KeyCode::Enter));
+        assert!(
+            matches!(app.modal, Some(Modal::ConfirmForce { .. })),
+            "{:?}",
+            app.modal
+        );
+        assert!(app.take_job().is_none());
+
+        // Only one target, and its removal is the unsafe one: skipping leaves
+        // nothing to execute, so it is back to the plan.
+        app.on_key(key(KeyCode::Char('s')));
+        assert!(app.take_job().is_none());
+        assert!(app.status.is_some());
+        assert!(matches!(app.modal, Some(Modal::Preview { .. })));
+
+        open_undeploy_preview(&mut app);
+        app.on_key(key(KeyCode::Enter));
+        app.on_key(key(KeyCode::Char('F')));
+        match app.take_job().expect("F forces") {
+            Job::ExecutePreset { request, force } => {
+                assert_eq!(request.targets, vec!["claude_code".to_string()]);
+                assert!(force);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn s_in_the_second_confirmation_skips_only_the_targets_in_question() {
+        let mut app = app_with_presets();
+        app.modal = Some(Modal::ConfirmForce {
+            preview: Preview::default(),
+            pending: Pending::Preset(PresetRequest {
+                preset_id: "p1".to_string(),
+                deploy: false,
+                targets: vec!["claude_code".to_string(), "kiro".to_string()],
+            }),
+            targets: vec!["kiro".to_string()],
+            view: ScrollView::new(),
+        });
+
+        app.on_key(key(KeyCode::Char('s')));
+
+        match app.take_job().expect("s queues the rest") {
+            Job::ExecutePreset { request, force } => {
+                assert_eq!(request.targets, vec!["claude_code".to_string()]);
+                assert!(!force);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn esc_in_the_second_confirmation_goes_back_to_the_preview() {
+        let mut app = app_with_presets();
+        app.modal = Some(Modal::ConfirmForce {
+            preview: Preview::default(),
+            pending: Pending::Preset(PresetRequest {
+                preset_id: "p1".to_string(),
+                deploy: true,
+                targets: vec!["claude_code".to_string()],
+            }),
+            targets: Vec::new(),
+            view: ScrollView::new(),
+        });
+
+        app.on_key(key(KeyCode::Esc));
+
+        assert!(matches!(app.modal, Some(Modal::Preview { .. })));
+        assert!(app.take_job().is_none());
+    }
+
+    /// A preset backend reports a failure for the whole request with no
+    /// target: the message stands on its own, and preserved paths follow.
+    #[test]
+    fn a_whole_request_failure_prints_its_message_without_a_target() {
+        let mut app = app();
+        let outcome = Outcome {
+            done: Vec::new(),
+            failed: Some((String::new(), "Refusing to deploy: 1 of 2".to_string())),
+            preserved: vec!["/home/me/.agents/skills/demo".to_string()],
+        };
+
+        app.after_execute(outcome, |_, _| true);
+
+        match &app.modal {
+            Some(Modal::Result { lines }) => assert_eq!(
+                lines,
+                &[
+                    "已完成  +0  −0".to_string(),
+                    "Refusing to deploy: 1 of 2".to_string(),
+                    "以下路径与部署记录不一致，已保留：".to_string(),
+                    "  /home/me/.agents/skills/demo".to_string(),
+                ]
+            ),
+            other => panic!("{other:?}"),
+        }
     }
 }

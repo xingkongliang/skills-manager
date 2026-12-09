@@ -1,4 +1,4 @@
-//! The help modal: the keys that work in M3, grouped the way the panes are.
+//! The help modal: the keys that work so far, grouped the way the panes are.
 
 use ratatui::layout::Rect;
 use ratatui::text::Line;
@@ -19,6 +19,10 @@ const ROWS: &[Key] = &[
     Key::HelpRowSpaceSkill,
     Key::HelpRowApply,
     Key::HelpRowClear,
+    Key::HelpRowPresets,
+    Key::HelpRowPresetDeploy,
+    Key::HelpRowPresetUndeploy,
+    Key::HelpRowPresetMembers,
     Key::HelpRowRefresh,
     Key::HelpRowHelp,
     Key::HelpRowQuit,

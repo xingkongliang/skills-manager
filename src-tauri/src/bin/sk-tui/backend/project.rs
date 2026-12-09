@@ -10,9 +10,10 @@ use app_lib::core::tool_service::{self, ToolInfo};
 use app_lib::core::workspace_ops;
 
 use super::{
-    conflicts_of, display_path, library_rows, load_last_targets, presets, project_write_mode,
-    save_last_targets, settings_key, sync_mode, unavailable, Backend, Batch, BatchPreview,
-    ExecutePlan, ModeInfo, Outcome, PlannedRemoval, Preview,
+    conflicts_of, display_path, library_rows, load_last_targets, merged_keys, preset_batches,
+    presets, project_write_mode, record_error, resolve_targets, save_last_targets, settings_key,
+    sync_mode, target_label, unavailable, Backend, Batch, BatchPreview, ExecutePlan, ModeInfo,
+    Outcome, PlannedRemoval, PresetRequest, Preview, NO_AGENTS,
 };
 use crate::model::{DeployedCell, LinkKind, ProjectOnlyRow, Snapshot, TargetRow};
 
@@ -203,6 +204,160 @@ impl Backend for ProjectBackend {
         }
     }
 
+    // ── M5: presets ─────────────────────────────────────────────────────────
+
+    fn preset_preview(&self, req: &PresetRequest) -> Preview {
+        let store = self.store.as_ref();
+        let snapshot = self.snapshot().ok();
+        let infos = tool_service::list_tool_info(store);
+        let configured = store.get_setting("sync_mode").ok().flatten();
+        let targets = resolve_targets(snapshot.as_ref(), &req.targets);
+        let mut preview = Preview {
+            batches: preset_batches(&targets, &req.targets, |target| {
+                project_write_mode(&target.member_keys, configured.as_deref(), &infos)
+            }),
+        };
+        let Some(snapshot) = snapshot else {
+            preview.fail_all("could not read the current state");
+            return preview;
+        };
+        let rows = request_rows(req, &snapshot);
+        // One call for every target, like `projects deploy --agent a --agent
+        // b`: the keys of the directory groups, merged.
+        let agents = merged_keys(&rows, |target| &target.deploy_keys);
+        if agents.is_empty() {
+            // An empty list would mean "every agent" to the API. `App` refuses
+            // before asking; this is the belt to that brace.
+            preview.fail_all(NO_AGENTS);
+            return preview;
+        }
+
+        if req.deploy {
+            match workspace_ops::deploy_to_project(
+                store,
+                &self.record.id,
+                &[],
+                Some(&req.preset_id),
+                &agents,
+                true,
+            ) {
+                Ok(report) => split_deploy_report(&mut preview, &report.targets),
+                // One conflict refuses the whole batch, and a refused report
+                // names nothing else. Plan each target on its own, so the
+                // preview says which targets are clear and which are not.
+                Err(err) if conflicts_of(&err).is_some() => {
+                    for batch in &mut preview.batches {
+                        let Some(target) = rows.iter().find(|target| target.id == batch.target_id)
+                        else {
+                            continue;
+                        };
+                        match workspace_ops::deploy_to_project(
+                            store,
+                            &self.record.id,
+                            &[],
+                            Some(&req.preset_id),
+                            &target.deploy_keys,
+                            true,
+                        ) {
+                            Ok(report) => fill_deploy_batch(batch, &report.targets),
+                            Err(err) => record_error(batch, err),
+                        }
+                    }
+                }
+                Err(err) => preview.fail_all(format!("{err:#}")),
+            }
+            return preview;
+        }
+
+        let skill_ids = match store.get_skill_ids_for_scenario(&req.preset_id) {
+            Ok(ids) => ids,
+            Err(err) => {
+                preview.fail_all(format!("{err:#}"));
+                return preview;
+            }
+        };
+        if skill_ids.is_empty() {
+            preview.fail_all(preset_empty(store, &req.preset_id));
+            return preview;
+        }
+        match project_cmd::plan_project_undeploy(store, &self.record.id, &skill_ids, &agents) {
+            Ok(plan) => {
+                for batch in &mut preview.batches {
+                    batch.removes.extend(
+                        plan.iter()
+                            .filter(|removal| removal.agent == batch.target_id)
+                            .map(removal_of),
+                    );
+                    // Members with no copy on this target: listed, as for a
+                    // single skill in M4.
+                    for id in &skill_ids {
+                        if !plan.iter().any(|removal| {
+                            removal.agent == batch.target_id && &removal.skill_id == id
+                        }) {
+                            batch.not_deployed.push(skill_name(store, id));
+                        }
+                    }
+                }
+            }
+            Err(err) => preview.fail_all(format!("{err:#}")),
+        }
+        preview
+    }
+
+    fn preset_execute(&self, req: &PresetRequest, force_remove: bool) -> Outcome {
+        let store = self.store.as_ref();
+        let snapshot = match self.snapshot() {
+            Ok(snapshot) => snapshot,
+            Err(err) => return failed_whole(format!("{err:#}")),
+        };
+        let agents = merged_keys(&request_rows(req, &snapshot), |target| &target.deploy_keys);
+        if agents.is_empty() {
+            return failed_whole(NO_AGENTS.to_string());
+        }
+        // The calls the preview dry-ran, for real. A refusal refuses the whole
+        // batch, before anything is written.
+        let run = if req.deploy {
+            workspace_ops::deploy_to_project(
+                store,
+                &self.record.id,
+                &[],
+                Some(&req.preset_id),
+                &agents,
+                false,
+            )
+            .map(|report| (report, "created"))
+        } else {
+            workspace_ops::undeploy_from_project(
+                store,
+                &self.record.id,
+                &[],
+                Some(&req.preset_id),
+                &agents,
+                force_remove,
+                false,
+            )
+            .map(|report| (report, "removed"))
+        };
+        match run {
+            Ok((report, result)) => Outcome {
+                done: report
+                    .targets
+                    .iter()
+                    .filter(|target| target.result == result)
+                    .map(|target| {
+                        (
+                            target.agent.clone(),
+                            member_id(store, &req.preset_id, &target.skill),
+                        )
+                    })
+                    .collect(),
+                failed: None,
+                preserved: Vec::new(),
+            },
+            Err(err) => failed_whole(format!("{err:#}")),
+        }
+    }
+
     fn load_last_targets(&self) -> Vec<String> {
         load_last_targets(self.store.as_ref(), &settings_key(&self.mode))
     }
@@ -225,13 +380,7 @@ impl ProjectBackend {
         let mut preview = BatchPreview {
             target_id: batch.target_id.clone(),
             target_label: target
-                .map(|target| {
-                    format!(
-                        "{}  ({})",
-                        target.dir_label,
-                        target.member_names.join(" / ")
-                    )
-                })
+                .map(target_label)
                 .unwrap_or_else(|| batch.target_id.clone()),
             write_mode: project_write_mode(&batch.member_keys, configured_mode, infos),
             ..BatchPreview::default()
@@ -246,17 +395,7 @@ impl ProjectBackend {
                 &batch.deploy_keys,
                 true,
             ) {
-                Ok(report) => {
-                    for target in report.targets {
-                        match target.result.as_str() {
-                            "would_create" => preview
-                                .creates
-                                .push((target.skill, PathBuf::from(target.path))),
-                            "already_deployed" => preview.already.push(target.skill),
-                            _ => {}
-                        }
-                    }
-                }
+                Ok(report) => fill_deploy_batch(&mut preview, &report.targets),
                 Err(err) => record_error(&mut preview, err),
             }
         }
@@ -269,15 +408,7 @@ impl ProjectBackend {
                 &batch.deploy_keys,
             ) {
                 Ok(plan) => {
-                    for removal in &plan {
-                        preview.removes.push(PlannedRemoval {
-                            skill_id: removal.skill_id.clone(),
-                            skill: removal.skill.clone(),
-                            path: PathBuf::from(&removal.path),
-                            sync_status: Some(removal.sync_status.clone()),
-                            safe: removal.safe,
-                        });
-                    }
+                    preview.removes.extend(plan.iter().map(removal_of));
                     // The plan is the authority on what a removal would touch,
                     // so what it does not list is not deployed here.
                     for id in &batch.remove {
@@ -294,17 +425,93 @@ impl ProjectBackend {
     }
 }
 
-fn record_error(preview: &mut BatchPreview, err: anyhow::Error) {
-    match conflicts_of(&err) {
-        Some(conflicts) => preview.conflicts.extend(conflicts),
-        None => preview.error = Some(format!("{err:#}")),
+/// The rows a preset request names, in request order.
+fn request_rows<'a>(req: &PresetRequest, snapshot: &'a Snapshot) -> Vec<&'a TargetRow> {
+    resolve_targets(Some(snapshot), &req.targets)
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// Sort one dry run over several directory groups into the batch of each
+/// group: the report carries the group's key as `agent`.
+fn split_deploy_report(preview: &mut Preview, targets: &[workspace_ops::ProjectTargetReport]) {
+    for batch in &mut preview.batches {
+        fill_deploy_batch(batch, targets);
     }
+}
+
+/// Put what a dry run says about one directory group on that group's batch.
+fn fill_deploy_batch(batch: &mut BatchPreview, targets: &[workspace_ops::ProjectTargetReport]) {
+    for target in targets
+        .iter()
+        .filter(|target| target.agent == batch.target_id)
+    {
+        match target.result.as_str() {
+            "would_create" => batch
+                .creates
+                .push((target.skill.clone(), PathBuf::from(&target.path))),
+            "already_deployed" => batch.already.push(target.skill.clone()),
+            _ => {}
+        }
+    }
+}
+
+/// What a planned copy would take away, in the shape the preview shows.
+fn removal_of(removal: &project_cmd::ProjectRemovalTarget) -> PlannedRemoval {
+    PlannedRemoval {
+        skill_id: removal.skill_id.clone(),
+        skill: removal.skill.clone(),
+        path: PathBuf::from(&removal.path),
+        sync_status: Some(removal.sync_status.clone()),
+        safe: removal.safe,
+    }
+}
+
+/// The id of the preset member a report line names. Names are not unique,
+/// but `Outcome::done` only counts pairs, so the first member of that name
+/// will do; a skill that is gone from the library keeps its name.
+fn member_id(store: &SkillStore, preset_id: &str, name: &str) -> String {
+    store
+        .get_skills_for_scenario(preset_id)
+        .ok()
+        .and_then(|skills| {
+            skills
+                .into_iter()
+                .find(|skill| skill.name == name)
+                .map(|skill| skill.id)
+        })
+        .unwrap_or_else(|| name.to_string())
+}
+
+/// What the API says of a preset without members, so the preview says it too.
+fn preset_empty(store: &SkillStore, preset_id: &str) -> String {
+    let name = store
+        .get_all_scenarios()
+        .ok()
+        .and_then(|scenarios| {
+            scenarios
+                .into_iter()
+                .find(|scenario| scenario.id == preset_id)
+                .map(|scenario| scenario.name)
+        })
+        .unwrap_or_else(|| preset_id.to_string());
+    format!("preset has no skills: {name}")
 }
 
 fn failed(done: Vec<(String, String)>, batch: &Batch, err: anyhow::Error) -> Outcome {
     Outcome {
         done,
         failed: Some((batch.target_id.clone(), format!("{err:#}"))),
+        preserved: Vec::new(),
+    }
+}
+
+/// A failure of the whole request, not of one target: an empty target id.
+fn failed_whole(message: String) -> Outcome {
+    Outcome {
+        done: Vec::new(),
+        failed: Some((String::new(), message)),
         preserved: Vec::new(),
     }
 }
@@ -375,6 +582,44 @@ mod tests {
         .unwrap();
     }
 
+    /// A library skill whose copy lives at `central`.
+    fn skill_record(id: &str, name: &str, central: &Path) -> SkillRecord {
+        SkillRecord {
+            id: id.to_string(),
+            name: name.to_string(),
+            description: None,
+            source_type: "local".to_string(),
+            source_ref: None,
+            source_ref_resolved: None,
+            source_subpath: None,
+            source_branch: None,
+            source_revision: None,
+            remote_revision: None,
+            central_path: central.to_string_lossy().to_string(),
+            content_hash: None,
+            enabled: true,
+            created_at: 1,
+            updated_at: 1,
+            status: "ok".to_string(),
+            update_status: "local_only".to_string(),
+            last_checked_at: None,
+            last_check_error: None,
+        }
+    }
+
+    /// An installed agent (a path override counts as installed) that reads
+    /// `relative` in a workspace.
+    fn custom_agent(tmp: &TempDir, key: &str, display_name: &str, relative: &str) -> CustomToolDef {
+        CustomToolDef {
+            key: key.to_string(),
+            display_name: display_name.to_string(),
+            skills_dir: tmp.path().join(key).to_string_lossy().to_string(),
+            project_relative_skills_dir: Some(relative.to_string()),
+            category: ToolCategory::Coding,
+            icon: None,
+        }
+    }
+
     /// A store with a custom agent whose project directory is `.test/skills`,
     /// one library skill `demo`, and one registered workspace.
     fn fixture() -> Fx {
@@ -382,45 +627,19 @@ mod tests {
         let store = Arc::new(SkillStore::new(&tmp.path().join("skills.db")).unwrap());
         tool_service::set_custom_tools(
             &store,
-            &[CustomToolDef {
-                key: "test_agent".to_string(),
-                display_name: "Test Agent".to_string(),
-                skills_dir: tmp
-                    .path()
-                    .join("agent-skills")
-                    .to_string_lossy()
-                    .to_string(),
-                project_relative_skills_dir: Some(".test/skills".to_string()),
-                category: ToolCategory::Coding,
-                icon: None,
-            }],
+            &[custom_agent(
+                &tmp,
+                "test_agent",
+                "Test Agent",
+                ".test/skills",
+            )],
         )
         .unwrap();
 
         let central = tmp.path().join("central/demo");
         write_skill(&central, "demo");
         store
-            .insert_skill(&SkillRecord {
-                id: "skill-demo".to_string(),
-                name: "demo".to_string(),
-                description: None,
-                source_type: "local".to_string(),
-                source_ref: None,
-                source_ref_resolved: None,
-                source_subpath: None,
-                source_branch: None,
-                source_revision: None,
-                remote_revision: None,
-                central_path: central.to_string_lossy().to_string(),
-                content_hash: None,
-                enabled: true,
-                created_at: 1,
-                updated_at: 1,
-                status: "ok".to_string(),
-                update_status: "local_only".to_string(),
-                last_checked_at: None,
-                last_check_error: None,
-            })
+            .insert_skill(&skill_record("skill-demo", "demo", &central))
             .unwrap();
 
         let repo = tmp.path().join("repo");
@@ -454,12 +673,22 @@ mod tests {
             .unwrap()
     }
 
+    impl Fx {
+        fn backend(&self) -> ProjectBackend {
+            backend(self)
+        }
+
+        fn snapshot(&self) -> Snapshot {
+            snapshot(self)
+        }
+    }
+
     #[test]
     fn a_deployed_skill_is_an_in_sync_cell_on_a_selectable_target() {
         let fx = fixture();
         deploy(&fx);
 
-        let snapshot = snapshot(&fx);
+        let snapshot = fx.snapshot();
 
         let target = snapshot
             .targets
@@ -492,7 +721,7 @@ mod tests {
         deploy(&fx);
         write_skill(&fx.repo.join(".test/skills/local-only"), "local-only");
 
-        let snapshot = snapshot(&fx);
+        let snapshot = fx.snapshot();
 
         let local = snapshot
             .project_only
@@ -563,7 +792,7 @@ mod tests {
     #[test]
     fn deploying_writes_a_link_to_the_library_copy() {
         let fx = fixture();
-        let backend = backend(&fx);
+        let backend = fx.backend();
         let batch = batch("test_agent", &["skill-demo"], &[]);
 
         let preview = backend.preview(std::slice::from_ref(&batch));
@@ -596,7 +825,7 @@ mod tests {
             app_lib::core::sync_engine::classify_target(&expected, Some(&central)).unwrap(),
             app_lib::core::sync_engine::TargetState::LinkToSource
         );
-        let snapshot = snapshot(&fx);
+        let snapshot = fx.snapshot();
         let cell = snapshot.skills[0]
             .cells
             .get("test_agent")
@@ -610,7 +839,7 @@ mod tests {
     fn deploying_in_copy_mode_writes_a_real_directory() {
         let fx = fixture();
         fx.store.set_setting("sync_mode", "copy").unwrap();
-        let backend = backend(&fx);
+        let backend = fx.backend();
         let batch = batch("test_agent", &["skill-demo"], &[]);
 
         let outcome = backend.execute(&ExecutePlan {
@@ -647,7 +876,7 @@ mod tests {
         let fx = fixture();
         let occupied = fx.repo.join(".test/skills/demo");
         write_foreign_dir(&occupied);
-        let backend = backend(&fx);
+        let backend = fx.backend();
 
         let preview = backend.preview(&[batch("test_agent", &["skill-demo"], &[])]);
 
@@ -674,7 +903,7 @@ mod tests {
         deploy(&fx);
         let copy = fx.repo.join(".test/skills/demo");
         fs::write(copy.join("SKILL.md"), "---\nname: demo\n---\n# edited\n").unwrap();
-        let backend = backend(&fx);
+        let backend = fx.backend();
         let batch = batch("test_agent", &[], &["skill-demo"]);
 
         let preview = backend.preview(std::slice::from_ref(&batch));
@@ -700,28 +929,7 @@ mod tests {
     #[test]
     fn a_failing_second_batch_keeps_its_changes_pending() {
         let fx = fixture();
-        tool_service::set_custom_tools(
-            &fx.store,
-            &[
-                CustomToolDef {
-                    key: "agent_a".to_string(),
-                    display_name: "Agent A".to_string(),
-                    skills_dir: fx.tmp.path().join("a").to_string_lossy().to_string(),
-                    project_relative_skills_dir: Some(".a/skills".to_string()),
-                    category: ToolCategory::Coding,
-                    icon: None,
-                },
-                CustomToolDef {
-                    key: "agent_b".to_string(),
-                    display_name: "Agent B".to_string(),
-                    skills_dir: fx.tmp.path().join("b").to_string_lossy().to_string(),
-                    project_relative_skills_dir: Some(".b/skills".to_string()),
-                    category: ToolCategory::Coding,
-                    icon: None,
-                },
-            ],
-        )
-        .unwrap();
+        set_two_agents(&fx);
         let mut app = app(&fx);
         app.selected_targets = vec!["agent_a".to_string(), "agent_b".to_string()];
         toggle_and_preview(&mut app);
@@ -753,6 +961,18 @@ mod tests {
         );
     }
 
+    /// Replace the fixture's agent by two: `.a/skills` and `.b/skills`.
+    fn set_two_agents(fx: &Fx) {
+        tool_service::set_custom_tools(
+            &fx.store,
+            &[
+                custom_agent(&fx.tmp, "agent_a", "Agent A", ".a/skills"),
+                custom_agent(&fx.tmp, "agent_b", "Agent B", ".b/skills"),
+            ],
+        )
+        .unwrap();
+    }
+
     /// P6: a successful execution remembers the selected targets.
     #[test]
     fn a_successful_execution_remembers_the_selected_targets() {
@@ -780,28 +1000,7 @@ mod tests {
     #[test]
     fn a_blocked_preview_only_executes_the_clear_batches() {
         let fx = fixture();
-        tool_service::set_custom_tools(
-            &fx.store,
-            &[
-                CustomToolDef {
-                    key: "agent_a".to_string(),
-                    display_name: "Agent A".to_string(),
-                    skills_dir: fx.tmp.path().join("a").to_string_lossy().to_string(),
-                    project_relative_skills_dir: Some(".a/skills".to_string()),
-                    category: ToolCategory::Coding,
-                    icon: None,
-                },
-                CustomToolDef {
-                    key: "agent_b".to_string(),
-                    display_name: "Agent B".to_string(),
-                    skills_dir: fx.tmp.path().join("b").to_string_lossy().to_string(),
-                    project_relative_skills_dir: Some(".b/skills".to_string()),
-                    category: ToolCategory::Coding,
-                    icon: None,
-                },
-            ],
-        )
-        .unwrap();
+        set_two_agents(&fx);
         write_foreign_dir(&fx.repo.join(".b/skills/demo"));
         let mut app = app(&fx);
         app.selected_targets = vec!["agent_a".to_string(), "agent_b".to_string()];
@@ -826,5 +1025,339 @@ mod tests {
             "someone else's files",
             "the blocked batch wrote nothing"
         );
+    }
+
+    // ── M5: presets ─────────────────────────────────────────────────────────
+
+    use app_lib::core::skill_store::ScenarioRecord;
+
+    /// Two directory groups (`.a/skills` and `.b/skills`), the library skills
+    /// `one` and `two`, and the preset "Web" holding both.
+    struct Pfx {
+        /// Kept for its lifetime: the workspace and the library live in it.
+        _tmp: TempDir,
+        store: Arc<SkillStore>,
+        record: ProjectRecord,
+        repo: PathBuf,
+        preset_id: String,
+    }
+
+    fn preset_fixture() -> Pfx {
+        let fx = fixture();
+        set_two_agents(&fx);
+        for name in ["one", "two"] {
+            let central = fx.tmp.path().join("central").join(name);
+            write_skill(&central, name);
+            fx.store
+                .insert_skill(&skill_record(&format!("skill-{name}"), name, &central))
+                .unwrap();
+        }
+        fx.store
+            .insert_scenario(&ScenarioRecord {
+                id: "preset-web".to_string(),
+                name: "Web".to_string(),
+                description: None,
+                icon: None,
+                sort_order: 0,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .unwrap();
+        fx.store
+            .add_skill_to_scenario("preset-web", "skill-one")
+            .unwrap();
+        fx.store
+            .add_skill_to_scenario("preset-web", "skill-two")
+            .unwrap();
+        Pfx {
+            _tmp: fx.tmp,
+            store: fx.store,
+            record: fx.record,
+            repo: fx.repo,
+            preset_id: "preset-web".to_string(),
+        }
+    }
+
+    impl Pfx {
+        fn copy(&self, target: &str, skill: &str) -> PathBuf {
+            self.repo.join(format!(
+                ".{}/skills/{skill}",
+                target.trim_start_matches("agent_")
+            ))
+        }
+
+        fn request(&self, deploy: bool, targets: &[&str]) -> PresetRequest {
+            PresetRequest {
+                preset_id: self.preset_id.clone(),
+                deploy,
+                targets: targets.iter().map(|id| id.to_string()).collect(),
+            }
+        }
+
+        fn backend(&self) -> ProjectBackend {
+            ProjectBackend::new(self.store.clone(), self.record.clone(), false)
+        }
+
+        fn snapshot(&self) -> Snapshot {
+            self.backend().snapshot().unwrap()
+        }
+    }
+
+    /// R1: one call over two targets creates both skills on each, and the
+    /// preview splits them the same way.
+    #[test]
+    fn a_preset_deploys_to_every_selected_target_in_one_call() {
+        let fx = preset_fixture();
+        let backend = fx.backend();
+        let request = fx.request(true, &["agent_a", "agent_b"]);
+
+        let preview = backend.preset_preview(&request);
+
+        assert_eq!(preview.batches.len(), 2);
+        assert!(!preview.batches.iter().any(|batch| batch.is_blocked()));
+        for (batch, target) in preview.batches.iter().zip(["a", "b"]) {
+            assert_eq!(batch.creates.len(), 2, "{batch:?}");
+            for (skill, path) in &batch.creates {
+                assert_eq!(*path, fx.copy(target, skill), "{batch:?}");
+            }
+        }
+
+        let outcome = backend.preset_execute(&request, false);
+
+        assert_eq!(outcome.failed, None);
+        assert_eq!(outcome.done.len(), 4);
+        for target in ["a", "b"] {
+            for skill in ["one", "two"] {
+                assert!(
+                    fx.copy(target, skill).is_dir(),
+                    "{}",
+                    fx.copy(target, skill).display()
+                );
+            }
+        }
+        let snapshot = fx.snapshot();
+        for target in ["agent_a", "agent_b"] {
+            assert_eq!(snapshot.deployed_count(target), 2, "{target}");
+        }
+        let audits: Vec<String> = fx
+            .store
+            .list_audit(None)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.action)
+            .collect();
+        assert_eq!(audits, vec!["deploy"; 4]);
+    }
+
+    /// R2: one directory in the way on one target blocks the batch, and a
+    /// batch that is run anyway is refused as a whole: nothing is written on
+    /// the clear target either.
+    #[test]
+    fn a_conflict_on_one_target_blocks_the_whole_preset_batch() {
+        let fx = preset_fixture();
+        let occupied = fx.copy("b", "one");
+        write_foreign_dir(&occupied);
+        let backend = fx.backend();
+        let request = fx.request(true, &["agent_a", "agent_b"]);
+
+        let preview = backend.preset_preview(&request);
+
+        let clear = &preview.batches[0];
+        assert_eq!(clear.target_id, "agent_a");
+        assert!(!clear.is_blocked(), "the clear target still shows its plan");
+        assert_eq!(clear.creates.len(), 2);
+        let blocked = &preview.batches[1];
+        assert_eq!(blocked.target_id, "agent_b");
+        assert!(blocked.is_blocked());
+        assert!(
+            blocked.conflicts.iter().any(|(path, _)| *path == occupied),
+            "{blocked:?}"
+        );
+
+        let outcome = backend.preset_execute(&request, false);
+
+        assert!(outcome.failed.is_some(), "{outcome:?}");
+        assert!(outcome.done.is_empty());
+        assert!(
+            !fx.repo.join(".a/skills/one").exists(),
+            "the clear target was not written"
+        );
+        assert!(!fx.repo.join(".a").exists());
+        assert_eq!(
+            fs::read_to_string(occupied.join("notes.txt")).unwrap(),
+            "someone else's files"
+        );
+        assert!(fx.store.list_audit(None).unwrap().is_empty());
+    }
+
+    /// R3: an undeploy takes the copies and leaves the preset's membership
+    /// alone; it does not touch which preset is active.
+    #[test]
+    fn an_undeploy_removes_the_copies_and_leaves_the_preset_alone() {
+        let fx = preset_fixture();
+        let backend = fx.backend();
+        fx.store.set_setting("active_scenario", "other").unwrap();
+        backend
+            .preset_execute(&fx.request(true, &["agent_a", "agent_b"]), false)
+            .failed
+            .is_none()
+            .then_some(())
+            .expect("the deploy went through");
+        let request = fx.request(false, &["agent_a", "agent_b"]);
+
+        let preview = backend.preset_preview(&request);
+
+        assert_eq!(preview.batches.len(), 2);
+        for (batch, target) in preview.batches.iter().zip(["a", "b"]) {
+            assert_eq!(batch.removes.len(), 2, "{batch:?}");
+            assert!(batch.removes.iter().all(|removal| removal.safe));
+            for removal in &batch.removes {
+                assert_eq!(removal.path, fx.copy(target, &removal.skill));
+            }
+            assert!(batch.not_deployed.is_empty());
+        }
+
+        let outcome = backend.preset_execute(&request, false);
+
+        assert_eq!(outcome.failed, None);
+        assert_eq!(outcome.done.len(), 4);
+        for target in ["a", "b"] {
+            for skill in ["one", "two"] {
+                assert!(!fx.copy(target, skill).exists());
+            }
+        }
+        let mut members = fx.store.get_skill_ids_for_scenario(&fx.preset_id).unwrap();
+        members.sort();
+        assert_eq!(
+            members,
+            vec!["skill-one".to_string(), "skill-two".to_string()]
+        );
+        assert_eq!(
+            fx.store.get_setting("active_scenario").unwrap().as_deref(),
+            Some("other")
+        );
+        let snapshot = fx.snapshot();
+        assert_eq!(snapshot.deployed_count("agent_a"), 0);
+        assert_eq!(snapshot.deployed_count("agent_b"), 0);
+        // Newest first: the four undeploys of this call, then the deploys.
+        let actions: Vec<String> = fx
+            .store
+            .list_audit(None)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.action)
+            .collect();
+        assert_eq!(actions.len(), 8);
+        assert!(actions[..4].iter().all(|action| action == "undeploy"));
+        assert!(actions[4..].iter().all(|action| action == "deploy"));
+    }
+
+    /// A member with no copy on a target is listed as not deployed there, and
+    /// the undeploy runs for the rest.
+    #[test]
+    fn an_undeploy_lists_the_members_a_target_does_not_have() {
+        let fx = preset_fixture();
+        let backend = fx.backend();
+        backend
+            .preset_execute(&fx.request(true, &["agent_a", "agent_b"]), false)
+            .failed
+            .is_none()
+            .then_some(())
+            .unwrap();
+        // `one` was removed from agent_a by hand.
+        workspace_ops::undeploy_from_project(
+            &fx.store,
+            &fx.record.id,
+            &["skill-one".to_string()],
+            None,
+            &["agent_a".to_string()],
+            false,
+            false,
+        )
+        .unwrap();
+        let request = fx.request(false, &["agent_a", "agent_b"]);
+
+        let preview = backend.preset_preview(&request);
+
+        let a = &preview.batches[0];
+        assert_eq!(a.removes.len(), 1);
+        assert_eq!(a.removes[0].skill, "two");
+        assert_eq!(a.not_deployed, vec!["one".to_string()]);
+        let b = &preview.batches[1];
+        assert_eq!(b.removes.len(), 2);
+        assert!(b.not_deployed.is_empty());
+
+        let outcome = backend.preset_execute(&request, false);
+
+        assert_eq!(outcome.failed, None);
+        assert_eq!(outcome.done.len(), 3);
+        assert!(!fx.copy("a", "two").exists());
+        assert!(!fx.copy("b", "one").exists());
+        assert!(!fx.copy("b", "two").exists());
+    }
+
+    /// An edited copy is the same second confirmation as for one skill: the
+    /// batch is refused without `force`, and removed with it.
+    #[test]
+    fn an_edited_copy_blocks_the_preset_undeploy_until_it_is_forced() {
+        let fx = preset_fixture();
+        fx.store.set_setting("sync_mode", "copy").unwrap();
+        let backend = fx.backend();
+        backend
+            .preset_execute(&fx.request(true, &["agent_a", "agent_b"]), false)
+            .failed
+            .is_none()
+            .then_some(())
+            .unwrap();
+        let edited = fx.copy("b", "one");
+        fs::write(
+            edited.join("SKILL.md"),
+            "---\\nname: one\\n---\\n# edited\\n",
+        )
+        .unwrap();
+        let request = fx.request(false, &["agent_a", "agent_b"]);
+
+        let preview = backend.preset_preview(&request);
+        let unsafe_removals: Vec<&str> = preview
+            .batches
+            .iter()
+            .flat_map(|batch| batch.unsafe_removals())
+            .map(|removal| removal.skill.as_str())
+            .collect();
+        assert_eq!(
+            unsafe_removals,
+            vec!["one"],
+            "only the edited copy, on agent_b"
+        );
+
+        let refused = backend.preset_execute(&request, false);
+        assert!(refused.failed.is_some(), "{refused:?}");
+        assert!(refused.done.is_empty());
+        assert!(fx.copy("a", "one").exists(), "the whole batch was refused");
+        assert!(edited.exists());
+
+        let forced = backend.preset_execute(&request, true);
+        assert_eq!(forced.failed, None);
+        assert_eq!(forced.done.len(), 4);
+        assert!(!edited.exists());
+        assert!(!fx.copy("a", "two").exists());
+    }
+
+    /// The guard against an empty agent list: a request without targets is
+    /// refused before the API, which would read it as "every agent".
+    #[test]
+    fn a_preset_request_without_targets_is_refused_before_the_api() {
+        let fx = preset_fixture();
+        let backend = fx.backend();
+        let request = fx.request(true, &[]);
+
+        let preview = backend.preset_preview(&request);
+
+        assert!(preview.batches.is_empty());
+        let outcome = backend.preset_execute(&request, false);
+        assert!(outcome.failed.is_some());
+        assert!(outcome.done.is_empty());
+        assert!(!fx.repo.join(".a").exists());
+        assert!(!fx.repo.join(".b").exists());
     }
 }

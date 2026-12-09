@@ -90,5 +90,17 @@ pub trait Backend {
 
 ## 验收标准
 
-- [ ] 测试通过。
-- [ ] 手动验证：在临时仓库中对两个 targets 部署某个 preset，然后运行 `skills-manager-cli --json projects show <repo>`，结果与之一致。再撤销，目录中只剩下不属于该 preset 的 skill。
+- [x] 测试通过。
+- [x] 手动验证：在临时仓库中对两个 targets 部署某个 preset，然后运行 `skills-manager-cli --json projects show <repo>`，结果与之一致。再撤销，目录中只剩下不属于该 preset 的 skill。
+
+### 验收记录（2026-12-09，M5 实现）
+
+与 M4 同在功能分支上开发，尚未提 PR；真终端的验收项在 CNB 开发环境（pipeline `cnb-alg-1k9cn5498-001`，Linux 容器）里用 `script` 开 pty 驱动，脚本为 `scripts/ci-verify-m4-m5.sh`（一次性脚本，不入库；F 节按 `backend/mod.rs` 中是否出现 `preset_preview` 判断 M5 是否落地，落地后自动执行 G/H/I 三节）。全程使用隔离的 HOME，真实的 `~/.skills-manager` 没有被碰过。
+
+- 测试：`cargo test --bin sk-tui` 104 个全过（M5 新增约 45 个：R1–R6 对应 `backend::project::tests::a_preset_deploys_to_every_selected_target_in_one_call`、`…a_conflict_on_one_target_blocks_the_whole_preset_batch`、`…an_undeploy_removes_the_copies_and_leaves_the_preset_alone`、`backend::global::tests::a_preset_deploy_records_every_member_under_its_own_action`、`app::tests::a_pending_changeset_refuses_a_preset_operation_before_the_backend`、`…selected_targets_without_deploy_keys_are_refused_before_the_backend`，另有 preset 栏渲染、`v` 成员弹窗、短终端弹窗、`s` 跳过、`F` 强制等状态机测试）。`cargo clippy --bin sk-tui`（含测试）在 `src/bin/sk-tui/` 下零警告，rustfmt 干净。lib 718 个中 710 过、7 忽略，失败的 1 个是 `cli_bridge` 依赖非 root 用户的权限语义，与本次改动无关；CLI 25 个全过。本环境 `/etc/gitconfig` 强制 `commit.gpgsign`，会让 lib 中所有提交 git 的测试失败，跑 lib 测试时需加 `GIT_CONFIG_NOSYSTEM=1`。
+- G（部署）：fixture 为一个 git 仓库（`claude_code` 的 `.claude/skills` + 自定义 agent 的 `.b/skills` 两个 target）、库里 alpha/beta/gamma 三个 skill、preset `webdev` = alpha + beta，并预先把不属于该 preset 的 gamma 部署到两个 target。按键 `p`、`j`、`d`：弹出的「Plan preview」第一行是 `Deploy preset "webdev" to 2 target(s)`，下面按 target 分成两组，各 2 条 `+ alpha`/`+ beta → …/.claude/skills/… [link]`；`Enter` 后结果框 `Done +4 −0`。磁盘上两个目录各有 alpha、beta、gamma；`projects show` 列出两个 target 下各 3 个 skill；`skills list --preset webdev` 仍是 alpha、beta（成员关系不变）。
+- H（撤销）：`p`、`j`、`u`：预览第一行 `Undeploy preset "webdev" from 2 target(s)`，两组各 2 条 `− alpha`/`− beta`；`Enter` 后 `Done +0 −4`。两个目录只剩 gamma；`projects show` 只剩 gamma；preset 成员不变。
+- I（守卫）：Skills 栏勾选 alpha 后按 `p`、`j`、`d`：没有出现预览，状态栏显示 `Apply (a) or clear (c) the pending changes first`，什么都没写。
+- 短终端：24 行的 pty 里按 `p` 打开的是列表弹窗（标题 `Presets`，页脚 `Enter / d deploy   u undeploy   v members   Esc close`），而不是切换焦点；在变更集非空时按 `d`，弹窗下方仍能看到状态行的拒绝原因；`v` 弹出 `Preset "webdev"  2 skill(s)`，每行带圆点和 pending 标记（`[x] alpha ++`）。
+- 发现的 fixture 事实：store 初始化时会自带一个空的「Default」preset，它排在列表第一行，对它按 `d` 得到 `The preset has no skills`。脚本因此都在 `p` 之后多按一次 `j`。
+- 同一次运行里 M4 的 C/D/E1–E5 各节仍然全部通过（`RESULT: M4 + M5 acceptance PASS`）。

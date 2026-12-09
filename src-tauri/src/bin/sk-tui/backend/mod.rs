@@ -30,14 +30,48 @@ pub trait Backend {
     /// [`Outcome::done`].
     fn execute(&self, plan: &ExecutePlan) -> Outcome;
 
+    /// What the preset operation would do on each requested target, without
+    /// writing. Same shape as [`Backend::preview`]: one batch per target,
+    /// errors reported per batch.
+    fn preset_preview(&self, req: &PresetRequest) -> Preview;
+
+    /// Run the preset operation over all of its targets at once, the way the
+    /// CLI's `presets deploy` and `projects deploy --preset` do: one refusal
+    /// refuses the whole batch. `force_remove` agrees to the removals the
+    /// preview marked unsafe (project mode).
+    fn preset_execute(&self, req: &PresetRequest, force_remove: bool) -> Outcome;
+
     fn load_last_targets(&self) -> Vec<String>;
     fn save_last_targets(&self, target_ids: &[String]);
+}
+
+/// A preset operation on the selected targets. Presets do not go through the
+/// changeset: the preview is made, and executed, straight away (M5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PresetRequest {
+    pub preset_id: String,
+    /// `true` deploys the preset, `false` undeploys it.
+    pub deploy: bool,
+    /// The selected target ids, in snapshot order.
+    pub targets: Vec<String>,
 }
 
 /// What a dry run says about one target.
 #[derive(Clone, Debug, Default)]
 pub struct Preview {
     pub batches: Vec<BatchPreview>,
+}
+
+impl Preview {
+    /// The whole request failed before any target was planned: every batch
+    /// says why, so the popup has something to show for each target.
+    pub fn fail_all(&mut self, message: impl Into<String>) {
+        let message = message.into();
+        for batch in &mut self.batches {
+            batch.conflicts.clear();
+            batch.error = Some(message.clone());
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -116,6 +150,15 @@ pub(crate) fn conflicts_of(err: &anyhow::Error) -> Option<Vec<(PathBuf, String)>
     )
 }
 
+/// A failed dry run lands on the batch it was made for: a refusal names the
+/// paths in the way, anything else is the error itself.
+pub(crate) fn record_error(preview: &mut BatchPreview, err: anyhow::Error) {
+    match conflicts_of(&err) {
+        Some(conflicts) => preview.conflicts.extend(conflicts),
+        None => preview.error = Some(format!("{err:#}")),
+    }
+}
+
 /// How a global target's copies are written, for the preview's `[link]` /
 /// `[copy]` mark. Any member that gets copies makes the whole directory a
 /// copy directory, which is what the shared-directory logic ends up writing.
@@ -154,6 +197,81 @@ pub(crate) fn project_write_mode(
         return SyncModeLabel::Copy;
     }
     SyncModeLabel::from_setting(configured_mode)
+}
+
+/// What a preset preview, or outcome, says when the selected targets have no
+/// agent at all. The API is never asked with an empty agent list: it would
+/// read that as every installed agent.
+pub(crate) const NO_AGENTS: &str = "no selected target has an agent to deploy to";
+
+/// What the panes and the preview call a target.
+pub(crate) fn target_label(target: &TargetRow) -> String {
+    format!(
+        "{}  ({})",
+        target.dir_label,
+        target.member_names.join(" / ")
+    )
+}
+
+/// The keys of several targets, merged without duplicates in first-seen
+/// order. A preset operation is one call over all selected targets, so it
+/// needs one key list where the changeset passes one per batch.
+///
+/// Never hand the result to the deployment API without checking it is not
+/// empty: an empty `agents` means "every installed agent" there, which is
+/// not what the user selected.
+pub(crate) fn merged_keys<F>(targets: &[&TargetRow], pick: F) -> Vec<String>
+where
+    F: Fn(&TargetRow) -> &Vec<String>,
+{
+    let mut merged: Vec<String> = Vec::new();
+    for target in targets {
+        for key in pick(target) {
+            if !merged.contains(key) {
+                merged.push(key.clone());
+            }
+        }
+    }
+    merged
+}
+
+/// The rows of `ids` that the snapshot still has, in `ids` order.
+pub(crate) fn resolve_targets<'a>(
+    snapshot: Option<&'a Snapshot>,
+    ids: &[String],
+) -> Vec<Option<&'a TargetRow>> {
+    ids.iter()
+        .map(|id| snapshot.and_then(|snapshot| snapshot.target(id)))
+        .collect()
+}
+
+/// One batch per requested target, in request order, with nothing planned
+/// yet. An id the snapshot no longer has becomes a batch that says so.
+pub(crate) fn preset_batches<F>(
+    targets: &[Option<&TargetRow>],
+    ids: &[String],
+    write_mode: F,
+) -> Vec<BatchPreview>
+where
+    F: Fn(&TargetRow) -> SyncModeLabel,
+{
+    ids.iter()
+        .zip(targets)
+        .map(|(id, target)| match target {
+            Some(target) => BatchPreview {
+                target_id: target.id.clone(),
+                target_label: target_label(target),
+                write_mode: write_mode(target),
+                ..BatchPreview::default()
+            },
+            None => BatchPreview {
+                target_id: id.clone(),
+                target_label: id.clone(),
+                error: Some(format!("target not found: {id}")),
+                ..BatchPreview::default()
+            },
+        })
+        .collect()
 }
 
 pub(crate) fn settings_key(mode: &ModeInfo) -> String {
@@ -295,17 +413,42 @@ pub mod fake {
 
     use super::*;
     use std::collections::BTreeMap;
+    use std::rc::Rc;
 
     use crate::model::ProjectOnlyRow;
+
+    /// How often the fake was asked to plan or run something, so a test can
+    /// prove a guard refused before the backend was reached.
+    #[derive(Default)]
+    pub struct Calls {
+        pub preview: std::cell::Cell<usize>,
+        pub execute: std::cell::Cell<usize>,
+        pub preset_preview: std::cell::Cell<usize>,
+        pub preset_execute: std::cell::Cell<usize>,
+    }
 
     pub struct FakeBackend {
         mode: ModeInfo,
         snapshot: Snapshot,
+        calls: Rc<Calls>,
     }
 
     impl FakeBackend {
         pub fn boxed(mode: ModeInfo, snapshot: Snapshot) -> Box<dyn Backend> {
-            Box::new(Self { mode, snapshot })
+            Self::counted(mode, snapshot).0
+        }
+
+        /// The backend, and its call counters.
+        pub fn counted(mode: ModeInfo, snapshot: Snapshot) -> (Box<dyn Backend>, Rc<Calls>) {
+            let calls = Rc::new(Calls::default());
+            (
+                Box::new(Self {
+                    mode,
+                    snapshot,
+                    calls: calls.clone(),
+                }),
+                calls,
+            )
         }
     }
 
@@ -319,6 +462,7 @@ pub mod fake {
         }
 
         fn preview(&self, batches: &[Batch]) -> Preview {
+            self.calls.preview.set(self.calls.preview.get() + 1);
             Preview {
                 batches: batches
                     .iter()
@@ -358,6 +502,7 @@ pub mod fake {
         }
 
         fn execute(&self, plan: &ExecutePlan) -> Outcome {
+            self.calls.execute.set(self.calls.execute.get() + 1);
             let mut done = Vec::new();
             for batch in &plan.batches {
                 done.extend(
@@ -370,6 +515,74 @@ pub mod fake {
             }
             Outcome {
                 done,
+                failed: None,
+                preserved: Vec::new(),
+            }
+        }
+
+        /// One batch per requested target; every member is a create (deploy)
+        /// or a removal (undeploy).
+        fn preset_preview(&self, req: &PresetRequest) -> Preview {
+            self.calls
+                .preset_preview
+                .set(self.calls.preset_preview.get() + 1);
+            let preset = self.snapshot.presets.iter().find(|p| p.id == req.preset_id);
+            let targets = resolve_targets(Some(&self.snapshot), &req.targets);
+            let sync_mode = self.snapshot.sync_mode;
+            let mut preview = Preview {
+                batches: preset_batches(&targets, &req.targets, move |_| sync_mode),
+            };
+            for id in preset
+                .map(|preset| preset.skill_ids.as_slice())
+                .unwrap_or(&[])
+            {
+                let name = self
+                    .snapshot
+                    .skills
+                    .iter()
+                    .find(|skill| &skill.id == id)
+                    .map(|skill| skill.name.clone())
+                    .unwrap_or_else(|| id.clone());
+                for batch in &mut preview.batches {
+                    if req.deploy {
+                        batch
+                            .creates
+                            .push((name.clone(), PathBuf::from(format!("/new/{id}"))));
+                    } else {
+                        batch.removes.push(PlannedRemoval {
+                            skill_id: id.clone(),
+                            skill: name.clone(),
+                            path: PathBuf::from(format!("/old/{id}")),
+                            sync_status: Some("in_sync".to_string()),
+                            safe: true,
+                        });
+                    }
+                }
+            }
+            preview
+        }
+
+        fn preset_execute(&self, req: &PresetRequest, _force_remove: bool) -> Outcome {
+            self.calls
+                .preset_execute
+                .set(self.calls.preset_execute.get() + 1);
+            let members = self
+                .snapshot
+                .presets
+                .iter()
+                .find(|preset| preset.id == req.preset_id)
+                .map(|preset| preset.skill_ids.clone())
+                .unwrap_or_default();
+            Outcome {
+                done: req
+                    .targets
+                    .iter()
+                    .flat_map(|target| {
+                        members
+                            .iter()
+                            .map(move |skill| (target.clone(), skill.clone()))
+                    })
+                    .collect(),
                 failed: None,
                 preserved: Vec::new(),
             }
@@ -426,6 +639,14 @@ pub mod fake {
             enabled,
             link: crate::model::LinkKind::Link,
         })
+    }
+
+    pub fn preset(id: &str, name: &str, skill_ids: &[&str]) -> PresetRow {
+        PresetRow {
+            id: id.to_string(),
+            name: name.to_string(),
+            skill_ids: skill_ids.iter().map(|id| id.to_string()).collect(),
+        }
     }
 
     /// Two targets — `.claude/skills` is usable, `.kiro/skills` is not
@@ -487,6 +708,40 @@ pub mod fake {
             }],
             presets: Vec::new(),
         }
+    }
+
+    /// The snapshot with two presets: `p1` holds both library skills, `p2`
+    /// code-review and a skill the library no longer has.
+    pub fn preset_snapshot() -> Snapshot {
+        let mut snapshot = snapshot();
+        snapshot.presets = vec![
+            preset(
+                "p1",
+                "Web Dev",
+                &["skill-brainstorming", "skill-code-review"],
+            ),
+            preset("p2", "Data", &["skill-code-review", "skill-gone"]),
+        ];
+        snapshot
+    }
+
+    /// An app over `snapshot`, with its call counters.
+    pub fn counted_with(
+        lang: crate::i18n::Lang,
+        snapshot: Snapshot,
+    ) -> (crate::app::App, Rc<Calls>) {
+        let mode = ModeInfo::Project {
+            record: project_record("foo"),
+            via_ancestor: true,
+        };
+        let (backend, calls) = FakeBackend::counted(mode, snapshot);
+        let app = crate::app::App::new(backend, lang).expect("fake snapshot");
+        (app, calls)
+    }
+
+    /// An app with the two presets of [`preset_snapshot`].
+    pub fn preset_app(lang: crate::i18n::Lang) -> crate::app::App {
+        counted_with(lang, preset_snapshot()).0
     }
 
     pub fn app(lang: crate::i18n::Lang) -> crate::app::App {
