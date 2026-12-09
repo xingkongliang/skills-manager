@@ -1057,6 +1057,7 @@ pub fn run() {
             commands::browse::search_skillssh,
             // Settings
             commands::settings::get_settings,
+            commands::settings::open_external_url,
             commands::settings::set_settings,
             commands::settings::get_central_repo_path,
             commands::settings::get_central_repo_path_override,

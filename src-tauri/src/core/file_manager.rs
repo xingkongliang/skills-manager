@@ -60,6 +60,29 @@ pub fn file_manager_command(path: &Path, action: FileManagerAction) -> (String, 
     }
 }
 
+/// Keep the AppImage's bundled libraries out of a host tool.
+///
+/// `AppRun` points `LD_LIBRARY_PATH` at libraries bundled with the app, and a
+/// child inherits it. Host tools such as `xdg-open`, `kde-open` and `gio` then
+/// load those older copies and die with "symbol lookup error" before they can
+/// open anything. `git_command` does the same for git.
+pub fn scrub_bundled_libs(command: &mut Command, in_appimage: bool) {
+    if in_appimage {
+        command.env_remove("LD_LIBRARY_PATH");
+    }
+}
+
+/// A command for a host program (file manager, `xdg-open`), safe to launch
+/// from inside an AppImage.
+pub fn host_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    scrub_bundled_libs(
+        &mut command,
+        cfg!(target_os = "linux") && std::env::var_os("APPDIR").is_some(),
+    );
+    command
+}
+
 /// Run the action.
 ///
 /// Returns the exit status rather than judging it, because callers disagree on
@@ -71,7 +94,7 @@ pub fn file_manager_command(path: &Path, action: FileManagerAction) -> (String, 
 /// the machine running them.
 pub fn run(path: &Path, action: FileManagerAction) -> std::io::Result<ExitStatus> {
     let (program, args) = file_manager_command(path, action);
-    let mut command = Command::new(program);
+    let mut command = host_command(program);
 
     #[cfg(target_os = "windows")]
     {
@@ -133,6 +156,21 @@ mod tests {
                 "xdg-open"
             }
         );
+    }
+
+    /// Inside an AppImage the child must not see the bundled library path, or
+    /// `xdg-open` and the file managers it dispatches to fail to start.
+    #[test]
+    fn appimage_child_does_not_inherit_the_bundled_library_path() {
+        let mut inside = Command::new("xdg-open");
+        scrub_bundled_libs(&mut inside, true);
+        assert!(inside
+            .get_envs()
+            .any(|(key, value)| key == "LD_LIBRARY_PATH" && value.is_none()));
+
+        let mut outside = Command::new("xdg-open");
+        scrub_bundled_libs(&mut outside, false);
+        assert!(outside.get_envs().next().is_none());
     }
 
     #[test]
