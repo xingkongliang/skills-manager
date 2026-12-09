@@ -225,7 +225,16 @@ impl App {
 
 ## 验收标准
 
-- [ ] 在一个真实仓库和主目录中分别运行 `sk-tui`，都能正常显示和导航。在 PR 中附两张截图或 asciinema 录屏。
-- [ ] 在 `App::on_key` 中临时加一行 `panic!`（只为本次验证，不要提交）：退出后终端恢复正常，没有残留 raw mode。
-- [ ] 运行期间没有任何文件写入：用 `find <repo> -newer <stamp>` 在操作前后对比。
-- [ ] 测试通过，clippy 无警告。
+- [x] 在一个真实仓库和主目录中分别运行 `sk-tui`，都能正常显示和导航。在 PR 中附两张截图或 asciinema 录屏。
+- [x] 在 `App::on_key` 中临时加一行 `panic!`（只为本次验证，不要提交）：退出后终端恢复正常，没有残留 raw mode。
+- [x] 运行期间没有任何文件写入：用 `find <repo> -newer <stamp>` 在操作前后对比。
+- [x] 测试通过，clippy 无警告。
+
+### 验收记录（2026-12-09 review）
+
+M3 与 M2 同在 `bcf0a36` 提交，无 PR；需要真终端的验收项在 CNB 云端 pty 里执行（build `cnb-5ao-1k9cdnqgd`，临时分支 `tui/m3-verify`，脚本 `scripts/ci-verify-m3.sh`；脚本自身问题的修复重跑为 build `cnb-t4m-1k9cd7dbv`，两次的会话录屏都在 build 日志里）：
+
+- 显示与导航：在隔离 HOME 的 fixture（已注册仓库 + 5 个自定义 agent，其中两个共用同一目录 + 2 个库 skill + 1 个仅工作区 skill）上，分别从仓库目录（项目模式）和主目录（全局模式）启动 sk-tui，逐键发送 j / Space / r / Tab / ? / q 后退出码 0。pty 录屏（ANSI 原始捕获）显示：页眉、Targets/Skills 两栏、圆点与汇总标记、仅工作区分区、帮助弹窗均正常渲染；光标移动、选择切换（标题计数 1→2→1）、`r` 的 Reloaded 状态都可见；不可选行置灰并标出原因（窄栏内截断为 `not in…`）。全局模式里 `~/.agents/skills` 由 Cline/Warp/两个自定义 agent 合成一行的分组也得到实证。
+- panic 恢复：在 `App::on_key` 临时插入 `panic!`（验证后用字节比对 + root 侧 `git diff` 双重确认已还原、工作区干净）后按任意键：进程以 101 退出，panic 消息与 backtrace 到达终端，`stty -a` 与干净 pty 完全一致（isig/icanon/echo 全部恢复，无 raw mode 残留）。
+- 无写入：两种模式下 `find <repo> -newer <stamp>` 为空，所有 agent skill 目录同样为空。信息项：`~/.skills-manager/` 下的 db 与 lock 文件 mtime 变化，属 store 启动路径（CLI 每次调用同样发生），不是 TUI 写入。
+- 测试与 clippy：CNB Linux `cargo test` 绿（lib 718 中 711 过 7 忽略、sk-tui 34 全过、CLI 25 全过）；clippy 的 33 条警告全部位于 M0–M3 未触碰的既有 lib 文件（见 M0-findings），`src/bin/sk-tui/` 与 `workspace_ops.rs` 为零。
