@@ -5,10 +5,11 @@ import zh from "./zh.json";
 import zhTW from "./zh-TW.json";
 import en from "./en.json";
 import es from "./es.json";
+import fr from "./fr.json";
 import ko from "./ko.json";
 
 const LANGUAGE_STORAGE_KEY = "language";
-const SUPPORTED_LANGUAGES = ["zh", "zh-TW", "en", "es", "ko"] as const;
+const SUPPORTED_LANGUAGES = ["zh", "zh-TW", "en", "es", "fr", "ko"] as const;
 type SupportedLanguage = (typeof SUPPORTED_LANGUAGES)[number];
 
 function isSupportedLanguage(lang: string | null): lang is SupportedLanguage {
@@ -45,6 +46,7 @@ function detectLanguage(): SupportedLanguage {
     }
     if (isPrimary(lower, "en")) return "en";
     if (isPrimary(lower, "es")) return "es";
+    if (isPrimary(lower, "fr")) return "fr";
     if (isPrimary(lower, "ko")) return "ko";
   }
 
@@ -66,6 +68,7 @@ export const i18nReady = (async () => {
       "zh-TW": { translation: zhTW },
       en: { translation: en },
       es: { translation: es },
+      fr: { translation: fr },
       ko: { translation: ko },
     },
     lng,
