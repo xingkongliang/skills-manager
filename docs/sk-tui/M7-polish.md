@@ -114,3 +114,22 @@
 - `i`（光标在仅在工作区的行上）：`Backend::plan_import` 调用 `commands::projects::plan_project_import(store, &record.id, &relative_path, &agent)`，再用 `project_import_refusal(&plan, false)` 判断是否需要覆盖；弹窗显示操作类型（新建 / 相同内容 / 覆盖），覆盖时连同库的拒绝理由一起显示。`Enter` 执行（`Job::Import`，`force = false`）；需要覆盖时 `Enter` 只在状态栏说明“按 F 确认覆盖”，`F` 才以 `force = true` 执行；`Esc` 返回。执行调用 `commands::projects::import_project_skill_to_center_internal(store, record.id, relative_path, agent, force)`，它自己取 RepoLock。完成后重新读快照，状态栏显示“已导入 {name}：{库路径}”。`relative_path` 和 `agent`（目录组的 key）从 snapshot 的 `ProjectOnlyRow` 取。
 - `ProjectOnlyRow` 多了 `description` 和 `tags`（来自扫描结果），模型里 `relative_path` 原本就有。
 - 测试：`app::o2_tests` 覆盖光标跨过标题、`Space`/`Enter` 的提示、`i` 的预览与 `Enter`、覆盖需要 `F`、`Esc`、搜索定位到仅在工作区的 skill；`filter::tests` 覆盖对两类行的筛选和标签列表。`backend::project::tests::i_imports_a_workspace_only_skill_into_the_library` 用真实 backend 走完整流程：库中出现该 skill（在隔离的库目录下，通过 `central_repo::set_runtime_base_dir_override`，测试之间用一把静态锁串行）、审计里有 `import`、`project_only` 里不再有它、同一份副本变为 Deployed 且 `in_sync`；另有覆盖需要 `force`、以及库拒绝计划的文案原样返回两条。验收脚本的 I 节在真终端里重复这一流程，并用 CLI `skills list` 确认。
+
+### 验收记录（2026-12-09，M7 实现）
+
+与 M4–M6 一样在功能分支上开发（三个 commit：必做项、O1、O2），尚未提 PR。真终端的验收项用 `scripts/ci-verify-m7.sh` 在 pty 里执行（160×34 与 80×24 两种，`RESULT: M7 acceptance PASS`，帧转储在 `/tmp/sk-tui-m7.*/`）。全程使用隔离的 HOME。
+
+- 测试：`cargo test --bin sk-tui` 210 个全过（M6 时 137 个）：必做项新增 49 个（`filter::tests` 8 个覆盖搜索、标签的任一/无标签语义、两者组合、过期标签的清理（O2 又加 1 个）；`skill_doc::tests`；`i18n::tests::every_key_is_translated_in_both_languages`；`app::m7_tests` 覆盖 `/` 的即时过滤、Enter/Esc/Ctrl-C/Ctrl-U、光标跟随、筛选不影响待执行项、`t` 的多选/应用/取消、与搜索组合、`Enter` 详情、首帧加载、启动失败、慢快照的刷新、帮助滚动；`ui::*` 的渲染测试覆盖标题计数、无匹配提示、页脚取舍、详情弹窗在两种语言和 80×24 下的显示、帮助分组与滚动、标签弹窗、页眉底边的库路径、无颜色断言）。O1 新增 9 个，O2 新增 15 个（见上文两节）。lib：`project_plan_tests` 28 个全过（新增 1 个），整体 713 过、7 忽略、2 失败——失败的两条都在 `core::cli_bridge::tests`，是 root 用户下的权限语义，其中 `publishing_stamps_only_after_the_copy_runs` 只在整包并行跑时失败、单独跑通过；在未改动的工作树上同样如此（M6 记录的是其中一条）。CLI 25 个全过。
+- clippy（`cargo clippy --bin sk-tui --tests`，rustc 1.100）：`src/bin/sk-tui/` 和 `commands/projects.rs` 中本次新增的代码零告警；M6 及之前的 4 处在新工具链下有告警（`ui/preview.rs:176`、`ui/targets.rs:122`、`ui/mod.rs:499`、`backend/project.rs` 测试里的 `clone`），未动。rustfmt：`src/bin/sk-tui/` 全部干净（`Modal` 枚举里几个既有的变体因枚举变大被 rustfmt 折成一行，属于同一处改动的格式化结果）；`commands/projects.rs` 只让新增代码符合 rustfmt，没有格式化既有代码。
+- `grep -rn "fs::remove\|fs::write\|create_dir" src-tauri/src/bin/sk-tui`：测试代码之外为空。TUI 自己读取的文件只有 `SKILL.md`（`skill_doc.rs`）。
+- 静态检查脚本 A 节的两条规则都通过。
+- 真终端（`ci-verify-m7.sh`）：
+  - L/H：第一帧只有外框、底边的 `library: ~/.skills-manager/skills` 和“Loading…”提示，没有任何面板；下一帧才是完整界面。
+  - S：`/` 后键入 `pd`，标题变为 `Skills  1/3  filter: pd`，列表只剩 alpha，页脚是 `filter: pd   Enter keep   Esc clear   Ctrl-U wipe`；Enter 保留，再按 `/` 时空行让全部行回来，Esc 清除。
+  - T：`t` 弹窗列出 docs、rust、untagged；Esc 取消不生效；选 docs 和 untagged 后 Enter，标题 `Skills  2/3  tags: docs, untagged`；再搜索 `xp` 后 `Skills  1/3  filter: xp  tags: docs, untagged`，只剩 gamma。
+  - D：alpha 的详情：描述、标签、来源（含 `source_ref`）、库路径、每个 target 的状态（`.claude/skills  (Claude Code)  deployed  in sync  link`，其余 not deployed，`.agents/skills (Antigravity / Cline / …` 截断），`first 40 lines of SKILL.md` 到 `line 32`（fixture 的前 8 行是 front matter），没有 `line 33`。
+  - ?：帮助的五个分组、两种模式和 `.agents` 的两段说明都在；`G` 到底后末尾完整。
+  - N（80×24）：详情、帮助、标签弹窗、搜索提示都完整或可滚动到末尾，帧转储中没有任何一行超过 80 列。
+  - Z：`--lang zh` 下把详情、帮助、标签、搜索各打开一遍，压缩后的屏幕文本里没有任何界面英文（`Anywhere`、`Skill details`、`Filter by tag`、`Loading`、`filter:` 等都不出现）；`--lang en` 下同样的按键没有任何中文。
+  - E（O1）：只选 `.claude/skills`，Skills 栏按 `e` 弹出 `Disable alpha on .claude/skills? y/N`，`n` 关闭；`e`、`y` 后状态栏 `alpha disabled`，`.claude/skills/alpha` 移到了 `.claude/skills-disabled/alpha`；`e`、`y` 再回到原处，状态栏 `alpha enabled`。最后再禁用一次，CLI `projects show` 列出的是 `skills-disabled/alpha`，与 TUI 一致。
+  - I（O2）：`G` 到 `local-only` 行，`i` 弹出 `Import local-only into the library (from .claude/skills)` 和 `Creates this skill in the library.`；Enter 后状态栏 `Imported local-only: <HOME>/.skills-manager/skills/local-only`，`skills list` 里有它。再启动一次：Skills 栏 `Skills  4`，“仅在工作区”区块消失，`local-only ●`，详情里 `.claude/skills (Claude Code)  deployed  in sync  copy`。
