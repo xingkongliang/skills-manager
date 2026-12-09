@@ -1738,9 +1738,7 @@ fn single_skill_dir(root: &Path, dir: &Path) -> anyhow::Result<PathBuf> {
     let candidates: Vec<SkillCandidate> = found
         .iter()
         .map(|path| SkillCandidate {
-            path: git_fetcher::relative_subpath(root, path)
-                .map(|p| p.replace('\\', "/"))
-                .unwrap_or_else(|| ".".to_string()),
+            path: git_fetcher::relative_subpath(root, path).unwrap_or_else(|| ".".to_string()),
             name: skill_metadata::parse_skill_md(path).name.unwrap_or_else(|| {
                 path.file_name()
                     .map(|n| n.to_string_lossy().to_string())
