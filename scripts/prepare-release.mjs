@@ -21,6 +21,7 @@ const packageLockPath = path.join(root, 'package-lock.json');
 const tauriConfPath = path.join(root, 'src-tauri', 'tauri.conf.json');
 const cargoTomlPath = path.join(root, 'src-tauri', 'Cargo.toml');
 const cargoLockPath = path.join(root, 'src-tauri', 'Cargo.lock');
+const archPkgbuildPath = path.join(root, 'packaging', 'arch', 'PKGBUILD');
 const changelogPath = path.join(root, 'CHANGELOG.md');
 const changelogZhPath = path.join(root, 'CHANGELOG-zh.md');
 
@@ -90,6 +91,13 @@ function updateCargoLockVersion(cargoLock, nextVersion) {
   );
 }
 
+function updateArchPackageVersion(pkgbuild, nextVersion) {
+  if (!/^pkgver=\d+\.\d+\.\d+$/m.test(pkgbuild)) {
+    throw new Error('Missing pkgver in packaging/arch/PKGBUILD');
+  }
+  return pkgbuild.replace(/^pkgver=\d+\.\d+\.\d+$/m, `pkgver=${nextVersion}`);
+}
+
 function ensureChangelogEntry(changelog, nextVersion, { zh = false } = {}) {
   const heading = `## [${nextVersion}] - ${dateStr}`;
   if (changelog.includes(heading) || changelog.includes(`## [${nextVersion}] -`)) {
@@ -123,6 +131,7 @@ function main() {
   const tauriConf = readJson(tauriConfPath);
   const cargoToml = fs.readFileSync(cargoTomlPath, 'utf8');
   const cargoLock = fs.readFileSync(cargoLockPath, 'utf8');
+  const archPkgbuild = fs.readFileSync(archPkgbuildPath, 'utf8');
   const changelog = fs.readFileSync(changelogPath, 'utf8');
   const changelogZh = fs.readFileSync(changelogZhPath, 'utf8');
 
@@ -141,6 +150,7 @@ function main() {
   tauriConf.version = nextVersion;
   const nextCargoToml = updateCargoPackageVersion(cargoToml, nextVersion);
   const nextCargoLock = updateCargoLockVersion(cargoLock, nextVersion);
+  const nextArchPkgbuild = updateArchPackageVersion(archPkgbuild, nextVersion);
   const nextChangelog = ensureChangelogEntry(changelog, nextVersion);
   const nextChangelogZh = ensureChangelogEntry(changelogZh, nextVersion, { zh: true });
 
@@ -154,6 +164,7 @@ function main() {
   writeJson(tauriConfPath, tauriConf);
   fs.writeFileSync(cargoTomlPath, nextCargoToml);
   fs.writeFileSync(cargoLockPath, nextCargoLock);
+  fs.writeFileSync(archPkgbuildPath, nextArchPkgbuild);
   fs.writeFileSync(changelogPath, nextChangelog);
   fs.writeFileSync(changelogZhPath, nextChangelogZh);
 
@@ -168,6 +179,7 @@ function main() {
   console.log('- src-tauri/tauri.conf.json');
   console.log('- src-tauri/Cargo.toml');
   console.log('- src-tauri/Cargo.lock');
+  console.log('- packaging/arch/PKGBUILD');
   console.log(
     starOk
       ? '- assets/star-history.svg'

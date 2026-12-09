@@ -97,7 +97,7 @@ You can also download the `.dmg` for your Mac from the [latest release](https://
 
 ### Windows and Linux
 
-Download the installer for your platform from the [latest release](https://github.com/xingkongliang/skills-manager/releases/latest): `.exe` or `.msi` for Windows, and `.AppImage`, `.deb`, or `.rpm` for Linux (x64 and arm64).
+Download the installer for your platform from the [latest release](https://github.com/xingkongliang/skills-manager/releases/latest): `.exe` or `.msi` for Windows, and `.AppImage`, `.deb`, or `.rpm` for Linux (x64 and arm64). Arch Linux packages (`.pkg.tar.zst`) are also published for x86_64 and aarch64; install one with `sudo pacman -U skills-manager-<version>-1-<architecture>.pkg.tar.zst`.
 
 On Windows you can also install with [Scoop](https://scoop.sh):
 

@@ -222,6 +222,57 @@ jobs:
           updaterJsonKeepUniversal: true
           args: --target ${{ matrix.target }}
 
+      - name: Build and upload Arch package
+        if: startsWith(github.ref, 'refs/tags/') && startsWith(matrix.platform, 'ubuntu-')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version")
+          APPIMAGE_DIR="src-tauri/target/${{ matrix.target }}/release/bundle/appimage"
+          APPIMAGE=$(find "$APPIMAGE_DIR" -maxdepth 1 -name '*.AppImage' -print -quit)
+          if [ -z "$APPIMAGE" ]; then
+            echo "No AppImage found in $APPIMAGE_DIR" >&2
+            exit 1
+          fi
+
+          ARCH_BUILD_DIR="$RUNNER_TEMP/arch-build"
+          ARCH_SRCDEST="$RUNNER_TEMP/arch-sources"
+          ARCH_PKGDEST="$RUNNER_TEMP/arch-packages"
+          mkdir -p "$ARCH_BUILD_DIR" "$ARCH_SRCDEST" "$ARCH_PKGDEST"
+          cp packaging/arch/PKGBUILD "$ARCH_BUILD_DIR/PKGBUILD"
+          cp "$APPIMAGE" "$ARCH_SRCDEST/skills-manager-${VERSION}.AppImage"
+          cp LICENSE "$ARCH_SRCDEST/LICENSE"
+
+          docker run --rm \
+            -v "$ARCH_BUILD_DIR:/build" \
+            -v "$ARCH_SRCDEST:/sources" \
+            -v "$ARCH_PKGDEST:/packages" \
+            -w /build \
+            archlinux:base-devel \
+            bash -euo pipefail -c '
+              pacman -Syu --noconfirm
+              pacman -S --noconfirm --needed fuse2
+              useradd --create-home builder
+              chown -R builder:builder /build /sources /packages
+              runuser -u builder -- env \
+                SRCDEST=/sources \
+                PKGDEST=/packages \
+                HOME=/home/builder \
+                makepkg --noconfirm --cleanbuild --force
+            '
+
+          PACKAGE=$(find "$ARCH_PKGDEST" -maxdepth 1 \
+            -name "skills-manager-${VERSION}-1-*.pkg.tar.zst" -print -quit)
+          if [ -z "$PACKAGE" ]; then
+            echo "Arch package was not produced" >&2
+            exit 1
+          fi
+          gh release upload "${{ github.ref_name }}" \
+            --repo "${{ github.repository }}" \
+            "$PACKAGE" --clobber
+
       - name: Verify macOS signature and notarization
         if: startsWith(matrix.platform, 'macos')
         run: |
@@ -439,6 +490,16 @@ jobs:
             skills-manager-cli-Linux-x64; do
             if ! echo "$asset_names" | grep -qx "$cli_asset"; then
               echo "Missing CLI release asset: ${cli_asset}" >&2
+              fail=1
+            fi
+          done
+
+          VERSION="${TAG#v}"
+          for pacman_asset in \
+            "skills-manager-${VERSION}-1-x86_64.pkg.tar.zst" \
+            "skills-manager-${VERSION}-1-aarch64.pkg.tar.zst"; do
+            if ! echo "$asset_names" | grep -qx "$pacman_asset"; then
+              echo "Missing pacman release asset: ${pacman_asset}" >&2
               fail=1
             fi
           done

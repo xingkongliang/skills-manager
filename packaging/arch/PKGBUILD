@@ -1,0 +1,67 @@
+# Update pkgver together with the corresponding GitHub release.
+pkgname=skills-manager
+pkgver=1.45.0
+pkgrel=1
+pkgdesc="Central manager for AI agent skills"
+arch=('x86_64' 'aarch64')
+url="https://github.com/xingkongliang/skills-manager"
+license=('MIT')
+depends=('gtk3' 'libayatana-appindicator' 'librsvg' 'webkit2gtk-4.1')
+
+case "$CARCH" in
+  x86_64) _release_arch=amd64 ;;
+  aarch64) _release_arch=aarch64 ;;
+esac
+
+source=(
+  "$pkgname-$pkgver.AppImage::$url/releases/download/v$pkgver/${pkgname}_${pkgver}_${_release_arch}.AppImage"
+  "LICENSE::$url/raw/refs/tags/v$pkgver/LICENSE"
+)
+# Replace the AppImage SKIP with per-architecture hashes before publishing to AUR.
+sha256sums=('SKIP' '85296e22a24b1af83b2f8e859052f71999dbdf0d631a1d118004b56c21e2f50d')
+
+prepare() {
+  cd "$srcdir"
+  chmod +x "$pkgname-$pkgver.AppImage"
+  "./$pkgname-$pkgver.AppImage" --appimage-extract >/dev/null
+}
+
+package() {
+  local appdir="$srcdir/squashfs-root"
+  local icon
+
+  install -d "$pkgdir/opt/skills-manager"
+  cp -a "$appdir/." "$pkgdir/opt/skills-manager/"
+
+  install -d "$pkgdir/usr/bin"
+  ln -s /opt/skills-manager/AppRun "$pkgdir/usr/bin/skills-manager"
+  if [[ -x "$appdir/usr/bin/skills-manager-cli" ]]; then
+    ln -s /opt/skills-manager/usr/bin/skills-manager-cli \
+      "$pkgdir/usr/bin/skills-manager-cli"
+  else
+    error "The AppImage does not contain skills-manager-cli"
+    return 1
+  fi
+
+  install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/skills-manager.desktop" <<'EOF'
+[Desktop Entry]
+Name=Skills Manager
+Comment=Central manager for AI agent skills
+Exec=skills-manager %U
+Icon=skills-manager
+Terminal=false
+Type=Application
+Categories=Utility;Development;
+EOF
+
+  icon=$(find "$appdir/usr/share/icons/hicolor" -type f \
+    -name 'skills-manager.png' -print -quit)
+  if [[ -z "$icon" ]]; then
+    error "The AppImage does not contain the Skills Manager icon"
+    return 1
+  fi
+  install -Dm644 "$icon" \
+    "$pkgdir/usr/share/icons/hicolor/128x128/apps/skills-manager.png"
+
+  install -Dm644 "$srcdir/LICENSE" "$pkgdir/usr/share/licenses/skills-manager/LICENSE"
+}
