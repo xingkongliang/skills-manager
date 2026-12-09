@@ -477,7 +477,10 @@
       "description": "Se encontraron los siguientes skills en el repositorio. Cámbialos de nombre si es necesario y confirma.",
       "empty": "No se encontraron skills importables",
       "namePlaceholder": "Nombre del skill",
+      "noMatch": "Ningún skill coincide con la búsqueda",
+      "searchPlaceholder": "Buscar skills por nombre o descripción...",
       "selectAll": "Seleccionar todo",
+      "selected": "{{count}} seleccionados",
       "title": "Seleccionar skills para importar"
     },
     "gitTitle": "Instalar desde repositorio Git",

@@ -573,6 +573,9 @@
       "selectAll": "全选",
       "deselectAll": "取消全选",
       "namePlaceholder": "技能名称",
+      "searchPlaceholder": "搜索技能名称或描述...",
+      "noMatch": "没有匹配的技能",
+      "selected": "已选 {{count}} 项",
       "confirm": "导入选中项",
       "empty": "未发现可导入的技能"
     },

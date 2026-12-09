@@ -538,6 +538,9 @@
       "selectAll": "全選",
       "deselectAll": "取消全選",
       "namePlaceholder": "Skill 名稱",
+      "searchPlaceholder": "搜尋 Skill 名稱或描述...",
+      "noMatch": "沒有符合的 Skill",
+      "selected": "已選 {{count}} 項",
       "confirm": "匯入選取項目",
       "empty": "未找到可匯入的 Skill"
     },
