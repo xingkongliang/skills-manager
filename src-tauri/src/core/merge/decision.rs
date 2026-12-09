@@ -247,7 +247,7 @@ enum ComponentOutcome {
     Conflict,
 }
 
-/// Component-level merge (§3): content / path / attrs each decide
+/// Component-level merge (§3): content / path / attrs / description each decide
 /// independently; any per-component two-sided divergence conflicts the whole
 /// skill.
 fn merge_components(b: &SkillObj, o: &SkillObj, t: &SkillObj) -> ComponentOutcome {
@@ -270,6 +270,11 @@ fn merge_components(b: &SkillObj, o: &SkillObj, t: &SkillObj) -> ComponentOutcom
 
     let content = pick(&b.content, &o.content, &t.content);
     let path = pick(&b.meta.path, &o.meta.path, &t.meta.path);
+    let description = pick(
+        &b.meta.custom_description,
+        &o.meta.custom_description,
+        &t.meta.custom_description,
+    );
     // attrs are one component: name + enabled + tags + source move together.
     let attrs_changed_o = !attrs_eq(&b.meta, &o.meta);
     let attrs_changed_t = !attrs_eq(&b.meta, &t.meta);
@@ -285,8 +290,13 @@ fn merge_components(b: &SkillObj, o: &SkillObj, t: &SkillObj) -> ComponentOutcom
         }
     };
 
-    match (content, path, attrs) {
-        (Some((content, c_t)), Some((path, p_t)), Some((attrs_src, a_t))) => {
+    match (content, path, attrs, description) {
+        (
+            Some((content, c_t)),
+            Some((path, p_t)),
+            Some((attrs_src, a_t)),
+            Some((custom_description, d_t)),
+        ) => {
             // Canonical rebuild (§2.1): attrs winner's values verbatim, the
             // winning path, path_key recomputed by the shared helper.
             let meta = SkillMetaFile {
@@ -297,9 +307,10 @@ fn merge_components(b: &SkillObj, o: &SkillObj, t: &SkillObj) -> ComponentOutcom
                 path_key: path_key(path),
                 enabled: attrs_src.enabled,
                 tags: attrs_src.tags.clone(),
+                custom_description: custom_description.clone(),
                 source: attrs_src.source.clone(),
             };
-            let from_theirs = c_t || p_t || a_t;
+            let from_theirs = c_t || p_t || a_t || d_t;
             ComponentOutcome::Merged {
                 skill: PlannedSkill {
                     meta,
@@ -507,6 +518,7 @@ mod tests {
                 path_key: path_key(path),
                 enabled,
                 tags: tags.iter().map(|s| s.to_string()).collect(),
+                custom_description: None,
                 source: SourceMeta {
                     source_type: "import".to_string(),
                     ref_: None,

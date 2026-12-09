@@ -44,6 +44,8 @@ pub struct SkillMetaFile {
     pub path_key: String,
     pub enabled: bool,
     pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_description: Option<String>,
     pub source: SourceMeta,
 }
 
@@ -219,6 +221,7 @@ pub(crate) fn reindex_from_metadata_unlocked(store: &SkillStore) -> Result<()> {
         HashMap::new()
     });
 
+    let mut descriptions = BTreeMap::new();
     for meta in skills {
         let skill_dir = skills_root.join(&meta.path);
         if !skill_dir.is_dir() {
@@ -294,6 +297,9 @@ pub(crate) fn reindex_from_metadata_unlocked(store: &SkillStore) -> Result<()> {
         };
         store.upsert_skill(&record)?;
         store.set_tags_for_skill(&meta.skill_id, &meta.tags)?;
+        if let Some(description) = meta.custom_description {
+            descriptions.insert(meta.skill_id.clone(), description);
+        }
         // After the row, so a stamp is never stored ahead of the hash it vouches
         // for. A cache that could not be written costs a re-read next launch.
         if let Some(stamp) = &hashed.stamp {
@@ -310,7 +316,7 @@ pub(crate) fn reindex_from_metadata_unlocked(store: &SkillStore) -> Result<()> {
         store.replace_scenarios_from_metadata(&scenarios)?;
         store.replace_scenario_memberships_from_metadata(&memberships)?;
     }
-    Ok(())
+    write_custom_descriptions(&descriptions)
 }
 
 #[allow(dead_code)]
@@ -327,7 +333,8 @@ pub(crate) fn ensure_skill_metadata_unlocked(store: &SkillStore, skill_id: &str)
         .get_skill_by_id(skill_id)?
         .ok_or_else(|| anyhow!("skill not found: {skill_id}"))?;
     let tags = store.get_tags_map()?.remove(skill_id).unwrap_or_default();
-    write_skill_file(&skill, &tags)
+    let mut descriptions = read_custom_descriptions()?;
+    write_skill_file(&skill, &tags, descriptions.remove(skill_id))
 }
 
 pub fn cleanup_temporary_files() -> Result<()> {
@@ -372,8 +379,10 @@ fn metadata_has_complete_scenario_snapshot() -> bool {
 
 fn write_skill_records_from_db(store: &SkillStore) -> Result<()> {
     let mut tags = store.get_tags_map()?;
+    let mut descriptions = read_custom_descriptions()?;
     for skill in store.get_all_skills()? {
-        write_skill_file(&skill, &tags.remove(&skill.id).unwrap_or_default())?;
+        let description = descriptions.remove(&skill.id);
+        write_skill_file(&skill, &tags.remove(&skill.id).unwrap_or_default(), description)?;
     }
     Ok(())
 }
@@ -487,7 +496,64 @@ fn remove_stale_json_files(dir: &Path, expected_stems: &HashSet<String>) -> Resu
     Ok(())
 }
 
-fn write_skill_file(skill: &SkillRecord, tags: &[String]) -> Result<()> {
+fn custom_descriptions_path() -> PathBuf {
+    central_repo::base_dir().join("custom-skill-descriptions.json")
+}
+
+pub(crate) fn read_custom_descriptions() -> Result<BTreeMap<String, String>> {
+    let path = custom_descriptions_path();
+    match fs::read(&path) {
+        Ok(raw) => serde_json::from_slice(&raw)
+            .with_context(|| format!("invalid custom descriptions file {}", path.display())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn write_custom_descriptions(descriptions: &BTreeMap<String, String>) -> Result<()> {
+    let path = custom_descriptions_path();
+    let bytes = canonical_json_bytes(descriptions)?;
+    match fs::read(&path) {
+        Ok(current) if current == bytes => return Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound && descriptions.is_empty() => {
+            return Ok(());
+        }
+        _ => {}
+    }
+    atomic_write_json(&path, descriptions)
+}
+
+pub(crate) fn set_custom_description(
+    store: &SkillStore,
+    skill_id: &str,
+    description: Option<String>,
+) -> Result<()> {
+    with_repo_lock("set custom skill description", || {
+        let skill = store
+            .get_skill_by_id(skill_id)?
+            .ok_or_else(|| anyhow!("skill not found: {skill_id}"))?;
+        let tags = store.get_tags_map()?.remove(skill_id).unwrap_or_default();
+        let mut descriptions = read_custom_descriptions()?;
+        let previous = match &description {
+            Some(text) => descriptions.insert(skill_id.to_owned(), text.clone()),
+            None => descriptions.remove(skill_id),
+        };
+        write_schema()?;
+        write_skill_file(&skill, &tags, description)?;
+        if let Err(error) = write_custom_descriptions(&descriptions) {
+            write_skill_file(&skill, &tags, previous)
+                .context("could not roll back synced skill metadata")?;
+            return Err(error);
+        }
+        Ok(())
+    })
+}
+
+fn write_skill_file(
+    skill: &SkillRecord,
+    tags: &[String],
+    custom_description: Option<String>,
+) -> Result<()> {
     let path = relative_skill_path(&skill.central_path)?;
     let tags = sorted_tags(tags);
     // Leave ordinary legacy metadata byte-for-byte unchanged: adding a
@@ -514,6 +580,7 @@ fn write_skill_file(skill: &SkillRecord, tags: &[String]) -> Result<()> {
         path,
         enabled: skill.enabled,
         tags,
+        custom_description,
         source: SourceMeta {
             source_type: skill.source_type.clone(),
             ref_: source_ref,

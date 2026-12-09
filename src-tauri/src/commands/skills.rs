@@ -206,6 +206,8 @@ pub struct ManagedSkillDto {
     pub id: String,
     pub name: String,
     pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_description: Option<String>,
     pub source_type: String,
     pub source_ref: Option<String>,
     pub source_ref_resolved: Option<String>,
@@ -370,10 +372,18 @@ pub async fn get_managed_skills(
         let skills = store.get_all_skills().map_err(AppError::db)?;
         let all_targets = store.get_all_targets().map_err(AppError::db)?;
         let tags_map = store.get_tags_map().map_err(AppError::db)?;
+        let mut descriptions = sync_metadata::read_custom_descriptions().unwrap_or_else(|err| {
+            log::warn!("cannot read custom descriptions: {err:#}");
+            Default::default()
+        });
         let count = skills.len();
         let dtos: Vec<ManagedSkillDto> = skills
             .into_iter()
-            .map(|skill| managed_skill_to_dto(&store, skill, &all_targets, &tags_map))
+            .map(|skill| {
+                let mut dto = managed_skill_to_dto(&store, skill, &all_targets, &tags_map);
+                dto.custom_description = descriptions.remove(&dto.id);
+                dto
+            })
             .collect();
         let elapsed_ms = start.elapsed().as_millis();
         if should_log_first_or_slow(&GET_MANAGED_SKILLS_FIRST_CALL, elapsed_ms, 100) {
@@ -2320,6 +2330,7 @@ fn managed_skill_to_dto(
         id: skill.id,
         name: skill.name,
         description,
+        custom_description: None,
         source_type: skill.source_type,
         source_ref: skill.source_ref,
         source_ref_resolved: skill.source_ref_resolved,
@@ -3717,6 +3728,24 @@ pub fn resync_copy_targets(store: &SkillStore, skill_id: &str) -> Result<(), App
 pub async fn get_all_tags(store: State<'_, Arc<SkillStore>>) -> Result<Vec<String>, AppError> {
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || store.get_all_tags().map_err(AppError::db)).await?
+}
+
+#[tauri::command]
+pub async fn set_custom_skill_description(
+    skill_id: String,
+    description: Option<String>,
+    store: State<'_, Arc<SkillStore>>,
+) -> Result<(), AppError> {
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let description = description
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned);
+        sync_metadata::set_custom_description(&store, &skill_id, description).map_err(AppError::db)
+    })
+    .await?
 }
 
 #[tauri::command]

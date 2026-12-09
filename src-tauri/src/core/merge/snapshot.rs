@@ -41,7 +41,10 @@ pub fn attrs_eq(a: &SkillMetaFile, b: &SkillMetaFile) -> bool {
 }
 
 pub fn skill_identical(a: &SkillObj, b: &SkillObj) -> bool {
-    a.content == b.content && a.meta.path == b.meta.path && attrs_eq(&a.meta, &b.meta)
+    a.content == b.content
+        && a.meta.path == b.meta.path
+        && a.meta.custom_description == b.meta.custom_description
+        && attrs_eq(&a.meta, &b.meta)
 }
 
 #[derive(Debug, Default)]

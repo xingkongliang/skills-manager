@@ -234,6 +234,9 @@
     "hint": "之後隨時可以在側邊欄的「備份」頁連線或還原備份。"
   },
   "mySkills": {
+    "editDescription": "編輯描述",
+    "editCustomDescription": "編輯自訂描述",
+    "deleteCustomDescription": "刪除自訂描述",
     "title": "技能庫",
     "applyToDefault": "套用 Preset",
     "applied": "已套用",
@@ -566,6 +569,8 @@
     }
   },
   "settings": {
+    "customSkillDescriptions": "自訂技能描述",
+    "customSkillDescriptionsDesc": "在技能庫中顯示和編輯自訂技能描述。",
     "title": "設定",
     "supportedAgents": "支援的 Agent",
     "agentsSummary": "已偵測 {{detected}} 個，已啟用 {{enabled}} 個，自訂 {{custom}} 個",
