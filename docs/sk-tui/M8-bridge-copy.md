@@ -156,11 +156,49 @@ sk-tui 这一侧：对自检做一个手动验证就够了，见验收标准。`
 
 ## 验收标准
 
-- [ ] `cargo test --manifest-path src-tauri/Cargo.toml` 通过，B1–B6 都在。
-- [ ] `git diff` 中，现有三个桥接测试和 `manage-skills/SKILL.md` 都没有改动。
-- [ ] 手动验证（Linux 或 macOS，用 release 构建并启动桌面端）：
+- [x] `cargo test --manifest-path src-tauri/Cargo.toml` 通过，B1–B6 都在。（以非 root 用户运行；root 下仍只有那条依赖权限语义的旧测试失败，见验收记录。B7、E 是额外加的。）
+- [x] `git diff` 中，现有三个桥接测试和 `manage-skills/SKILL.md` 都没有改动。
+- [x] 手动验证（Linux，用 release 和 debug 两种构建启动桌面端；无显示器的容器里用 Xvfb，见验收记录）：
   1. 启动后，`ls -la ~/.skills-manager/bin` 中能看到 `skills-manager-cli`、`.version`、`sk-tui` 和 `.sk-tui.version`。日志中两个二进制都显示 `ready`。
   2. `~/.skills-manager/bin/sk-tui --version` 输出当前版本号；在一个仓库中运行它，能正常进入界面。
   3. 执行 `: > ~/.skills-manager/bin/.sk-tui.version` 把 stamp 清空，再运行 sk-tui，应当出现拒绝运行的提示，退出码为 2。此时 `--version` 仍然可以用。
   4. 重启桌面端：stamp 恢复，sk-tui 可以运行；`.version` 自始至终都没有变化，也就是说 CLI 不受影响。
-- [ ] Windows CI 通过，能覆盖到 `.exe` 文件名的分支。
+- [ ] Windows CI 通过，能覆盖到 `.exe` 文件名的分支。（待 PR 的 CI；B4、B5 和 `central_repo` 的迁移测试不限平台。）
+
+## 实现记录（2026-12-09，M8 实现）
+
+### 实现时决定的事项（与上文有出入，供 review）
+
+1. **保留的无参包装只有测试用到的三个**。`read_stamp`、`invalidate_bridge`、`publish_from` 原样保留为 CLI 的包装，但都标了 `#[cfg(test)]`：改造之后非测试代码里已经没有它们的调用者，不加就是 dead code。`bridge_path()` 仍是 `pub`（`central_repo.rs` 的测试在用），实现为 `CLI.path()`。1.1 的表里把 `bundled_cli()` 也列在“保留”一栏，但它和 `ensure_bridge_inner()`、`stamp_path()` 一样，调用点都换成了通用版本（`bundled(&CLI, dir)`、`ensure_binary(&CLI, ..)`、`CLI.stamp_path()`），再留一层包装只是 dead code，所以没有留。`cli_command` 改名为 `bridge_command`，两个二进制共用。
+2. **`bundled(bin, dir)` 的第二个参数是目录**。app 二进制所在的目录由 `bundled_dir()`（原 `bundled_cli` 里读 `current_exe()` 的那一半）解出；`ensure_bridge` 对每个二进制各走一遍 `bundled_dir().and_then(|dir| ensure_binary(bin, &dir, version))`，bundle 里缺哪个文件就只记它自己的 warn，与 1.2 的要求一致。这样做是为了让快速路径（`ensure_binary`）能用一个临时目录当 bundle 来测（下面的 B7），不用往 `target/` 里写文件。
+3. **日志统一为 `bridge: <file_name> …`**（`ready at`、`not available`、`published`、`could not remove`、`could not truncate`），错误文本里的 “CLI” 换成 `bin.file_name`。`lib.rs` 里那条 `startup: cli bridge step done` 没有改。
+4. **测试的范围比第 3 节的表大**：
+   - B4、B5 **不限平台**：文件名都从 `CLI` / `SK_TUI` 取，Windows CI 因此会跑到 `sk-tui.exe`、`.sk-tui.exe.staged` 这一支；B5 只有软链接那一段是 `cfg(unix)`。B1–B3 的 fake 是 shell 脚本，所以是 `cfg(unix)`。
+   - 新增 **B7** `ensure_binary_skips_a_current_copy_and_decides_per_binary`：快速路径按二进制分别判断。两个都 current 时一次启动不复制任何文件；CLI 的 stamp 没了只重新发布 CLI；有 stamp 没文件也不算 current；版本变化时两个都重新发布；bundle 里没有 sk-tui（`tauri dev`）时报 `does not ship sk-tui`，已发布的副本和它的 stamp 原样不动。
+   - 新增 **E** `the_real_binaries_publish_through_ensure_bridge`（`#[ignore]`）：把真实的两个二进制放到 lib 测试可执行文件旁边（也就是 app 二进制旁边），直接跑 `ensure_bridge`，断言两个 stamp、目录里正好四个文件、两份副本都能 `--version`，以及日志里两个都是 `ready`。它读的是进程的 `HOME`（`ensure_bridge` 就是从 `HOME` 解出桥接目录的，所以没有用 `TestHome`），为此加了闩：`HOME` 必须等于 `SKILLS_MANAGER_BRIDGE_E2E_HOME` 指定的目录，否则直接失败。
+   - 测试公共代码：`TestHome`（持 `test_base_dir_lock`、把 `bridge_dir()` 指到临时 HOME，`Drop` 时在持锁状态下复位）、`entry_names`（排序后的文件名，用来断言“没有留下别的东西”）。现有三个测试和 `fake_cli` 一个字符都没动。
+   - `central_repo.rs` 那个测试里，sk-tui 的文件名用 `format!("sk-tui{}", std::env::consts::EXE_SUFFIX)`，Windows 上是 `sk-tui.exe`；写死 `sk-tui` 的话，那边的 CI 会因为 `is_bridge_file("sk-tui")` 为 false 而失败。
+5. **文案**：拒绝运行的提示里，路径不带反引号（第 2 节里的反引号是 Markdown 的代码格式；i18n 里其他文案的路径也都直接写）。英文文案是新写的。`current_exe()` 失败时按第 2 节的写法直接 `?` 退出，不放过。
+6. 验收脚本 `scripts/ci-verify-m8.sh`（做法同 M4–M7 的脚本，一次性，Linux）。
+
+### 验收记录（2026-12-09）
+
+在功能分支上开发，尚未提 PR。本机是 root 用户的容器，没有显示器：单元测试以非 root 用户重跑了一遍，桌面端在 Xvfb 里启动，真终端的项用脚本在 pty 里执行。全程使用隔离的 HOME。
+
+- 测试（`cargo test --manifest-path src-tauri/Cargo.toml`，以非 root 用户运行，并用 `GIT_CONFIG_COUNT` 关掉这台机器 `/etc/gitconfig` 强制的 GPG 签名——签名代理在会话中途开始返回 403，与代码无关）：lib **721 过、0 失败、8 忽略**（M7 时 713 过、7 忽略；新增 B1–B5、B7 共 6 个，E 是第 8 个被忽略的），sk-tui 210 过，CLI 25 过。`core::cli_bridge::tests` 9 个全过，其中 3 个是原有的。
+  - 以 root 运行时，仍然只有 `a_bridge_that_cannot_be_invalidated_blocks_the_publish` 失败，失败的还是 HEAD 里的同一条语句（`set_permissions(&stamp, 0o600).unwrap()`：root 无视目录的写保护，stamp 已经被删掉了），与 M7 的记录一致；B1–B5、B7、E 不依赖权限语义，root 下也过。
+  - 逐个去掉实现中的对应部分，新测试会变红：sk-tui 与 CLI 共用 `.version` → B1、B2、B3 和 `central_repo` 的迁移测试失败；`is_bridge_file` 只认 CLI → B4 和迁移测试失败；自检不比较版本 → B5 失败；自检不做 canonicalize → B5 的软链接部分失败。
+- clippy（rustc 1.100）：`cli_bridge.rs`、`central_repo.rs`、`lib.rs`、`sk-tui/main.rs`、`sk-tui/i18n.rs` 没有告警。`cargo clippy --bin sk-tui -- -D warnings` 仍然过不了，卡在 lib 和 sk-tui 既有代码在新工具链下的告警上（同 M7 的记录），本次没有新增。rustfmt：新增代码符合格式；`cli_bridge.rs` 里剩下的 3 处、`central_repo.rs` 里的 9 处都是 HEAD 就有的行，没有动。
+- `git diff`：现有三个桥接测试和 `fake_cli` 逐字未变，`manage-skills/SKILL.md`、CLI 二进制的代码未变。`grep -rn "fs::remove\|fs::write\|create_dir" src-tauri/src/bin/sk-tui`：测试代码之外为空（stamp 是通过 lib 读的）。
+- 桌面端真实启动（debug 和 release 两种构建，各自的隔离 HOME，`xvfb-run`）：
+  - 全新 HOME 下的第一次启动（debug 构建 1 次，release 构建 6 次），日志依次是 `bridge: skills-manager-cli published 1.45.0 to …`、`bridge: skills-manager-cli ready at …`、`bridge: sk-tui published 1.45.0 to …`、`bridge: sk-tui ready at …`；`ls -la ~/.skills-manager/bin` 正好是四个文件。release 构建（26 MB + 10 MB）整步 18 ms，这些启动里没有 ERROR/WARN。release 构建的第一次启动例外，见下面“观察到的一个既有问题”。
+  - 把 `.sk-tui.version` 清空后，桥接目录里的 sk-tui 以退出码 2 拒绝运行（`--lang zh` 和 `LANG` 两种语言都试过），`--version` 照常输出 `sk-tui 1.45.0`、退出 0。
+  - 再启动桌面端：日志里 CLI 只有 `ready`（快速路径，没有复制），sk-tui 重新 `published` 并 `ready`；`.version` 和 `skills-manager-cli` 的 inode、大小、mtime 与第一次启动后完全相同。第三次启动两个都走快速路径，0 ms。
+- 真终端（`sh scripts/ci-verify-m8.sh`，`RESULT: M8 acceptance PASS`，27 项全过；帧转储和日志在 `/tmp/sk-tui-m8.*/`）：
+  - P：用真实的两个二进制跑 `ensure_bridge`（测试 E），目录里正好四个文件，两个 stamp 都是 `1.45.0`。
+  - V：桥接目录里的 `sk-tui --version` 输出 `sk-tui 1.45.0`，退出 0。
+  - R：从桥接目录在工作区里启动 sk-tui，第一帧是 “Loading…”，随后是完整的界面（Targets 里的 `.claude/skills (Claude Code)`、Skills 里的 alpha、Presets），`?` 弹出按键帮助，`q` 退出 0。
+  - U：清空 stamp 后，`--print-context`、`--lang zh --print-context` 和不带参数的启动都是退出 2、提示在 stderr、stdout 为空；`--version` 仍然可用；CLI 副本照常运行，`.version` 没有变。
+  - S：再跑一次桥接步骤，stamp 恢复，sk-tui 能进入界面；`.version` 与 CLI 副本的 inode、大小、mtime、内容都没有变。第三次步骤两个都不复制。
+- **观察到的一个既有问题（不是 M8 引入的；按总览第 5 节第 1 条“CLI 那份副本的……发布流程都不变”，没有在这里改）**：release 构建的第一次启动里，CLI 那份副本发布失败过一次——`could not run …/.skills-manager-cli.staged: Text file busy (os error 26)`，也就是 `verify()` 执行刚写完的暂存副本时，有别的进程正以写方式打开着它。stamp 因此缺失（符合设计），下一次启动就发布成功；之后 release 构建的 6 次桌面端启动、60 次单独跑桥接步骤（release 二进制），以及 debug 构建下的全部启动都没有再出现，没抓到是谁打开的。`verify` 这段代码与 HEAD 相同，桌面端的两个二进制现在都走它。建议另开一个小改动：`verify()` 遇到 `ETXTBSY` 时，像 `rename_retrying_sharing_violation`（#487）那样等一会儿再试（最多约 2 秒），并配一个由另一线程持有写句柄的测试。
+- 没有做：Windows CI（待 PR；B4、B5 和 `central_repo` 的迁移测试不限平台，会覆盖到 `.exe` 的分支），macOS 上的手动验证。
