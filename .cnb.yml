@@ -133,6 +133,21 @@
             # 编译成果随环境一起没了。30 分钟是"够放下一次冷编译"与"不白烧额度"的折中。
             keepAliveTimeout: 30m
 
+      # pi 的模型密钥：从密钥仓库 0_0/secrets 的 pi.yml 导入
+      # （ZAI_CODING_CN_API_KEY 等，属性名即环境变量名），注入为整个开发环境
+      # 容器的环境变量——WebIDE 终端是 bash 登录 shell，会加载 /etc/profile，
+      # 终端里直接可见；自连 SSH 或用 zsh 等不加载 /etc/profile 的 shell 时，
+      # 需先 source /etc/profile。
+      #
+      # 只在 vscode（云原生开发）流水线导入，不加到 push 流水线：push 任何有
+      # 推送权限的人都能触发，等于把密钥交给可以在构建日志里打印它的脚本；
+      # vscode 事件由启动开发环境的人触发，引用鉴权绑定到触发者本人——
+      # pi.yml 未声明 allow_* 时要求触发者在 0_0/secrets 有开发者及以上角色；
+      # 若声明了 allow_slugs / allow_branches，需放行本仓库与所在分支
+      # （非 main 分支起开发环境时注意 allow_branches 的匹配）。
+      imports:
+        - https://cnb.cool/0_0/secrets/-/blob/main/pi.yml
+
       # 预热放在 stages，且不用 vscode:go：
       # 平台在 prepare 完成后、stages 执行前就开放开发环境，所以预热不阻塞进入；
       # 同时未使用 vscode:go 时 stages 失败不会销毁环境，预热失败还能进去自己修。
@@ -142,6 +157,49 @@
           # 镜像里 /opt/warm/node_modules 已由 npm ci 预热，但工作区是 /workspace，
           # 两者不互通（任务间只共享 CNB_BUILD_WORKSPACE 和 volumes 声明的目录）。
           script: npm ci
+
+        # pi：云端终端里的 coding agent（本仓库管理的就是它的 agent 技能库），
+        # 在开发环境里用 zai（bigmodel.cn 的 GLM）当模型干活。
+        #
+        # 为什么装在这里而不是 Dockerfile：与 paseo 同理——改 Dockerfile 会改变
+        # warm 镜像的版本哈希，让 Cargo.lock / package-lock.json 没变的情况下
+        # 也重建 1.2 GB 镜像；pi 只是一个 npm 包，每次环境启动装一次更划算。
+        #
+        # --ignore-scripts：pi 的 bin（dist/bundle/cli.js）是纯 JS，安装不依赖
+        # 生命周期脚本；跳过 postinstall 也避免在 CI 里执行第三方安装脚本。
+        # 注意 engines: node >= 22.19.0——Dockerfile 的 NodeSource 22.x 满足，
+        # 装之前先校验，避免环境起好了 pi 却跑不起来。
+        #
+        # zai 密钥来自本 job 上面的 imports：pi 认 ZAI_CODING_CN_API_KEY，
+        # 对应内置 provider zai-coding-cn（ZAI Coding Plan China，
+        # open.bigmodel.cn/api/coding/paas/v4）。用法：
+        #   pi --model zai-coding-cn/glm-5.4
+        # 或进 pi 后 /model 选 GLM-5.4 / GLM-5.3 / GLM-5.3-Flash / GLM-4.6V。
+        # 这条 stage 失败不会销毁环境（没有用 vscode:go），可进终端手动排查。
+        - name: 安装 pi（zai/GLM 可用）
+          script: |
+            set -eu
+
+            # pi 1.7.0 要求 Node >= 22.19.0；NodeSource 22.x 正常满足。
+            node -e '
+              const v = process.versions.node.split(".").map(Number);
+              if (v[0] < 22 || (v[0] === 22 && v[1] < 19)) {
+                console.error("pi 需要 Node >= 22.19.0，当前 " + process.versions.node);
+                process.exit(1);
+              }
+            '
+
+            npm install -g --ignore-scripts @earendil-works/pi-coding-agent
+            pi --version
+
+            # imports 注入失败时流水线加载阶段就会挂；这里兜底确认变量确实在，
+            # 避免环境起好了、pi 也能启动，直到调用模型才报 401。
+            if [ -z "${ZAI_CODING_CN_API_KEY:-}" ]; then
+              echo "ERROR: ZAI_CODING_CN_API_KEY 未注入" >&2
+              echo "检查：0_0/secrets 的 pi.yml 是否含该 key；若声明了 allow_*，" >&2
+              echo "需放行 0_0/skills/skills-manager 及当前分支。" >&2
+              exit 1
+            fi
 
         # paseo：云端常驻 daemon + relay 接入。
         #
