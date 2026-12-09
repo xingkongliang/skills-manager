@@ -408,6 +408,18 @@
       "website": "Website"
     },
     "groupBySource": "Group by source",
+    "sort": {
+      "label": "Sort",
+      "keys": {
+        "name": "Name",
+        "created": "Created",
+        "updated": "Updated"
+      },
+      "asc": "Ascending",
+      "desc": "Descending",
+      "prioritizeEnabled": "Prioritize enabled",
+      "prioritizeEnabledHint": "Put the skills enabled in the current Preset first; turn off to sort the whole list by the selected order"
+    },
     "sourcePicker": {
       "label": "Source",
       "clear": "Clear source filter",
@@ -570,11 +582,31 @@
     "gitPreview": {
       "title": "Select Skills to Import",
       "description": "The following skills were found in the repository. Rename them if needed, then confirm.",
+      "installedHint": "Skills this library already holds are unchecked by default.",
+      "statusFilter": "Filter by status",
+      "filter": {
+        "all": "All",
+        "installed": "Installed",
+        "uninstalled": "Not installed"
+      },
+      "selectedCount": "{{selected}}/{{total}} selected",
+      "noMatches": "No skills match this filter",
+      "pickRepo": "Pick a repository on the left, or enter a URL and clone to preview.",
+      "loading": "Cloning {{url}}…",
       "selectAll": "Select All",
       "deselectAll": "Deselect All",
       "namePlaceholder": "Skill name",
       "confirm": "Import Selected",
       "empty": "No importable skills found"
+    },
+    "gitHistory": {
+      "title": "Repositories",
+      "count": "{{count}} total",
+      "empty": "No repositories yet. Repositories you clone to preview show up here.",
+      "installedCount": "{{count}} installed",
+      "noneInstalled": "Nothing installed",
+      "noCache": "No cached checkout",
+      "openCache": "Open cached checkout"
     },
     "scan": {
       "title": "Scan Local Skills",
@@ -701,6 +733,7 @@
     "viewUpdate": "View",
     "updateRelocate": "Move Skills Manager to your Applications folder and open it from there to update in place.",
     "updateError": "Auto-update failed. Opening download page…",
+    "checkUpdateError": "Could not check for updates. Please try again later.",
     "reportIssue": "Report Issue",
     "reportIssueHint": "Copy app/OS info and recent log excerpt to clipboard and open a new GitHub issue",
     "reportIssueExportHint": "If the issue is complex, click 'Export Logs' in Settings → About and attach the zip to this issue.",
