@@ -99,7 +99,7 @@ brew install --cask skills-manager
 
 ### Windows 和 Linux
 
-从 [最新 Release](https://github.com/xingkongliang/skills-manager/releases/latest) 下载对应平台的安装包：Windows 为 `.exe` 或 `.msi`，Linux 为 `.AppImage`、`.deb` 或 `.rpm`（提供 x64 和 arm64）。
+从 [最新 Release](https://github.com/xingkongliang/skills-manager/releases/latest) 下载对应平台的安装包：Windows 为 `.exe` 或 `.msi`，Linux 为 `.AppImage`、`.deb` 或 `.rpm`（提供 x64 和 arm64）；Arch Linux 可下载对应架构的 `.pkg.tar.zst` 并运行 `sudo pacman -U skills-manager-<版本>-1-<架构>.pkg.tar.zst` 安装。
 
 Windows 也可以用 [Scoop](https://scoop.sh) 安装：
 
