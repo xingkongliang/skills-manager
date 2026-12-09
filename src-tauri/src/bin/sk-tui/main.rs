@@ -4,6 +4,7 @@
 
 mod app;
 mod backend;
+mod changeset;
 mod context;
 mod i18n;
 mod model;
@@ -146,9 +147,17 @@ fn main() -> anyhow::Result<()> {
 
 /// Draw, then block on the next event. A resize changes nothing but what the
 /// next draw paints.
+///
+/// A queued job runs after the frame that announced it was drawn and before
+/// the next event is read, so the user sees "working…" while the deployment
+/// blocks.
 fn event_loop(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> anyhow::Result<()> {
     loop {
         terminal.draw(|frame| app.render(frame))?;
+        if let Some(job) = app.take_job() {
+            app.run_job(job);
+            continue;
+        }
         if let Event::Key(key) = event::read()? {
             // Windows also reports releases; a held key repeats.
             if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {

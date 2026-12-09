@@ -14,8 +14,9 @@ use std::path::{Path, PathBuf};
 use app_lib::core::sync_engine::{self, TargetState};
 use app_lib::core::tool_adapters::ToolCategory;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SyncModeLabel {
+    #[default]
     Symlink,
     Copy,
 }
