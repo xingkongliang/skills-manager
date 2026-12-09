@@ -225,10 +225,7 @@ fn bridge_command(path: &Path) -> Command {
 /// truncated, blocked, or built for another architecture — publishing it would
 /// hand agents a binary that fails on first use.
 fn verify(path: &Path, expected_version: &str) -> Result<()> {
-    let output = bridge_command(path)
-        .arg("--version")
-        .output()
-        .with_context(|| format!("could not run {}", path.display()))?;
+    let output = run_version(path)?;
     if !output.status.success() {
         bail!("{} --version exited with {}", path.display(), output.status);
     }
@@ -245,6 +242,38 @@ fn verify(path: &Path, expected_version: &str) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// `path --version`, waiting out a copy that something else still holds open
+/// for writing.
+///
+/// The app forks helpers while it starts — D-Bus, WebKit — with `fork`, then
+/// `exec` a few milliseconds later, and a child forked by another thread
+/// inherits the descriptor `fs::copy` wrote the staged copy through, until
+/// it execs. For as long as any process holds a file open for writing, the
+/// kernel refuses to exec that file at all (`ETXTBSY`), so a publish that
+/// races such a fork cannot run its `--version`. That is a matter of
+/// milliseconds: wait, as `rename_retrying_sharing_violation` does for the
+/// Windows rename. ~2 s at most; any other error, or a holder that outlasts
+/// it, is reported as before.
+fn run_version(path: &Path) -> Result<std::process::Output> {
+    // ETXTBSY is 26 on Linux and macOS alike; `libc` is not a dependency.
+    const ETXTBSY: i32 = 26;
+    const ATTEMPTS: u32 = 10;
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let result = bridge_command(path).arg("--version").output();
+        let held = matches!(&result, Err(e) if e.raw_os_error() == Some(ETXTBSY));
+        if !(held && attempt < ATTEMPTS) {
+            return result.with_context(|| format!("could not run {}", path.display()));
+        }
+        log::info!(
+            "bridge: {} is still open for writing elsewhere, waiting to run it ({attempt}/{ATTEMPTS})",
+            path.display()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
 }
 
 /// What [`sk_tui_copy_status`] concluded about the running sk-tui.
@@ -842,6 +871,72 @@ mod tests {
         assert!(err.contains("does not ship sk-tui"), "{err}");
         assert_eq!(read_stamp_of(&SK_TUI).as_deref(), Some("9.9.10"));
         assert!(SK_TUI.path().is_file());
+    }
+
+    /// B8. A helper forked by another thread while the copy was being written
+    /// keeps the staged file open for writing until it execs, and the kernel
+    /// refuses to exec a file that any process holds open for writing
+    /// (`ETXTBSY`). `verify` waits for that helper instead of failing the
+    /// publish. The holder here is a descriptor of this very test, which the
+    /// kernel counts exactly the same way.
+    #[cfg(unix)]
+    #[test]
+    fn verify_waits_out_a_staged_copy_still_held_open_for_writing() {
+        let home = TestHome::new();
+        let bundle = home.bundle_dir();
+        let staged = bridge_dir().join(".sk-tui.staged");
+        std::fs::create_dir_all(bridge_dir()).unwrap();
+        std::fs::copy(fake_tui(&bundle, "9.9.9"), &staged).unwrap();
+
+        let inherited = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&staged)
+            .unwrap();
+        let helper = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            drop(inherited);
+        });
+
+        let started = std::time::Instant::now();
+        verify(&staged, "9.9.9")
+            .expect("a copy held open for writing is waited out, not given up on");
+        assert!(
+            started.elapsed() >= std::time::Duration::from_millis(500),
+            "it returned at {:?}, before the holder let go",
+            started.elapsed()
+        );
+        helper.join().unwrap();
+        // Waiting changes nothing else about the check.
+        verify(&staged, "9.9.8").expect_err("the version is still compared");
+    }
+
+    /// B9. The wait is bounded: a holder that never lets go is reported, after
+    /// the full wait, with the error the publish always had.
+    #[cfg(unix)]
+    #[test]
+    fn verify_gives_up_on_a_staged_copy_held_open_for_good() {
+        let home = TestHome::new();
+        let bundle = home.bundle_dir();
+        let staged = bridge_dir().join(".sk-tui.staged");
+        std::fs::create_dir_all(bridge_dir()).unwrap();
+        std::fs::copy(fake_tui(&bundle, "9.9.9"), &staged).unwrap();
+
+        let holder = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&staged)
+            .unwrap();
+        let started = std::time::Instant::now();
+        let err = verify(&staged, "9.9.9")
+            .expect_err("a copy held open for writing for good cannot be run");
+        assert!(
+            started.elapsed() >= std::time::Duration::from_millis(1800),
+            "it gave up at {:?}, before the full wait",
+            started.elapsed()
+        );
+        assert!(format!("{err:#}").contains("Text file busy"), "{err:#}");
+
+        drop(holder);
+        verify(&staged, "9.9.9").expect("once let go, it runs");
     }
 
     /// E. Not run by `cargo test` (`--ignored`): the desktop app's bridge step
