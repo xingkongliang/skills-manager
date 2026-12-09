@@ -9,6 +9,7 @@ mod context;
 mod i18n;
 mod model;
 mod ui;
+mod universal;
 
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};

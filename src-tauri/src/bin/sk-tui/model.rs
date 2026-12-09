@@ -38,6 +38,9 @@ impl SyncModeLabel {
 pub enum Unavailable {
     NotInstalled,
     Disabled,
+    /// The global `~/.agents/skills`: no agent that has it as its own
+    /// directory (by default Cline and Warp) is installed and enabled.
+    UniversalNeedsOwner,
 }
 
 /// How a deployed copy sits on disk.
@@ -112,9 +115,10 @@ pub struct TargetRow {
     pub enabled: bool,
     pub selectable: bool,
     pub unavailable: Option<Unavailable>,
-    /// M6 sets this; M3 always reports `false`.
+    /// The shared `.agents/skills`, which several agents read: listed first.
     pub is_universal: bool,
-    /// M6 sets this; M3 always reports an empty list.
+    /// Global mode: the agents that read the universal directory besides one
+    /// of their own. Empty for every other row, and in project mode.
     pub extra_readers: Vec<String>,
     pub category: ToolCategory,
 }
@@ -203,12 +207,13 @@ pub struct ProjectOnlyRow {
 }
 
 /// The order the Targets pane lists rows in: the usable ones first, the
-/// unavailable ones after, each group keeping the snapshot order. Indices into
+/// unavailable ones after, the universal directory ahead of the others in
+/// its group; everything else keeps the snapshot order. Indices into
 /// `targets`; the cursor and the pane both work on this order.
 pub fn target_display_order(targets: &[TargetRow]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..targets.len()).collect();
     // A stable sort: selectable rows first, nothing else moves.
-    order.sort_by_key(|&index| !targets[index].selectable);
+    order.sort_by_key(|&index| (!targets[index].selectable, !targets[index].is_universal));
     order
 }
 
@@ -241,5 +246,33 @@ mod tests {
             "a skill missing on any selected target does not count"
         );
         assert_eq!(preset.coverage(&snapshot, &[]), (0, 3));
+    }
+
+    /// The universal directory leads its group, selectable or not, and the
+    /// rest keeps the snapshot order.
+    #[test]
+    fn the_universal_directory_is_listed_first_in_its_group() {
+        let mut snapshot = fake::snapshot();
+        snapshot.targets.insert(
+            1,
+            TargetRow {
+                is_universal: true,
+                ..fake::target("antigravity", ".agents/skills", true)
+            },
+        );
+        snapshot
+            .targets
+            .push(fake::target("kiro2", ".kiro/skills", false));
+        snapshot.targets[3].is_universal = true;
+
+        let ids: Vec<String> = target_display_order(&snapshot.targets)
+            .into_iter()
+            .map(|index| snapshot.targets[index].id.clone())
+            .collect();
+
+        assert_eq!(
+            ids,
+            ["antigravity", "claude_code", "kiro2", "kiro"].map(String::from)
+        );
     }
 }

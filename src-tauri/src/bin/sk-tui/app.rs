@@ -13,7 +13,8 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
 
 use crate::backend::{
-    merged_keys, Backend, ExecutePlan, ModeInfo, Outcome, PresetRequest, Preview,
+    merged_keys, Backend, BatchPreview, DuplicateWarning, ExecutePlan, ModeInfo, Outcome,
+    PresetRequest, Preview,
 };
 use crate::changeset::{Batch, Changeset};
 use crate::i18n::{tr, Key, Lang};
@@ -464,6 +465,8 @@ impl App {
     ) {
         match key.code {
             KeyCode::Esc => return,
+            // With nothing to dedupe this is no key at all: the plan stays.
+            KeyCode::Char('D') if self.on_dedupe_key(&preview, &pending) => return,
             KeyCode::Enter => {
                 if preview.batches.iter().any(|batch| batch.is_blocked()) {
                     // A blocked plan cannot be executed; `s` is the way to run
@@ -506,6 +509,40 @@ impl App {
             pending,
             view,
         });
+    }
+
+    /// `D` in a plan preview (global mode): every copy a reader of
+    /// `~/.agents/skills` would load next to the universal copy is dropped
+    /// from the changeset, or — where the same changeset was about to add it
+    /// — no longer added. The preview is then made again. A preset does not
+    /// go through the changeset, so its preview only shows the warnings.
+    /// Says whether the key was acted on.
+    fn on_dedupe_key(&mut self, preview: &Preview, pending: &Pending) -> bool {
+        if !matches!(pending, Pending::Changeset(_)) {
+            return false;
+        }
+        let duplicates: Vec<DuplicateWarning> = preview
+            .batches
+            .iter()
+            .flat_map(BatchPreview::duplicates)
+            .cloned()
+            .collect();
+        if duplicates.is_empty() {
+            return false;
+        }
+        for warning in &duplicates {
+            if let Some(row) = self
+                .snapshot
+                .skills
+                .iter()
+                .find(|skill| skill.id == warning.skill_id)
+            {
+                self.changeset.set_off(row, &warning.own_target_id);
+            }
+        }
+        // Made from the changeset, so it shows the removals just added.
+        self.open_preview();
+        true
     }
 
     /// Unsafe removals need a second, explicit confirmation before anything
@@ -812,7 +849,7 @@ impl App {
             return;
         };
         if !target.selectable {
-            self.status = Some(unavailable_status(self.lang, target.unavailable));
+            self.status = Some(unavailable_status(self.lang, &target));
             return;
         }
         if self.is_selected(&target.id) {
@@ -828,7 +865,7 @@ impl App {
             return;
         };
         if !target.selectable {
-            self.status = Some(unavailable_status(self.lang, target.unavailable));
+            self.status = Some(unavailable_status(self.lang, &target));
             return;
         }
         self.selected_targets = vec![target.id];
@@ -984,14 +1021,13 @@ fn skip_unsafe(pending: &Pending, preview: &Preview, targets: &[String]) -> Opti
     }
 }
 
-fn unavailable_status(lang: Lang, reason: Option<Unavailable>) -> StatusMsg {
-    let key = match reason {
-        Some(Unavailable::Disabled) => Key::StatusTargetDisabled,
-        _ => Key::StatusTargetNotInstalled,
+fn unavailable_status(lang: Lang, target: &TargetRow) -> StatusMsg {
+    let text = match target.unavailable {
+        Some(Unavailable::UniversalNeedsOwner) => ui::universal_needs_owner(lang, target),
+        Some(Unavailable::Disabled) => tr(lang, Key::StatusTargetDisabled).to_string(),
+        _ => tr(lang, Key::StatusTargetNotInstalled).to_string(),
     };
-    StatusMsg {
-        text: tr(lang, key).to_string(),
-    }
+    StatusMsg { text }
 }
 
 #[cfg(test)]
@@ -1760,5 +1796,180 @@ mod tests {
             ),
             other => panic!("{other:?}"),
         }
+    }
+
+    // ── M6: the universal directory ─────────────────────────────────────────
+
+    use crate::backend::Warning;
+    use crate::changeset::Op;
+    use crate::universal::DuplicateWarning;
+
+    /// The fake snapshot with `.claude/skills` as the universal directory,
+    /// selectable although no reader is detected: what project mode reports.
+    fn app_with_universal() -> App {
+        let mut snapshot = fake::snapshot();
+        let target = &mut snapshot.targets[0];
+        target.is_universal = true;
+        target.installed = false;
+        fake::counted_with(Lang::Zh, snapshot).0
+    }
+
+    #[test]
+    fn a_universal_row_without_a_detected_reader_is_selected_like_any_other() {
+        let mut app = app_with_universal();
+        assert_eq!(app.selected_targets, vec!["claude_code".to_string()]);
+        assert_eq!(app.current_target().map(|t| t.installed), Some(false));
+
+        app.on_key(key(KeyCode::Char('x')));
+
+        assert_eq!(app.selected_targets, vec!["claude_code".to_string()]);
+        assert_eq!(app.status, None, "nothing to refuse");
+    }
+
+    /// Global mode without an owner: Space says which agents would make the
+    /// directory usable, in the status line as on the row.
+    #[test]
+    fn space_on_the_universal_row_without_an_owner_names_the_agents_it_needs() {
+        let mut snapshot = fake::snapshot();
+        let kiro = &mut snapshot.targets[1];
+        kiro.is_universal = true;
+        kiro.member_names = vec!["Cline".to_string(), "Warp".to_string()];
+        kiro.unavailable = Some(Unavailable::UniversalNeedsOwner);
+        let mut app = fake::counted_with(Lang::Zh, snapshot).0;
+        app.on_key(key(KeyCode::Down));
+        assert_eq!(
+            app.current_target().map(|t| t.id.clone()),
+            Some("kiro".to_string())
+        );
+
+        app.on_key(key(KeyCode::Char(' ')));
+
+        assert_eq!(app.selected_targets, vec!["claude_code".to_string()]);
+        let status = app.status.expect("the refusal");
+        assert!(status.text.contains("Cline 或 Warp"), "{}", status.text);
+    }
+
+    fn duplicate(skill: &str, own: &str) -> Warning {
+        Warning::Duplicate(DuplicateWarning {
+            skill_id: skill.to_string(),
+            reader_key: "codex".to_string(),
+            reader_name: "Codex".to_string(),
+            own_target_id: own.to_string(),
+        })
+    }
+
+    /// A plan preview over the changeset, with `warnings` on its one batch.
+    fn changeset_preview(warnings: Vec<Warning>) -> Modal {
+        Modal::Preview {
+            preview: Preview {
+                batches: vec![BatchPreview {
+                    target_id: "claude_code".to_string(),
+                    warnings,
+                    ..BatchPreview::default()
+                }],
+            },
+            pending: Pending::Changeset(vec![crate::changeset::Batch {
+                target_id: "claude_code".to_string(),
+                deploy_keys: vec!["claude_code".to_string()],
+                member_keys: vec!["claude_code".to_string()],
+                add: vec!["skill-brainstorming".to_string()],
+                remove: Vec::new(),
+            }]),
+            view: ScrollView::new(),
+        }
+    }
+
+    /// `D`: every duplicate is dropped from the changeset — a deployed copy
+    /// gets a `Remove`, a copy the changeset was about to add is no longer
+    /// added — and the preview is made again from the result. Nothing runs.
+    #[test]
+    fn d_in_a_changeset_preview_drops_every_duplicate_and_replans() {
+        let (mut app, calls) = counted_with_preset();
+        let kiro = app.snapshot.targets[1].clone();
+        let brainstorming = app.snapshot.skills[0].clone();
+        app.changeset.toggle(&brainstorming, &[&kiro]);
+        assert_eq!(
+            app.changeset.pending("kiro", "skill-brainstorming"),
+            Some(Op::Add)
+        );
+        app.modal = Some(changeset_preview(vec![
+            duplicate("skill-code-review", "claude_code"),
+            duplicate("skill-brainstorming", "kiro"),
+        ]));
+
+        app.on_key(key(KeyCode::Char('D')));
+
+        assert_eq!(
+            app.changeset.pending("claude_code", "skill-code-review"),
+            Some(Op::Remove),
+            "a deployed copy is removed"
+        );
+        assert_eq!(
+            app.changeset.pending("kiro", "skill-brainstorming"),
+            None,
+            "a copy that was only pending an Add is simply not added"
+        );
+        assert_eq!(calls.preview.get(), 1, "made again from the changeset");
+        assert_eq!(calls.execute.get(), 0);
+        assert!(
+            app.take_job().is_none(),
+            "D changes the plan, it does not run it"
+        );
+        let (_, pending) = preview_of(&app);
+        let Pending::Changeset(batches) = pending else {
+            panic!("a changeset preview")
+        };
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].remove, vec!["skill-code-review".to_string()]);
+    }
+
+    /// A preset does not go through the changeset: its preview shows the
+    /// warnings, and `D` is no key there.
+    #[test]
+    fn d_in_a_preset_preview_changes_nothing() {
+        let (mut app, calls) = counted_with_preset();
+        focus_preset(&mut app, "p1");
+        app.on_key(key(KeyCode::Char('d')));
+        if let Some(Modal::Preview { preview, .. }) = &mut app.modal {
+            preview.batches[0]
+                .warnings
+                .push(duplicate("skill-brainstorming", "claude_code"));
+        }
+        let before = format!("{:?}", app.modal);
+
+        app.on_key(key(KeyCode::Char('D')));
+
+        assert!(app.changeset.is_empty());
+        assert_eq!(calls.preset_preview.get(), 1, "not made again");
+        assert_eq!(calls.preview.get(), 0, "and not as a changeset either");
+        assert_eq!(
+            format!("{:?}", app.modal),
+            before,
+            "the same plan is still showing"
+        );
+        assert!(app.take_job().is_none());
+    }
+
+    /// With nothing to dedupe, `D` is no key at all.
+    #[test]
+    fn d_without_duplicates_leaves_the_plan_alone() {
+        let (mut app, calls) = counted_with_preset();
+        app.on_key(key(KeyCode::Tab));
+        app.on_key(key(KeyCode::Char(' ')));
+        app.on_key(key(KeyCode::Char('a')));
+        let before = app.changeset.counts();
+
+        app.on_key(key(KeyCode::Char('D')));
+
+        assert_eq!(app.changeset.counts(), before);
+        assert_eq!(calls.preview.get(), 1, "not made again");
+        assert!(matches!(app.modal, Some(Modal::Preview { .. })));
+        assert!(app.take_job().is_none());
+        // Still only the Antigravity kind of warning: nothing `D` acts on.
+        let mut app = app_with_universal();
+        app.modal = Some(changeset_preview(vec![Warning::UniversalLinks]));
+        app.on_key(key(KeyCode::Char('D')));
+        assert!(matches!(app.modal, Some(Modal::Preview { .. })));
+        assert!(app.take_job().is_none());
     }
 }

@@ -13,9 +13,10 @@ use super::{
     conflicts_of, display_path, library_rows, load_last_targets, merged_keys, preset_batches,
     presets, project_write_mode, record_error, resolve_targets, save_last_targets, settings_key,
     sync_mode, target_label, unavailable, Backend, Batch, BatchPreview, ExecutePlan, ModeInfo,
-    Outcome, PlannedRemoval, PresetRequest, Preview, NO_AGENTS,
+    Outcome, PlannedRemoval, PresetRequest, Preview, Warning, DEPLOY_OPTIONS, NO_AGENTS,
 };
-use crate::model::{DeployedCell, LinkKind, ProjectOnlyRow, Snapshot, TargetRow};
+use crate::model::{DeployedCell, LinkKind, ProjectOnlyRow, Snapshot, TargetRow, Unavailable};
+use crate::universal;
 
 pub struct ProjectBackend {
     store: Arc<SkillStore>,
@@ -52,7 +53,7 @@ impl Backend for ProjectBackend {
         // One entry per copy, including the ones in a `*-disabled` slot.
         let variants = project_cmd::get_project_skills_internal(store, record.id.clone())?;
 
-        let targets: Vec<TargetRow> = groups
+        let mut targets: Vec<TargetRow> = groups
             .iter()
             .map(|group| {
                 let row = rows.iter().find(|row| row.key == group.key);
@@ -82,6 +83,22 @@ impl Backend for ProjectBackend {
                 }
             })
             .collect();
+        // M6: `.agents/skills` is read by convention, so writing it does not
+        // depend on which of its readers this machine has. It is selectable
+        // with none of them detected; readers the user disabled still refuse.
+        let universal_id = universal::project_universal(Path::new(&record.path), &targets);
+        if let Some(target) = targets
+            .iter_mut()
+            .find(|target| Some(&target.id) == universal_id.as_ref())
+        {
+            target.is_universal = true;
+            target.selectable = target.enabled;
+            target.unavailable = if target.enabled {
+                None
+            } else {
+                Some(Unavailable::Disabled)
+            };
+        }
 
         let library = store.get_all_skills()?;
         let tags = store.get_tags_map()?;
@@ -173,13 +190,14 @@ impl Backend for ProjectBackend {
                 }
             }
             if !batch.add.is_empty() {
-                match workspace_ops::deploy_to_project(
+                match workspace_ops::deploy_to_project_with(
                     store,
                     &self.record.id,
                     &batch.add,
                     None,
                     &batch.deploy_keys,
                     false,
+                    DEPLOY_OPTIONS,
                 ) {
                     Ok(report) => {
                         for id in &batch.add {
@@ -233,13 +251,14 @@ impl Backend for ProjectBackend {
         }
 
         if req.deploy {
-            match workspace_ops::deploy_to_project(
+            match workspace_ops::deploy_to_project_with(
                 store,
                 &self.record.id,
                 &[],
                 Some(&req.preset_id),
                 &agents,
                 true,
+                DEPLOY_OPTIONS,
             ) {
                 Ok(report) => split_deploy_report(&mut preview, &report.targets),
                 // One conflict refuses the whole batch, and a refused report
@@ -251,13 +270,14 @@ impl Backend for ProjectBackend {
                         else {
                             continue;
                         };
-                        match workspace_ops::deploy_to_project(
+                        match workspace_ops::deploy_to_project_with(
                             store,
                             &self.record.id,
                             &[],
                             Some(&req.preset_id),
                             &target.deploy_keys,
                             true,
+                            DEPLOY_OPTIONS,
                         ) {
                             Ok(report) => fill_deploy_batch(batch, &report.targets),
                             Err(err) => record_error(batch, err),
@@ -265,6 +285,9 @@ impl Backend for ProjectBackend {
                     }
                 }
                 Err(err) => preview.fail_all(format!("{err:#}")),
+            }
+            for batch in &mut preview.batches {
+                note_universal_links(Some(&snapshot), batch);
             }
             return preview;
         }
@@ -317,13 +340,14 @@ impl Backend for ProjectBackend {
         // The calls the preview dry-ran, for real. A refusal refuses the whole
         // batch, before anything is written.
         let run = if req.deploy {
-            workspace_ops::deploy_to_project(
+            workspace_ops::deploy_to_project_with(
                 store,
                 &self.record.id,
                 &[],
                 Some(&req.preset_id),
                 &agents,
                 false,
+                DEPLOY_OPTIONS,
             )
             .map(|report| (report, "created"))
         } else {
@@ -387,17 +411,19 @@ impl ProjectBackend {
         };
 
         if !batch.add.is_empty() {
-            match workspace_ops::deploy_to_project(
+            match workspace_ops::deploy_to_project_with(
                 store,
                 &self.record.id,
                 &batch.add,
                 None,
                 &batch.deploy_keys,
                 true,
+                DEPLOY_OPTIONS,
             ) {
                 Ok(report) => fill_deploy_batch(&mut preview, &report.targets),
                 Err(err) => record_error(&mut preview, err),
             }
+            note_universal_links(snapshot, &mut preview);
         }
 
         if !batch.remove.is_empty() {
@@ -484,6 +510,27 @@ fn member_id(store: &SkillStore, preset_id: &str, name: &str) -> String {
         .unwrap_or_else(|| name.to_string())
 }
 
+/// M6: a universal directory that would get links says so (#653). Antigravity
+/// reads `.agents/skills` but loads only copies, so these links are for the
+/// other readers; the directory is written as links precisely when no usable
+/// Antigravity is around, which is what the write mode already says.
+fn note_universal_links(snapshot: Option<&Snapshot>, batch: &mut BatchPreview) {
+    let Some(target) = snapshot.and_then(|snapshot| snapshot.target(&batch.target_id)) else {
+        return;
+    };
+    let antigravity_reads = target
+        .member_keys
+        .iter()
+        .any(|key| key == app_lib::core::sync_engine::ANTIGRAVITY);
+    if target.is_universal
+        && antigravity_reads
+        && !batch.creates.is_empty()
+        && batch.write_mode == crate::model::SyncModeLabel::Symlink
+    {
+        batch.warnings.push(Warning::UniversalLinks);
+    }
+}
+
 /// What the API says of a preset without members, so the preview says it too.
 fn preset_empty(store: &SkillStore, preset_id: &str) -> String {
     let name = store
@@ -557,14 +604,15 @@ fn category_of(key: &str, infos: &[ToolInfo]) -> app_lib::core::tool_adapters::T
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
     use std::fs;
 
     use app_lib::core::skill_store::SkillRecord;
-    use app_lib::core::tool_adapters::{CustomToolDef, ToolCategory};
+    use app_lib::core::tool_adapters::{self, CustomToolDef, ToolCategory, UNIVERSAL_SKILLS_DIR};
     use app_lib::core::workspace_ops;
     use tempfile::{tempdir, TempDir};
 
-    use crate::model::Cell;
+    use crate::model::{target_display_order, Cell, SyncModeLabel, Unavailable};
 
     struct Fx {
         tmp: TempDir,
@@ -1359,5 +1407,200 @@ mod tests {
         assert!(outcome.done.is_empty());
         assert!(!fx.repo.join(".a").exists());
         assert!(!fx.repo.join(".b").exists());
+    }
+
+    // ── M6: the universal `.agents/skills` directory ─────────────────────────
+
+    /// The snapshot's row for `.agents/skills`: the group of every built-in
+    /// agent that reads it, none of which the fixture installs.
+    fn universal_row(snapshot: &Snapshot) -> &TargetRow {
+        snapshot
+            .targets
+            .iter()
+            .find(|target| target.is_universal)
+            .expect("the universal row")
+    }
+
+    fn universal_batch(target: &TargetRow) -> Batch {
+        Batch {
+            target_id: target.id.clone(),
+            deploy_keys: vec![target.id.clone()],
+            member_keys: target.member_keys.clone(),
+            add: vec!["skill-demo".to_string()],
+            remove: Vec::new(),
+        }
+    }
+
+    fn execute(backend: &ProjectBackend, batch: Batch) -> Outcome {
+        backend.execute(&ExecutePlan {
+            batches: vec![batch],
+            force_remove_targets: Default::default(),
+        })
+    }
+
+    /// U3: `.agents/skills` is listed first and selectable although no agent
+    /// that reads it is installed, and a deploy lands in
+    /// `<repo>/.agents/skills`. The CLI's call, without the option, still
+    /// refuses the directory when no reader is detected.
+    #[test]
+    fn the_universal_directory_is_selectable_and_deployable_without_a_reader() {
+        let fx = fixture();
+        let snapshot = fx.snapshot();
+        let universal = universal_row(&snapshot);
+        assert_eq!(universal.dir, fx.repo.join(".agents/skills"));
+        assert_eq!(universal.dir_label, ".agents/skills");
+        assert!(universal.member_keys.contains(&"warp".to_string()));
+        assert!(universal.member_keys.contains(&"antigravity".to_string()));
+        assert!(universal.selectable);
+        assert_eq!(universal.unavailable, None);
+        assert!(
+            universal.extra_readers.is_empty(),
+            "project mode lists the readers it has"
+        );
+        // First in the pane, whatever this machine has installed.
+        let order = target_display_order(&snapshot.targets);
+        assert_eq!(&snapshot.targets[order[0]].id, &universal.id);
+
+        if !universal.installed {
+            let err = workspace_ops::deploy_to_project(
+                &fx.store,
+                &fx.record.id,
+                &["demo".to_string()],
+                None,
+                &[universal.id.clone()],
+                true,
+            )
+            .unwrap_err();
+            assert!(format!("{err:#}").contains("not installed"), "{err}");
+        }
+
+        let backend = fx.backend();
+        let preview = backend.preview(std::slice::from_ref(&universal_batch(universal)));
+        assert!(!preview.batches[0].is_blocked(), "{:?}", preview.batches[0]);
+        assert_eq!(preview.batches[0].creates.len(), 1);
+        let outcome = execute(&backend, universal_batch(universal));
+
+        assert_eq!(outcome.failed, None, "{outcome:?}");
+        assert_eq!(
+            outcome.done,
+            vec![(universal.id.clone(), "skill-demo".to_string())]
+        );
+        assert!(fx.repo.join(".agents/skills/demo/SKILL.md").is_file());
+        let after = fx.snapshot();
+        assert_eq!(after.deployed_count(&universal.id), 1);
+    }
+
+    /// Readers the user disabled refuse the directory, option or not: the
+    /// row cannot be selected and a deploy through the backend is refused.
+    #[test]
+    fn a_universal_directory_whose_readers_are_disabled_is_not_selectable() {
+        let fx = fixture();
+        let readers: Vec<String> = tool_adapters::default_tool_adapters()
+            .into_iter()
+            .filter(|adapter| adapter.project_relative_skills_dir() == UNIVERSAL_SKILLS_DIR)
+            .map(|adapter| adapter.key)
+            .collect();
+        tool_service::set_disabled_tools(&fx.store, &readers).unwrap();
+        let snapshot = fx.snapshot();
+        let universal = universal_row(&snapshot);
+        assert!(!universal.selectable);
+        assert_eq!(universal.unavailable, Some(Unavailable::Disabled));
+
+        let outcome = execute(&fx.backend(), universal_batch(universal));
+
+        let (_, message) = outcome.failed.expect("refused");
+        assert!(message.contains("disabled"), "{message}");
+        assert!(outcome.done.is_empty());
+        assert!(!fx.repo.join(".agents").exists());
+    }
+
+    /// M6 2.4: with no usable Antigravity around, `.agents/skills` gets the
+    /// configured links, and the preview says Antigravity would not load
+    /// them. With Antigravity usable the plan is copies, and nothing is said.
+    #[test]
+    fn the_preview_warns_about_the_links_antigravity_would_not_load() {
+        let fx = fixture();
+        tool_service::set_disabled_tools(&fx.store, &["antigravity".to_string()]).unwrap();
+        let snapshot = fx.snapshot();
+        let preview = fx
+            .backend()
+            .preview(std::slice::from_ref(&universal_batch(universal_row(
+                &snapshot,
+            ))));
+        assert_eq!(preview.batches[0].write_mode, SyncModeLabel::Symlink);
+        assert_eq!(preview.batches[0].warnings, vec![Warning::UniversalLinks]);
+
+        // Usable: a path override counts as installed, and it is enabled again.
+        tool_service::set_disabled_tools(&fx.store, &[]).unwrap();
+        let global = fx.tmp.path().join("antigravity-global");
+        tool_service::set_custom_tool_paths(
+            &fx.store,
+            &HashMap::from([(
+                "antigravity".to_string(),
+                global.to_string_lossy().to_string(),
+            )]),
+        )
+        .unwrap();
+        let snapshot = fx.snapshot();
+        let preview = fx
+            .backend()
+            .preview(std::slice::from_ref(&universal_batch(universal_row(
+                &snapshot,
+            ))));
+        assert_eq!(preview.batches[0].write_mode, SyncModeLabel::Copy);
+        assert!(
+            preview.batches[0].warnings.is_empty(),
+            "{:?}",
+            preview.batches[0]
+        );
+
+        // Another directory's links are nobody's problem.
+        let plain = batch("test_agent", &["skill-demo"], &[]);
+        let preview = fx.backend().preview(std::slice::from_ref(&plain));
+        assert!(preview.batches[0].warnings.is_empty());
+    }
+
+    /// The preset preview says the same thing, on the universal directory's
+    /// batch only, and only when something is created there.
+    #[test]
+    fn a_preset_deploy_into_the_universal_directory_carries_the_link_warning() {
+        let fx = preset_fixture();
+        tool_service::set_disabled_tools(&fx.store, &["antigravity".to_string()]).unwrap();
+        let backend = fx.backend();
+        let universal = universal_row(&fx.snapshot()).id.clone();
+
+        let preview = backend.preset_preview(&fx.request(true, &[&universal, "agent_a"]));
+
+        let universal_batch = preview
+            .batches
+            .iter()
+            .find(|batch| batch.target_id == universal)
+            .unwrap();
+        assert_eq!(universal_batch.creates.len(), 2);
+        assert_eq!(universal_batch.warnings, vec![Warning::UniversalLinks]);
+        assert!(
+            preview
+                .batches
+                .iter()
+                .filter(|batch| batch.target_id == "agent_a")
+                .all(|batch| batch.warnings.is_empty()),
+            "another directory's links are nobody's problem: {:?}",
+            preview.batches
+        );
+
+        // Deployed for real, into `.agents/skills`.
+        backend
+            .preset_execute(&fx.request(true, &[&universal]), false)
+            .failed
+            .is_none()
+            .then_some(())
+            .expect("deployed");
+        assert!(fx.repo.join(".agents/skills/one").exists());
+        // An undeploy creates nothing, so it has nothing to say.
+        let preview = backend.preset_preview(&fx.request(false, &[&universal]));
+        assert!(preview
+            .batches
+            .iter()
+            .all(|batch| batch.warnings.is_empty()));
     }
 }

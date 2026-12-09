@@ -627,12 +627,34 @@ pub fn deploy_to_project(
     agents: &[String],
     dry_run: bool,
 ) -> anyhow::Result<ProjectDeploymentReport> {
+    deploy_to_project_with(
+        store,
+        reference,
+        references,
+        preset,
+        agents,
+        dry_run,
+        project_cmd::ProjectDeployOptions::default(),
+    )
+}
+
+/// [`deploy_to_project`] with options for the agent check of the plan. The
+/// CLI and the app use the default; sk-tui relaxes it for `.agents/skills`.
+pub fn deploy_to_project_with(
+    store: &SkillStore,
+    reference: &str,
+    references: &[String],
+    preset: Option<&str>,
+    agents: &[String],
+    dry_run: bool,
+    opts: project_cmd::ProjectDeployOptions,
+) -> anyhow::Result<ProjectDeploymentReport> {
     let record = resolve_project(store, reference)?;
     let (skills, preset_name) = project_skill_selection(store, references, preset)?;
     let skill_ids: Vec<String> = skills.iter().map(|skill| skill.id.clone()).collect();
     let agents = dedup_keys(agents);
 
-    let plan = project_cmd::plan_project_deploy(store, &record.id, &skill_ids, &agents)
+    let plan = project_cmd::plan_project_deploy_with(store, &record.id, &skill_ids, &agents, opts)
         .map_err(map_app_err)?;
     if let Some(conflict) = project_cmd::project_deploy_conflicts(&plan) {
         return Err(map_app_err(conflict));

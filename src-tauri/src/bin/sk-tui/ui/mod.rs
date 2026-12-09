@@ -16,15 +16,12 @@ use ratatui::Frame;
 
 use crate::app::{App, Modal, Pending};
 use crate::backend::{home_label, ModeInfo};
-use crate::i18n::{tr, trf, Key};
-use crate::model::SyncModeLabel;
+use crate::i18n::{tr, trf, Key, Lang};
+use crate::model::{SyncModeLabel, TargetRow};
 
 /// Below this the panes cannot show anything useful.
 pub const MIN_WIDTH: u16 = 60;
 pub const MIN_HEIGHT: u16 = 15;
-
-/// One Targets row: the directory, then the agents that read it.
-pub const TARGET_ROW_HEIGHT: u16 = 2;
 
 pub fn render(frame: &mut Frame<'_>, app: &App) {
     let area = frame.area();
@@ -70,6 +67,8 @@ pub fn render(frame: &mut Frame<'_>, app: &App) {
             app,
             preview,
             preset_heading(app, pending).as_deref(),
+            // `D` changes the changeset, which a preset never goes through.
+            matches!(pending, Pending::Changeset(_)),
             view,
         ),
         Some(Modal::ConfirmForce {
@@ -276,6 +275,110 @@ pub fn spread(left: &str, right: &str, width: usize) -> String {
     format!("{left}{}{right}", " ".repeat(padding))
 }
 
+/// `text` broken into lines of at most `max` columns, for a popup that
+/// shows notes whole. Greedy, like anywhere else: at the last space when
+/// the line has one, and otherwise between any two characters (text without
+/// spaces, such as Chinese). Closing punctuation never starts a line — it
+/// comes along with the word or character before it — and a single word
+/// wider than the line is cut where it overflows. Nothing is lost.
+pub fn wrap(text: &str, max: usize) -> Vec<String> {
+    const CLOSERS: &str = "）)，。；：、》」』";
+    let max = max.max(1);
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut line_width = 0;
+    // Byte offset in `line` of its last space, where a break may fall.
+    let mut space_at: Option<usize> = None;
+    for ch in text.chars() {
+        let width = display_width(&ch.to_string());
+        if ch.is_whitespace() && line.is_empty() {
+            // No line starts with the space a break left behind.
+            continue;
+        }
+        if line_width + width > max {
+            let ends_in_word = line.chars().next_back().is_some_and(is_word_char);
+            let break_at = match space_at {
+                // Punctuation sticks to what precedes it: after a word, the
+                // word moves whole, so the break is the space before it.
+                Some(at) if !CLOSERS.contains(ch) || ends_in_word => Some(at),
+                _ => None,
+            };
+            let tail = match break_at {
+                Some(at) => {
+                    let (head, tail) = line.split_at(at);
+                    lines.push(head.trim_end().to_string());
+                    tail.trim_start().to_string()
+                }
+                None if CLOSERS.contains(ch) && line.chars().count() > 1 => {
+                    match cut_before_closer(&line) {
+                        // A character (Chinese, typically) or a word comes along.
+                        Some(split) => {
+                            let tail = line.split_off(split);
+                            lines.push(std::mem::take(&mut line));
+                            tail
+                        }
+                        None => std::mem::take(&mut line),
+                    }
+                }
+                None => std::mem::take(&mut line),
+            };
+            line = tail;
+            line_width = display_width(&line);
+            space_at = None;
+            // One word wider than the line is cut where it overflows.
+            if line_width + width > max {
+                lines.push(std::mem::take(&mut line));
+                line_width = 0;
+            }
+            if ch.is_whitespace() && line.is_empty() {
+                continue;
+            }
+        }
+        if ch.is_whitespace() {
+            space_at = Some(line.len());
+        }
+        line.push(ch);
+        line_width += width;
+    }
+    if !line.is_empty() {
+        lines.push(line.trim_end().to_string());
+    }
+    lines
+}
+
+/// The characters of a word or a number, which are never split from the
+/// punctuation that follows them.
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || matches!(ch, '#' | '.' | '_')
+}
+
+/// Where to cut `line` so that the closing punctuation after it does not
+/// start the next line: before the word that ends the line, or before its
+/// last character when no word does. `None` when the line is one word, which
+/// then ends the line and takes its chances.
+fn cut_before_closer(line: &str) -> Option<usize> {
+    let last_len = line.chars().next_back().map_or(0, |ch| ch.len_utf8());
+    let before_last = line.len() - last_len;
+    if !line[before_last..]
+        .chars()
+        .next()
+        .is_some_and(|ch| is_word_char(ch))
+    {
+        return Some(before_last);
+    }
+    line.rfind(|ch: char| !is_word_char(ch))
+        .map(|at| at + line[at..].chars().next().map_or(0, char::len_utf8))
+}
+
+/// Why the global `~/.agents/skills` cannot be selected, naming the agents
+/// that would make it usable: the ones that have it as their own directory.
+pub fn universal_needs_owner(lang: Lang, target: &TargetRow) -> String {
+    let names = target
+        .member_names
+        .join(&format!(" {} ", tr(lang, Key::UniversalOr)));
+    trf(lang, Key::UniversalNeedsOwner, &[("agents", &names)])
+}
+
 /// The slice of a list that is on screen. `scroll` is moved as little as
 /// possible to keep the cursor visible, and stored back for the next frame.
 pub fn visible_window(
@@ -326,6 +429,7 @@ pub(crate) mod tests {
     use ratatui::buffer::Buffer;
     use ratatui::Terminal;
 
+    use super::{display_width, wrap};
     use crate::app::App;
     use crate::i18n::{Key, Lang};
 
@@ -406,6 +510,49 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn wrap_breaks_at_spaces_and_between_characters_without_them() {
+        assert_eq!(wrap("hello world foo", 5), ["hello", "world", "foo"]);
+        assert_eq!(wrap("hello world foo", 8), ["hello", "world", "foo"]);
+        assert_eq!(wrap("one line", 80), ["one line"]);
+        assert_eq!(wrap("   ", 80), Vec::<String>::new());
+        // Chinese breaks anywhere; a word in it is kept whole.
+        let text = "未检测到读取方 agent，仍可部署";
+        let lines = wrap(text, 10);
+        assert_eq!(lines, ["未检测到读", "取方", "agent，仍", "可部署"]);
+        for line in &lines {
+            assert!(display_width(line) <= 10, "{line:?}");
+        }
+        assert_eq!(lines.join(" ").replace(' ', ""), text.replace(' ', ""));
+    }
+
+    #[test]
+    fn wrap_never_starts_a_line_with_closing_punctuation_and_cuts_long_words() {
+        // The number before the bracket comes along with it.
+        assert_eq!(
+            wrap("链接（#653）。现在", 10),
+            ["链接（", "#653）。现", "在"]
+        );
+        assert_eq!(wrap("（v1.2）x", 6), ["（", "v1.2）", "x"]);
+        // A Chinese character before its full stop comes along.
+        assert_eq!(
+            wrap("不加载指向工作区外的链。现在", 10),
+            ["不加载指向", "工作区外的", "链。现在",]
+        );
+        // A word before its comma moves whole, to the space before it.
+        assert_eq!(wrap("abc skill，x", 9), ["abc", "skill，x"]);
+        // A line that is one word ends before the punctuation regardless.
+        assert_eq!(wrap("abskill，x", 8), ["abskill", "，x"]);
+        // One word wider than the line.
+        assert_eq!(wrap("abcdefghij", 4), ["abcd", "efgh", "ij"]);
+        assert_eq!(
+            wrap("supercalifragilisticexpialidocious!", 10),
+            ["supercalif", "ragilistic", "expialidoc", "ious!"]
+        );
+        // A line of one column still takes one character at a time.
+        assert_eq!(wrap("ab cd", 1), ["a", "b", "c", "d"]);
+    }
+
+    #[test]
     fn the_help_modal_lists_the_keys() {
         for lang in [Lang::Zh, Lang::En] {
             let mut app = crate::backend::fake::app(lang);
@@ -420,6 +567,11 @@ pub(crate) mod tests {
             assert!(text.contains("PgUp"), "{text}");
             assert!(text.contains("Presets"), "{text}");
             assert!(text.contains("PgDn"), "{text}");
+            assert!(
+                text.contains(crate::i18n::tr(lang, Key::HelpRowDedupe)),
+                "{}",
+                text
+            );
         }
     }
 }

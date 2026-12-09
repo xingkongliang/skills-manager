@@ -192,6 +192,29 @@ M4 和 M5 中所有调用 `workspace_ops::deploy_to_project` 的地方，都改�
 
 ## 验收标准
 
-- [ ] 测试通过；CLI 的测试和黄金对比（M1 的脚本）结果不变。
-- [ ] `git diff feat/sk-tui -- src-tauri/src/commands/projects.rs` 只包含：新增 `ProjectDeployOptions`、拆出 `plan_project_deploy_with` 和 `ensure_deploy_row_usable`、新增测试。
-- [ ] 手动验证：在一台没有安装 Cline、Warp 和 Antigravity 的机器上（或者在测试 HOME 中），在一个仓库里用 sk-tui 部署到 `.agents/skills`，可以成功。同样的操作用 CLI（`projects deploy … --agent cline`）仍然报 “Agent is not installed”。
+- [x] 测试通过；CLI 的测试和黄金对比（M1 的脚本）结果不变。
+- [x] `git diff feat/sk-tui -- src-tauri/src/commands/projects.rs` 只包含：新增 `ProjectDeployOptions`、拆出 `plan_project_deploy_with` 和 `ensure_deploy_row_usable`、新增测试。
+- [x] 手动验证：在一台没有安装 Cline、Warp 和 Antigravity 的机器上（或者在测试 HOME 中），在一个仓库里用 sk-tui 部署到 `.agents/skills`，可以成功。同样的操作用 CLI（`projects deploy … --agent cline`）仍然报 “Agent is not installed”。
+
+### 验收记录（2026-12-09，M6 实现）
+
+与 M4、M5 一样在功能分支上开发，尚未提 PR。在 CNB 开发环境的 Linux 容器里验证：这台机器没有安装 Cline、Warp、Antigravity 和 GitLab Duo（`~/.cline`、`~/.warp`、`~/.gemini`、`~/.gitlab` 都不存在），正好是验收要求的那台机器。全程使用隔离的 HOME。
+
+- 测试：`cargo test --bin sk-tui` 137 个全过（M5 时 104 个，M6 新增 33 个：U1/U2 在 `universal::tests`，U3 在 `backend::project::tests::the_universal_directory_is_selectable_and_deployable_without_a_reader`，U4/U5 在 `backend::global::tests::the_universal_directory_is_listed_first_when_an_owner_is_installed` / `…_needs_an_installed_and_enabled_owner`，另有 `D` 的状态机测试、`changeset::set_off`、显示排序、三种行的渲染、`wrap`、预览里的提示和页脚 `D`，以及全局模式下 `D` 之后真正执行的端到端测试 `d_drops_the_readers_own_copy_and_the_plan_runs_without_the_duplicate`）。lib 的 `project_plan_tests` 27 个全过：新增 L1–L3 对应 `an_undetected_universal_directory_passes_only_with_the_option_and_never_when_disabled`、`an_undetected_universal_directory_deploys_with_the_option`、`a_universal_directory_whose_readers_are_all_disabled_stays_refused`，原有 24 个未修改。CLI 25 个全过。lib 整体 713 过、7 忽略、1 失败，失败的是 `cli_bridge::tests::a_bridge_that_cannot_be_invalidated_blocks_the_publish`，在未改动的工作树上同样失败（stash 后验证过），与本次改动无关。
+- 黄金对比：M1 的脚本，另加两条 `projects deploy … --agent cline` 和 `--agent warp --dry-run`（正是本次改动的路径），对比改动前后的 CLI：`GOLDEN: IDENTICAL`，两条新命令在前后都报 `Agent is not installed: cline` / `: warp`。
+- `git diff -- src-tauri/src/commands/projects.rs`：`ProjectDeployOptions`、`plan_project_deploy` 改为包装、`plan_project_deploy_with`（原函数体）、`is_universal_dir`、`ensure_deploy_row_usable`、三个新测试；错误文案逐字未变。
+- 真终端：`scripts/ci-verify-m6.sh`（与 M4/M5 的脚本同一套 pty 驱动，160×34，`RESULT: M6 acceptance PASS`）：
+  - P（项目模式）：Targets 栏第一行 `▸ [ ] ★ .agents/skills (universal)`，第二行 `Antigravity/Cline/Warp/GitLab Duo`，第三行灰色 `No reader agent detected; deploying still works`（pane 宽 48，折成两行）。`x`、Tab、Space、`a`：预览里有 `+ alpha → <repo>/.agents/skills/alpha [link]` 和 #653 的提示；Enter 后 `<repo>/.agents/skills/alpha` 是指向库的链接，`projects show` 列出 alpha。随后 CLI `projects deploy <repo> beta --agent cline` 仍然报 `Agent is not installed: cline`，什么都没写。
+  - G1（全局，没有 owner）：这一行带 `·`，排在 Claude Code、Codex、自定义 agent 之后、其他不可用行之前；第三行折成 `The global ~/.agents/skills needs Cline` / `or Warp installed and enabled`。光标移过去按 Space，状态栏整句显示同样的原因。
+  - G2（全局，cline/warp 指向 `~/.agents/skills`，Codex 已装且 `~/.codex/skills` 里有 alpha）：`▸ [ ] ★ ~/.agents/skills (universal)`，第三行 `also read by: Codex`。只选它、勾 alpha、`a`：预览里有 `Codex will load alpha from both ~/.codex/skills and ~/.agents/skills.`，页脚有 `D drop duplicate copies`。按 `D` 后预览重新生成，多出 `~/.codex/skills (Codex)` 一组的 `− alpha`，页脚不再有 `D`。Enter 后 `Done +1 −1`：`~/.codex/skills/alpha` 没了，`~/.agents/skills/alpha` 在，CLI `skills list` 显示 alpha `deployed_to: ["cline", "warp"]`。
+- clippy（`-D warnings`）：`src/bin/sk-tui/`、`workspace_ops.rs`、`tool_adapters.rs` 零告警；`commands/projects.rs` 的新增代码零告警（该文件原有的 7 处告警未动）。rustfmt：`src/bin/sk-tui/` 干净；lib 文件只让新增代码符合 rustfmt，没有格式化既有代码。
+
+### 实现时决定的事项（与上文有出入，供 review）
+
+1. **“放在第一位”是在显示排序里做的**：`model::target_display_order` 先按可选与否排，组内通用目录靠前，其余保持 snapshot 顺序；没有调整 `snapshot.targets` 本身。这样“默认选中第一个可选 target”仍是 `.claude/skills` 这类既有行为，圆点顺序、记住的 targets 也不受影响。
+2. **`BatchPreview` 新增结构化的 `warnings: Vec<Warning>`**（`UniversalLinks`、`Duplicate(DuplicateWarning)`），文案没有写进 `notes: Vec<String>`：`D` 需要 `(own_target_id, skill_id)` 才能操作，而 backend 不知道界面语言，文案由 UI 用 `i18n` 生成。`notes` 保留不动（M4 的 preserved 提示）。
+3. **通用行是 2–4 行**：标题、读取方，第三行起是灰色说明（项目模式未检测到读取方的提示、全局模式的“也会读取：…”、没有 owner 时的原因），按 pane 宽度折行。`ui/targets.rs` 因此按行高计算滚动，其他行仍是 2 行。预览里的提示同样折行（`ui::wrap`：中文按字、英文按词，词和它后面的标点不拆开）。预览页脚的 `D` 提示是 `D 去掉重复副本` / `D drop duplicate copies`，完整说明在帮助页。
+4. **`global_universal` 识别通用目录有两条依据**：先按路径比较（`home.join(".agents/skills")` 与 target 的 `dir`，absolute 后比较，都存在时再 canonicalize）；找不到时，接受“定义为 `.agents/skills` 且没有路径覆盖的 adapter 实际解析到的目录”。原因：adapter 用 `dirs::home_dir()` 解析，和注入的 `home` 在测试里不是同一个（U5 按要求不设路径覆盖，否则永远识别不到）；生产里 `$HOME` 是软链接而目录还不存在时也会出现同样的分歧。`AgentFacts` 因此多了 `relative_skills_dir` 和 `has_path_override`。
+5. **#653 提示的判断**：通用行、该组 `member_keys` 含 `antigravity`、有新增项、预估写入方式为 symlink（即“Antigravity 未安装或已禁用”）。preset 预览（部署）同样带这条提示。
+6. **`D` 的语义**：对每条警告，在变更集中把 `(own_target_id, skill_id)` 置为 off（`Changeset::set_off`）：副本已在盘上就记 `Remove`，只是挂着 `Add` 就去掉那条 `Add`；然后重新生成预览。preset 预览里 `D` 无效，没有重复项时 `D` 也不做任何事。
+7. 新增 `scripts/ci-verify-m6.sh`（一次性验收脚本，做法同 M4/M5 的脚本）。

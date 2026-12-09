@@ -120,6 +120,15 @@ pub enum Key {
     HelpRowPresetDeploy,
     HelpRowPresetUndeploy,
     HelpRowPresetMembers,
+    UniversalTitle,
+    UniversalUndetected,
+    UniversalAlsoReadBy,
+    UniversalNeedsOwner,
+    UniversalOr,
+    PreviewUniversalLinks,
+    PreviewDuplicate,
+    PreviewDedupe,
+    HelpRowDedupe,
 }
 
 pub fn tr(lang: Lang, key: Key) -> &'static str {
@@ -308,6 +317,35 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         Key::HelpRowPresetMembers => (
             "v（Presets）      查看当前 preset 的成员",
             "v (Presets)       show the members of the current preset",
+        ),
+        // `{dir}` is the directory label.
+        Key::UniversalTitle => ("★ {dir}（通用）", "★ {dir} (universal)"),
+        Key::UniversalUndetected => (
+            "未检测到读取方 agent，仍可部署",
+            "No reader agent detected; deploying still works",
+        ),
+        // `{names}` are the extra readers, joined with ` / `.
+        Key::UniversalAlsoReadBy => ("也会读取：{names}", "also read by: {names}"),
+        // `{agents}` are the owners of the global directory, joined with `or`.
+        Key::UniversalNeedsOwner => (
+            "全局 ~/.agents/skills 需要 {agents} 已安装并启用",
+            "The global ~/.agents/skills needs {agents} installed and enabled",
+        ),
+        Key::UniversalOr => ("或", "or"),
+        Key::PreviewUniversalLinks => (
+            "Antigravity 不加载指向工作区外的链接（#653）。现在没有检测到可用的 Antigravity，所以按设置写入链接。如果以后要在 Antigravity 中使用这些 skill，需要移除后重新部署（届时会自动改为复制）。",
+            "Antigravity does not load links that point outside the workspace (#653). No usable Antigravity is detected now, so links are written as configured. To use these skills in Antigravity later, remove and redeploy them (they will then be copied).",
+        ),
+        // `{agent}` the reader, `{skill}` the skill, `{own}` its own directory,
+        // `{universal}` `~/.agents/skills`.
+        Key::PreviewDuplicate => (
+            "{agent} 会同时从 {own} 和 {universal} 加载 {skill}。",
+            "{agent} will load {skill} from both {own} and {universal}.",
+        ),
+        Key::PreviewDedupe => ("D 去掉重复副本", "D drop duplicate copies"),
+        Key::HelpRowDedupe => (
+            "D（预览）         去掉 agent 自己目录中与通用目录重复的 skill",
+            "D (preview)       drop the skills an agent would load from both its own directory and ~/.agents/skills",
         ),
     };
     match lang {
