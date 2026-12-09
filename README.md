@@ -106,7 +106,7 @@ scoop bucket add extras
 scoop install extras/skills-manager
 ```
 
-Every installer ships the CLI inside the app — see [Where the binary lives](#where-the-binary-lives).
+Every installer ships the CLI and the sk-tui terminal UI inside the app — see [Where the binary lives](#where-the-binary-lives).
 
 ## Quick Start
 
@@ -251,6 +251,8 @@ skills-manager-cli skills deploy my-skill --agent hermes-work
 
 At startup the app publishes a copy of its own CLI to `~/.skills-manager/bin/skills-manager-cli`, always matching the running app, so agents can find it without anything on your PATH. A `.version` stamp beside it is written only after the copy is verified and removed before each republish, so a copy that failed — a binary held open on Windows, say — is never presented as usable.
 
+`sk-tui` is published to the same directory the same way, with a stamp of its own (`.sk-tui.version`): each binary is verified and stamped separately, so one that fails to republish never leaves the other's stamp vouching for a bad copy. `sk-tui` refuses to run while its own stamp is missing, and says what fixes it — opening the app once.
+
 Putting the CLI on your *own* PATH, for typing commands yourself, is separate:
 
 ```bash
@@ -267,11 +269,87 @@ Official releases also publish standalone CLI binaries for macOS arm64/x64, Wind
 
 The CLI and desktop app share the same SQLite database and repository lock. The app's filesystem watcher normally refreshes after CLI metadata or deployment changes. If the app was suspended while a command ran, trigger one manual refresh.
 
+### Terminal UI (sk-tui)
+
+Run `sk-tui` in any directory to set up the skills of that workspace, or in your home directory to set up every agent's global skills — in a terminal UI. It calls the same Rust core as the CLI and the desktop app, so the library, presets and per-agent state stay in step.
+
+#### Install
+
+- **With the desktop app (recommended).** At start-up the desktop app publishes `sk-tui` and its CLI to `~/.skills-manager/bin/`, always matching the running app. Add that directory to your PATH and `sk-tui` runs on every platform:
+
+  ```bash
+  # macOS / Linux: in ~/.zshrc, ~/.bashrc, …
+  export PATH="$HOME/.skills-manager/bin:$PATH"
+  ```
+
+  On Windows, add `%USERPROFILE%\.skills-manager\bin` to the user `PATH` environment variable.
+
+  Open the desktop app once after installing or upgrading it: that is when the copy appears or is updated. If `sk-tui` reports that it "was not published completely", opening the app once fixes that too.
+
+  The Linux `.deb` and `.rpm` also install `sk-tui` to `/usr/bin/sk-tui`, which needs no PATH change.
+
+- **Without the desktop app** (a server, WSL). Download the `sk-tui-<platform>` asset from the [latest release](https://github.com/xingkongliang/skills-manager/releases/latest) — `sk-tui-Linux-x64`, `sk-tui-Linux-arm64`, `sk-tui-macOS-arm64`, `sk-tui-macOS-x64` or `sk-tui-Windows-x64.exe` — the same way as the CLI:
+
+  ```bash
+  mkdir -p ~/.local/bin && curl -L -o ~/.local/bin/sk-tui \
+    https://github.com/xingkongliang/skills-manager/releases/latest/download/sk-tui-Linux-x64
+  chmod +x ~/.local/bin/sk-tui
+  export PATH="$HOME/.local/bin:$PATH"
+  ```
+
+- **From source.**
+
+  ```bash
+  npm run tui:install
+  # equivalent to:
+  # cargo install --path src-tauri --bin sk-tui --locked --force
+  ```
+
+  This drops the binary at `~/.cargo/bin/sk-tui`.
+
+#### Use
+
+```bash
+cd your-repo && sk-tui       # this workspace's skills
+cd ~ && sk-tui               # every agent's global skills
+sk-tui --global              # the same, from any directory
+```
+
+The first run in a directory that is not a workspace yet asks whether to register it, and says what that creates: `.claude/skills` and `.claude/skills-disabled`, as in the desktop app. The directory then shows up in the desktop app's project list.
+
+`sk-tui` needs an interactive terminal; for scripts, use the CLI.
+
+| Key | Does |
+|-----|------|
+| `Space` | select a target, or add / remove the current skill from the changeset |
+| `a` | preview the pending changes as a plan, then run it |
+| `p` | presets: deploy or undeploy one for the selected targets |
+| `/` | search skills by name or description |
+| `?` | help, grouped by pane |
+| `q` | quit |
+
+The interface follows the desktop app's language setting; `--lang zh|en` overrides it.
+
+#### The shared `.agents/skills` directory
+
+`<workspace>/.agents/skills` is read by several agents — Antigravity, Cline, Warp and GitLab Duo — so configuring it once configures all of them. In a project it can be deployed to even when none of those agents is detected; in global mode, `~/.agents/skills` needs Cline or Warp installed and enabled.
+
+#### Safety
+
+Nothing is written until it has been previewed: selecting targets and skills only builds a changeset, `a` shows the plan, and `Enter` runs that plan. Removing a copy whose content the library does not have asks for a second confirmation. Copies or symlinks follow the **sync mode** in Settings, as everywhere else.
+
+Installing, updating and removing library skills, and editing presets, stay in the desktop app and the CLI.
+
+#### Running together with the desktop app
+
+`sk-tui` shares the same SQLite database and repository lock as the CLI, so [the notes above](#concurrent-use-with-the-desktop-app) apply to it unchanged.
+
 ### Build
 
 ```bash
 npm run tauri:build
 npm run cli:build
+npm run tui:build
 ```
 
 ## Troubleshooting
