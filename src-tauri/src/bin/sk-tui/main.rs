@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context as _};
 use app_lib::core::app_state;
+use app_lib::core::cli_bridge::{self, BridgeCopyStatus};
 use app_lib::core::skill_store::SkillStore;
 use clap::Parser;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
@@ -53,6 +54,26 @@ fn main() -> anyhow::Result<()> {
     // clap handles `--version` and exits here, which has to keep working: M8
     // runs `sk-tui --version` without a terminal to validate the bridge copy.
     let args = Args::parse();
+
+    // The desktop app publishes a copy of this binary to
+    // ~/.skills-manager/bin and stamps it once the copy is complete (M8). If
+    // this is that copy and the stamp does not vouch for it, the replace
+    // failed half-way and the file may be older than the app that tried to
+    // replace it: refuse it, as the manage-skills skill refuses an unstamped
+    // CLI. Nothing is opened before this, so the desktop language setting is
+    // not available yet: `--lang`, then LANG.
+    let exe = std::env::current_exe().context("failed to locate the running executable")?;
+    if cli_bridge::sk_tui_copy_status(&exe, env!("CARGO_PKG_VERSION"))
+        == BridgeCopyStatus::Unvouched
+    {
+        let lang = detect_lang(
+            args.lang.as_deref(),
+            None,
+            std::env::var("LANG").ok().as_deref(),
+        );
+        eprintln!("{}", tr(lang, Key::BridgeCopyUnvouched));
+        std::process::exit(2);
+    }
 
     let store = app_state::initialize_cli_store()?;
     let lang = detect_lang(

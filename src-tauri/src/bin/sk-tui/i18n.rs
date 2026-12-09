@@ -53,6 +53,7 @@ keys! {
     RefuseContainsHome,
     RefuseForbidden,
     UseGlobalHint,
+    BridgeCopyUnvouched,
     TerminalTooSmall,
     // Header and panes.
     HeaderGlobal,
@@ -271,6 +272,10 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         Key::UseGlobalHint => (
             "要配置全局 skill，请使用 --global，或在主目录中运行 sk-tui。",
             "To configure global skills, use --global, or run sk-tui from your home directory.",
+        ),
+        Key::BridgeCopyUnvouched => (
+            "这份 sk-tui（~/.skills-manager/bin/sk-tui）没有完整发布，或者来自旧版本的 Skills Manager，因此不会运行。请先打开一次 Skills Manager 桌面端，它会重新发布这份副本。",
+            "This sk-tui (~/.skills-manager/bin/sk-tui) was not published completely, or was left behind by an older Skills Manager, so it will not run. Open the Skills Manager desktop app once; it publishes this copy again.",
         ),
         Key::TerminalTooSmall => ("终端太小", "Terminal too small"),
         Key::HeaderGlobal => ("全局", "global"),

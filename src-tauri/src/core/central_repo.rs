@@ -1034,6 +1034,10 @@ mod tests {
         fs::create_dir_all(bridge.parent().unwrap()).unwrap();
         fs::write(&bridge, b"bin").unwrap();
         fs::write(bridge.with_file_name(".version"), b"1.0").unwrap();
+        // sk-tui's copy and stamp (M8) are republished the same way.
+        let sk_tui = format!("sk-tui{}", std::env::consts::EXE_SUFFIX);
+        fs::write(bridge.with_file_name(sk_tui), b"tui").unwrap();
+        fs::write(bridge.with_file_name(".sk-tui.version"), b"1.0").unwrap();
 
         let mut config = config_migrating(src.path(), &dst);
         let outcome = migrate_repo_if_needed(&mut config, &dst);
