@@ -13,8 +13,8 @@ use super::{
     conflicts_of, display_path, library_label, library_rows, load_last_targets, merged_keys,
     preset_batches, presets, project_write_mode, record_error, resolve_targets, save_last_targets,
     settings_key, sync_mode, target_label, unavailable, Backend, Batch, BatchPreview,
-    EnableRequest, ExecutePlan, ModeInfo, Outcome, PlannedRemoval, PresetRequest, Preview, Warning,
-    DEPLOY_OPTIONS, NO_AGENTS,
+    EnableRequest, ExecutePlan, ImportAction, ImportDone, ImportPlan, ImportRequest, ModeInfo,
+    Outcome, PlannedRemoval, PresetRequest, Preview, Warning, DEPLOY_OPTIONS, NO_AGENTS,
 };
 use crate::model::{DeployedCell, LinkKind, ProjectOnlyRow, Snapshot, TargetRow, Unavailable};
 use crate::universal;
@@ -127,6 +127,8 @@ impl Backend for ProjectBackend {
             .filter(|variant| !variant.in_center)
             .map(|variant| ProjectOnlyRow {
                 name: variant.name.clone(),
+                description: variant.description.clone(),
+                tags: variant.tags.clone(),
                 relative_path: variant.relative_path.clone(),
                 target_id: variant.agent.clone(),
                 path: PathBuf::from(&variant.path),
@@ -398,12 +400,57 @@ impl Backend for ProjectBackend {
         .map_err(|err| err.to_string())
     }
 
+    fn plan_import(&self, request: &ImportRequest) -> Result<ImportPlan, String> {
+        // The dry run decides; the refusal it would meet without `force`
+        // is kept, since that is what the user is asked to override.
+        let plan = project_cmd::plan_project_import(
+            self.store.as_ref(),
+            &self.record.id,
+            &request.relative_path,
+            &request.target_id,
+        )
+        .map_err(|err| err.to_string())?;
+        let refusal = project_cmd::project_import_refusal(&plan, false).map(|err| err.to_string());
+        Ok(ImportPlan {
+            action: import_action(&plan.action),
+            name: plan.name,
+            central_path: plan.central_path,
+            refusal,
+        })
+    }
+
+    fn run_import(&self, request: &ImportRequest, force: bool) -> Result<ImportDone, String> {
+        // Takes the library's lock itself, and plans again under it.
+        let done = project_cmd::import_project_skill_to_center_internal(
+            self.store.as_ref(),
+            self.record.id.clone(),
+            request.relative_path.clone(),
+            request.target_id.clone(),
+            force,
+        )
+        .map_err(|err| err.to_string())?;
+        Ok(ImportDone {
+            action: import_action(&done.action),
+            name: done.name,
+            central_path: done.central_path,
+        })
+    }
+
     fn load_last_targets(&self) -> Vec<String> {
         load_last_targets(self.store.as_ref(), &settings_key(&self.mode))
     }
 
     fn save_last_targets(&self, target_ids: &[String]) {
         save_last_targets(self.store.as_ref(), &settings_key(&self.mode), target_ids);
+    }
+}
+
+fn import_action(action: &project_cmd::ProjectImportAction) -> ImportAction {
+    use project_cmd::ProjectImportAction as Lib;
+    match action {
+        Lib::Create => ImportAction::Create,
+        Lib::Unchanged => ImportAction::Unchanged,
+        Lib::Overwrite => ImportAction::Overwrite,
     }
 }
 
@@ -688,6 +735,21 @@ mod tests {
     /// one library skill `demo`, and one registered workspace.
     fn fixture() -> Fx {
         let tmp = tempdir().unwrap();
+        let central = tmp.path().join("central/demo");
+        fixture_in(tmp, central)
+    }
+
+    /// The same, with `demo` under the library directory of an isolated
+    /// library: what the import tests need, since the library's metadata is
+    /// written next to its skills. The caller takes [`LIBRARY`] first.
+    fn library_fixture() -> (Fx, LibraryGuard) {
+        let tmp = tempdir().unwrap();
+        let library = LibraryGuard::new(tmp.path().join("center"));
+        let central = central_repo::skills_dir().join("demo");
+        (fixture_in(tmp, central), library)
+    }
+
+    fn fixture_in(tmp: TempDir, central: PathBuf) -> Fx {
         let store = Arc::new(SkillStore::new(&tmp.path().join("skills.db")).unwrap());
         tool_service::set_custom_tools(
             &store,
@@ -700,7 +762,6 @@ mod tests {
         )
         .unwrap();
 
-        let central = tmp.path().join("central/demo");
         write_skill(&central, "demo");
         store
             .insert_skill(&skill_record("skill-demo", "demo", &central))
@@ -1518,6 +1579,203 @@ mod tests {
             ..request
         };
         let err = backend.set_skill_enabled(&request).unwrap_err();
+        assert!(err.contains("not found"), "{err}");
+    }
+
+    // ── M7 O2: import a workspace-only skill ────────────────────────────────
+
+    /// The library under a temporary directory for one test. sk-tui's tests
+    /// cannot use the lib's `cfg(test)` override, and importing writes the
+    /// library, so this goes through the runtime override the CLI uses. The
+    /// setting is process-wide: tests that move the library take [`LIBRARY`]
+    /// first, so they do not move it under each other.
+    static LIBRARY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct LibraryGuard(PathBuf);
+
+    impl LibraryGuard {
+        fn new(path: PathBuf) -> Self {
+            central_repo::set_runtime_base_dir_override(Some(path.clone()));
+            Self(path)
+        }
+    }
+
+    impl Drop for LibraryGuard {
+        fn drop(&mut self) {
+            central_repo::set_runtime_base_dir_override(None);
+        }
+    }
+
+    use app_lib::core::central_repo;
+
+    /// `G`, `i`, Enter: a skill that only exists in the workspace becomes a
+    /// library skill, its copy is the deployment of that skill (in sync), and
+    /// the pane no longer lists it as workspace-only.
+    #[test]
+    fn i_imports_a_workspace_only_skill_into_the_library() {
+        let _serial = LIBRARY.lock().unwrap_or_else(|err| err.into_inner());
+        let (fx, library) = library_fixture();
+        deploy(&fx);
+        write_skill(&fx.repo.join(".test/skills/local-only"), "local-only");
+        let mut app = app(&fx);
+        app.selected_targets = vec!["test_agent".to_string()];
+        app.focus = crate::app::Pane::Skills;
+        assert_eq!(fx.snapshot().project_only.len(), 1);
+        assert!(fx
+            .store
+            .get_all_skills()
+            .unwrap()
+            .iter()
+            .all(|s| s.name != "local-only"));
+
+        press(&mut app, ratatui::crossterm::event::KeyCode::Char('G'));
+        assert_eq!(
+            app.current_project_only()
+                .map(|row| row.relative_path.as_str()),
+            Some("local-only")
+        );
+        press(&mut app, ratatui::crossterm::event::KeyCode::Char('i'));
+        match &app.modal {
+            Some(crate::app::Modal::ImportPreview { plan, .. }) => {
+                assert_eq!(plan.action, ImportAction::Create);
+                assert_eq!(plan.name, "local-only");
+                assert!(!plan.needs_force(), "{plan:?}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(
+            fx.store
+                .get_all_skills()
+                .unwrap()
+                .iter()
+                .all(|s| s.name != "local-only"),
+            "planning writes nothing"
+        );
+        assert_eq!(
+            fx.store
+                .list_audit(None)
+                .unwrap()
+                .iter()
+                .filter(|e| e.action == "import")
+                .count(),
+            0
+        );
+
+        press(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+        let job = app.take_job().expect("Enter queues the import");
+        app.run_job(job);
+
+        assert!(app.modal.is_none(), "{:?}", app.modal);
+        let skills = fx.store.get_all_skills().unwrap();
+        let imported = skills
+            .iter()
+            .find(|skill| skill.name == "local-only")
+            .expect("in the library");
+        let central = PathBuf::from(&imported.central_path);
+        assert_eq!(
+            central,
+            library.0.join("skills").join("local-only"),
+            "under the library directory"
+        );
+        assert!(central.join("SKILL.md").is_file());
+        assert_eq!(imported.source_type, "local");
+        assert!(
+            fx.store
+                .list_audit(None)
+                .unwrap()
+                .iter()
+                .any(|entry| entry.action == "import"),
+            "audited, as the desktop app's import is"
+        );
+
+        let snapshot = fx.snapshot();
+        assert!(snapshot.project_only.is_empty(), "no longer workspace-only");
+        let row = snapshot
+            .skills
+            .iter()
+            .find(|skill| skill.name == "local-only")
+            .expect("a library skill now");
+        let cell = row
+            .cells
+            .get("test_agent")
+            .and_then(Cell::deployed)
+            .expect("the same copy, now a deployment");
+        assert_eq!(cell.sync_status.as_deref(), Some("in_sync"));
+        assert!(cell.enabled);
+        let status = app.status.clone().expect("what was done");
+        assert_eq!(
+            status.text,
+            format!("已导入 local-only：{}", imported.central_path)
+        );
+        // The workspace copy itself did not move.
+        assert!(fx.repo.join(".test/skills/local-only/SKILL.md").is_file());
+    }
+
+    /// A copy that differs from the library's is an overwrite: planned with
+    /// the library's refusal, refused without `force`, run with it.
+    #[test]
+    fn an_import_that_overwrites_is_planned_with_the_refusal_and_needs_force() {
+        let _serial = LIBRARY.lock().unwrap_or_else(|err| err.into_inner());
+        let (fx, library) = library_fixture();
+        fx.store.set_setting("sync_mode", "copy").unwrap();
+        deploy(&fx);
+        let copy = fx.repo.join(".test/skills/demo");
+        fs::write(copy.join("SKILL.md"), "---\nname: demo\n---\n# edited\n").unwrap();
+        let backend = fx.backend();
+        let request = ImportRequest {
+            target_id: "test_agent".to_string(),
+            relative_path: "demo".to_string(),
+        };
+
+        let plan = backend.plan_import(&request).unwrap();
+
+        assert_eq!(plan.action, ImportAction::Overwrite);
+        assert!(
+            plan.refusal
+                .as_deref()
+                .is_some_and(|r| r.contains("Refusing")),
+            "{plan:?}"
+        );
+        assert!(plan
+            .central_path
+            .as_deref()
+            .is_some_and(|p| p.ends_with("demo")));
+        let library_file = library.0.join("skills/demo/SKILL.md");
+        let before = fs::read_to_string(&library_file).unwrap();
+
+        let refused = backend.run_import(&request, false).unwrap_err();
+        assert!(refused.contains("Refusing"), "{refused}");
+        assert_eq!(
+            fs::read_to_string(&library_file).unwrap(),
+            before,
+            "a refused import writes nothing"
+        );
+
+        let done = backend.run_import(&request, true).unwrap();
+        assert_eq!(done.action, ImportAction::Overwrite);
+        assert_eq!(
+            done.central_path.as_deref().map(PathBuf::from),
+            Some(library.0.join("skills/demo"))
+        );
+        assert!(fs::read_to_string(&library_file)
+            .unwrap()
+            .contains("# edited"));
+    }
+
+    /// A plan the library refuses, before anything: its message, as it is.
+    #[test]
+    fn a_plan_the_library_refuses_is_its_message() {
+        let _serial = LIBRARY.lock().unwrap_or_else(|err| err.into_inner());
+        let (fx, _library) = library_fixture();
+        let request = ImportRequest {
+            target_id: "test_agent".to_string(),
+            relative_path: "not-there".to_string(),
+        };
+
+        let err = fx.backend().plan_import(&request).unwrap_err();
+
+        assert!(err.contains("not found"), "{err}");
+        let err = fx.backend().run_import(&request, false).unwrap_err();
         assert!(err.contains("not found"), "{err}");
     }
 

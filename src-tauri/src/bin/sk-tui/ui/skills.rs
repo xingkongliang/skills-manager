@@ -1,13 +1,15 @@
 //! The Skills pane: the library, with one dot per selected target, and below
-//! it the skills that only exist in the workspace. The search and the tag
-//! filter (M7) decide which library skills are listed; the title says so.
+//! it — under a heading of its own — the skills that only exist in the
+//! workspace. One list for the cursor: it walks down the library rows, over
+//! the heading, into the workspace-only rows. The search and the tag filter
+//! (M7) decide which rows are listed; the title says so.
 
 use ratatui::layout::Rect;
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
-use crate::app::{App, Pane};
+use crate::app::{App, ListRow, Pane};
 use crate::changeset::Op;
 use crate::i18n::{tr, Key};
 use crate::model::{Cell, SkillRow};
@@ -30,28 +32,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
         return;
     }
 
-    let only_height = if app.snapshot.project_only.is_empty() {
-        0
-    } else {
-        (app.snapshot.project_only.len() as u16 + 1).min(inner.height / 2)
-    };
-
-    // The library rows that pass the filter; the cursor indexes these.
-    let rows = app.skill_rows();
-    // The workspace-only block follows the last skill row rather than being
-    // pinned to the bottom, so a short library reads top-down.
-    let available = inner.height.saturating_sub(only_height) as usize;
-    let (start, end) = visible_window(app.skill_cursor, rows.len(), available, &app.skill_scroll);
-    app.skills_page.set(available.max(1));
-    let drawn = (end - start) as u16;
-    let list_area = Rect::new(inner.x, inner.y, inner.width, drawn);
-    let only_area = Rect::new(
-        inner.x,
-        inner.y + drawn,
-        inner.width,
-        inner.height.saturating_sub(drawn),
-    );
-
+    let rows = app.list_rows();
     if rows.is_empty() && app.filter.is_active() {
         // Nothing passes the filter: say so, and the way back, instead of
         // leaving an empty pane under a title that explains nothing.
@@ -61,8 +42,56 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
         );
         return;
     }
-    render_library(frame, list_area, app, focused, &rows[start..end], start);
-    render_project_only(frame, only_area, app);
+
+    // The workspace-only block follows the last library row rather than
+    // being pinned to the bottom, so a short library reads top-down. It is
+    // the rows after the heading, as far as the scroll is concerned.
+    let heading = heading_line(&rows);
+    let lines = rows.len() + usize::from(heading.is_some());
+    let cursor = app.skill_cursor + usize::from(heading.is_some_and(|at| app.skill_cursor >= at));
+    let (start, end) = visible_window(cursor, lines, inner.height as usize, &app.skill_scroll);
+    app.skills_page.set(inner.height.max(1) as usize);
+    // The library rows on screen decide the name column; the heading and the
+    // workspace-only rows after them do not.
+    let shown = &rows[start.min(rows.len())..end.min(rows.len())];
+    let names = name_column(app, shown, inner.width as usize);
+    for line in start..end {
+        let row = Rect::new(inner.x, inner.y + (line - start) as u16, inner.width, 1);
+        if Some(line) == heading {
+            frame.render_widget(Paragraph::new(heading_text(app, &rows)), row);
+            continue;
+        }
+        let index = line - usize::from(heading.is_some_and(|at| line > at));
+        let Some(entry) = rows.get(index) else {
+            continue;
+        };
+        let at_cursor = index == app.skill_cursor;
+        let text = match entry {
+            ListRow::Skill(skill) => skill_line(
+                app,
+                &app.snapshot.skills[*skill],
+                at_cursor,
+                names,
+                inner.width as usize,
+            ),
+            ListRow::ProjectOnly(only) => {
+                let only = &app.snapshot.project_only[*only];
+                let marker = if at_cursor { "▸ " } else { "  " };
+                let target = app
+                    .snapshot
+                    .target(&only.target_id)
+                    .map(|target| target.dir_label.as_str())
+                    .unwrap_or("");
+                let room = (inner.width as usize)
+                    .saturating_sub(display_width(marker) + 3 + display_width(target));
+                format!("{marker}{}   {target}", truncate(&only.name, room))
+            }
+        };
+        frame.render_widget(
+            Paragraph::new(text).style(row_style(at_cursor, focused, false)),
+            row,
+        );
+    }
 }
 
 /// The pane's title, and while a filter is on, how much of the library it
@@ -104,42 +133,37 @@ fn wrapped(app: &App, key: Key, width: usize) -> Vec<Line<'static>> {
         .collect()
 }
 
-fn render_library(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    app: &App,
-    focused: bool,
-    rows: &[usize],
-    start: usize,
-) {
-    if area.is_empty() {
-        return;
-    }
-    // Only the names on screen matter for the column: a long name the filter
-    // hides must not push the dots of everything else to the right.
-    let name_column = name_column_for(
+/// Names line up in a column so the dots do too, as long as the pane has room
+/// for the widest name on screen and one dot per selected target: a long
+/// name the filter hides must not push the dots of everything else right.
+fn name_column(app: &App, rows: &[ListRow], width: usize) -> usize {
+    name_column_for(
         rows.iter()
-            .map(|index| display_width(&app.snapshot.skills[*index].name)),
+            .filter_map(|row| match row {
+                ListRow::Skill(index) => app.snapshot.skills.get(*index),
+                ListRow::ProjectOnly(_) => None,
+            })
+            .map(|skill| display_width(&skill.name)),
         app.selected_targets.len(),
-        area.width as usize,
-    );
+        width,
+    )
+}
 
-    for (offset, index) in rows.iter().enumerate() {
-        let position = start + offset;
-        let at_cursor = position == app.skill_cursor;
-        let row = Rect::new(area.x, area.y + offset as u16, area.width, 1);
-        frame.render_widget(
-            Paragraph::new(skill_line(
-                app,
-                &app.snapshot.skills[*index],
-                at_cursor,
-                name_column,
-                area.width as usize,
-            ))
-            .style(row_style(at_cursor, focused, false)),
-            row,
-        );
-    }
+/// The heading of the workspace-only block, as the line it takes in the
+/// list: `None` when there is no such row to go under it.
+fn heading_line(rows: &[ListRow]) -> Option<usize> {
+    rows.iter()
+        .position(|row| matches!(row, ListRow::ProjectOnly(_)))
+}
+
+fn heading_text(app: &App, rows: &[ListRow]) -> String {
+    format!(
+        "── {} {} ──",
+        tr(app.lang, Key::ProjectOnlyHeading),
+        rows.iter()
+            .filter(|row| matches!(row, ListRow::ProjectOnly(_)))
+            .count(),
+    )
 }
 
 /// The width of the name column for rows that list `names`, each followed by
@@ -248,30 +272,4 @@ fn status_mark(skill: &SkillRow, selected: &[String]) -> Option<Key> {
         }
     }
     worst.map(|(_, key)| key)
-}
-
-fn render_project_only(frame: &mut Frame<'_>, area: Rect, app: &App) {
-    if area.height == 0 {
-        return;
-    }
-    let heading = format!(
-        "── {} {} ──",
-        tr(app.lang, Key::ProjectOnlyHeading),
-        app.snapshot.project_only.len()
-    );
-    let mut lines = vec![Line::from(heading)];
-    for row in app
-        .snapshot
-        .project_only
-        .iter()
-        .take(area.height as usize - 1)
-    {
-        let target = app
-            .snapshot
-            .target(&row.target_id)
-            .map(|target| target.dir_label.as_str())
-            .unwrap_or("");
-        lines.push(Line::from(format!("  {}   {target}", row.name)));
-    }
-    frame.render_widget(Paragraph::new(lines), area);
 }

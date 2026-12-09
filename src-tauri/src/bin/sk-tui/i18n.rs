@@ -88,6 +88,7 @@ keys! {
     HintTags,
     HintPresetKeys,
     HintToggleEnabled,
+    HintImport,
     // Status line.
     StatusReloaded,
     StatusTargetNotInstalled,
@@ -104,6 +105,16 @@ keys! {
     ConfirmToggleTitle,
     ConfirmDisable,
     ConfirmEnable,
+    StatusImportNeedsWorkspaceOnly,
+    StatusWorkspaceOnlyHint,
+    ImportTitle,
+    ImportHeading,
+    ImportCreate,
+    ImportUnchanged,
+    ImportOverwrite,
+    ImportKeys,
+    StatusImportNeedsForce,
+    StatusImported,
     StatusNoPresets,
     StatusPresetNeedsEmptyChangeset,
     StatusPresetEmpty,
@@ -168,6 +179,7 @@ keys! {
     HelpRowSpaceSkill,
     HelpRowDetail,
     HelpRowToggleEnabled,
+    HelpRowImport,
     HelpRowApply,
     HelpRowClear,
     HelpRowPresets,
@@ -329,6 +341,43 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
             "Disable {name} on {target}? y/N",
         ),
         Key::ConfirmEnable => ("启用 {name}（{target}）？y/N", "Enable {name} on {target}? y/N"),
+        Key::StatusImportNeedsWorkspaceOnly => (
+            "按 i 导入的是仅在工作区的 skill：把光标移到“仅在工作区”一栏",
+            "i imports a skill that only exists in the workspace: move the cursor to the workspace-only section",
+        ),
+        Key::StatusWorkspaceOnlyHint => (
+            "仅在工作区的 skill 不能部署；按 i 把它导入到库",
+            "A workspace-only skill cannot be deployed; press i to import it into the library",
+        ),
+        Key::ImportTitle => ("导入到库", "Import into the library"),
+        // `{name}` the skill, `{target}` the directory the copy is in.
+        Key::ImportHeading => (
+            "把 {name} 导入到库（来自 {target}）",
+            "Import {name} into the library (from {target})",
+        ),
+        Key::ImportCreate => (
+            "在库中新建这个 skill。",
+            "Creates this skill in the library.",
+        ),
+        Key::ImportUnchanged => (
+            "内容与库中的副本相同，不会写入。",
+            "Same content as the library copy; nothing is written.",
+        ),
+        // `{path}` the library copy.
+        Key::ImportOverwrite => (
+            "用工作区的副本覆盖库中的 skill：{path}",
+            "Replaces the library skill with the workspace copy: {path}",
+        ),
+        Key::ImportKeys => (
+            "Enter 导入   F 覆盖并导入   Esc 返回",
+            "Enter import   F overwrite and import   Esc back",
+        ),
+        Key::StatusImportNeedsForce => (
+            "库中的副本内容不同，按 F 确认覆盖",
+            "The library copy differs; press F to confirm overwriting it",
+        ),
+        // `{name}` the skill, `{path}` its library copy.
+        Key::StatusImported => ("已导入 {name}：{path}", "Imported {name}: {path}"),
         Key::ConfirmQuit => ("有未执行的变更，确定退出？y/N", "Changes are pending — quit anyway? y/N"),
         Key::ConfirmQuitTitle => ("退出", "Quit"),
         Key::ResultTitle => ("执行结果", "Result"),
@@ -404,6 +453,7 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         Key::HintTags => ("t 标签", "t tags"),
         Key::HintPresetKeys => ("Enter 部署  u 撤销  v 成员", "Enter deploy  u undeploy  v members"),
         Key::HintToggleEnabled => ("e 启用/禁用", "e enable/disable"),
+        Key::HintImport => ("i 导入", "i import"),
         Key::PanePresets => ("Presets", "Presets"),
         // `{n}` is the number of skills.
         Key::PresetSkillCount => ("{n} 个 skill", "{n} skill(s)"),
@@ -502,6 +552,10 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         Key::HelpRowToggleEnabled => (
             "e（Skills）      启用或禁用当前 skill 在所选 target 上的副本（仅项目模式，需正好选中一个 target）",
             "e (Skills)       enable or disable the current skill's copy on the selected target (project mode, exactly one target selected)",
+        ),
+        Key::HelpRowImport => (
+            "i（仅在工作区）  把当前工作区 skill 导入到库：先预览，Enter 执行；覆盖已有的库副本要按 F",
+            "i (workspace only) import the current workspace-only skill into the library: preview first, Enter runs it; overwriting the library copy takes F",
         ),
         Key::HelpRowPreviewEnter => (
             "Enter（预览）     执行当前计划",

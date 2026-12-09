@@ -48,8 +48,69 @@ pub trait Backend {
     /// is the library's, shown as it is.
     fn set_skill_enabled(&self, request: &EnableRequest) -> Result<(), String>;
 
+    /// What importing a skill that only exists in the workspace would do to
+    /// the library, without writing (project mode only). The message of an
+    /// error is the library's.
+    fn plan_import(&self, request: &ImportRequest) -> Result<ImportPlan, String>;
+
+    /// Import it: a new library skill, or the library copy overwritten when
+    /// `force` agrees to it. Takes the library's lock.
+    fn run_import(&self, request: &ImportRequest, force: bool) -> Result<ImportDone, String>;
+
     fn load_last_targets(&self) -> Vec<String>;
     fn save_last_targets(&self, target_ids: &[String]);
+}
+
+/// A skill that only exists in the workspace, to import into the library
+/// through [`commands::projects::plan_project_import`] and
+/// `import_project_skill_to_center_internal`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportRequest {
+    /// The directory group's key, which is an agent the API resolves.
+    pub target_id: String,
+    /// Where the copy sits inside its slot.
+    pub relative_path: String,
+}
+
+/// What `commands::projects::ProjectImportAction` decided, without its
+/// serialization.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImportAction {
+    /// A new library skill.
+    #[default]
+    Create,
+    /// The library copy has the same content: nothing to write.
+    Unchanged,
+    /// The library copy differs and would be replaced.
+    Overwrite,
+}
+
+/// The dry run's answer for one import.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportPlan {
+    pub action: ImportAction,
+    /// The name the library skill has or would have.
+    pub name: String,
+    /// The library copy, for `Unchanged` and `Overwrite`.
+    pub central_path: Option<String>,
+    /// `Overwrite` without `force`: the library's own refusal, which `F`
+    /// overrides.
+    pub refusal: Option<String>,
+}
+
+impl ImportPlan {
+    /// Whether running the plan needs `force`.
+    pub fn needs_force(&self) -> bool {
+        self.refusal.is_some()
+    }
+}
+
+/// What the import did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportDone {
+    pub action: ImportAction,
+    pub name: String,
+    pub central_path: Option<String>,
 }
 
 /// A copy to enable or disable: [`commands::projects::toggle_project_skill_internal`]
@@ -532,6 +593,10 @@ pub mod fake {
         pub preset_preview: std::cell::Cell<usize>,
         pub preset_execute: std::cell::Cell<usize>,
         pub set_skill_enabled: std::cell::Cell<usize>,
+        pub plan_import: std::cell::Cell<usize>,
+        pub run_import: std::cell::Cell<usize>,
+        /// What the fake's next plan answers.
+        pub import_action: std::cell::Cell<ImportAction>,
     }
 
     pub struct FakeBackend {
@@ -719,6 +784,36 @@ pub mod fake {
             Ok(())
         }
 
+        /// The row's own name as the library name; `Overwrite` comes with a
+        /// refusal, as the library's dry run gives one.
+        fn plan_import(&self, request: &ImportRequest) -> Result<ImportPlan, String> {
+            self.calls.plan_import.set(self.calls.plan_import.get() + 1);
+            let row = self
+                .snapshot
+                .project_only
+                .iter()
+                .find(|row| row.relative_path == request.relative_path);
+            let name = row.map(|row| row.name.clone()).unwrap_or_default();
+            let action = self.calls.import_action.get();
+            Ok(ImportPlan {
+                action,
+                central_path: (action != ImportAction::Create).then(|| format!("/library/{name}")),
+                refusal: (action == ImportAction::Overwrite)
+                    .then(|| format!("Refusing to overwrite the library copy of \"{name}\"")),
+                name,
+            })
+        }
+
+        fn run_import(&self, request: &ImportRequest, _force: bool) -> Result<ImportDone, String> {
+            self.calls.run_import.set(self.calls.run_import.get() + 1);
+            let action = self.calls.import_action.get();
+            Ok(ImportDone {
+                action,
+                name: request.relative_path.clone(),
+                central_path: Some(format!("/library/{}", request.relative_path)),
+            })
+        }
+
         fn load_last_targets(&self) -> Vec<String> {
             Vec::new()
         }
@@ -836,6 +931,8 @@ pub mod fake {
             ],
             project_only: vec![ProjectOnlyRow {
                 name: "my-local-skill".to_string(),
+                description: Some("Only in this workspace".to_string()),
+                tags: Vec::new(),
                 relative_path: "my-local-skill".to_string(),
                 target_id: "claude_code".to_string(),
                 path: PathBuf::from("/home/me/code/foo/.claude/skills/my-local-skill"),

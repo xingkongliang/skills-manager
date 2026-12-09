@@ -15,13 +15,15 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
 
 use crate::backend::{
-    merged_keys, Backend, BatchPreview, DuplicateWarning, EnableRequest, ExecutePlan, ModeInfo,
-    Outcome, PresetRequest, Preview,
+    merged_keys, Backend, BatchPreview, DuplicateWarning, EnableRequest, ExecutePlan, ImportPlan,
+    ImportRequest, ModeInfo, Outcome, PresetRequest, Preview,
 };
 use crate::changeset::{Batch, Changeset};
 use crate::filter::{self, Filter, TagChoice};
 use crate::i18n::{tr, trf, Key, Lang};
-use crate::model::{target_display_order, PresetRow, SkillRow, Snapshot, TargetRow, Unavailable};
+use crate::model::{
+    target_display_order, PresetRow, ProjectOnlyRow, SkillRow, Snapshot, TargetRow, Unavailable,
+};
 use crate::skill_doc;
 use crate::ui;
 
@@ -31,6 +33,15 @@ pub enum Pane {
     Skills,
     /// Below the skills: the presets.
     Presets,
+}
+
+/// One row of the Skills pane's list: a library skill, or one that only
+/// exists in the workspace. The index is into `snapshot.skills` or
+/// `snapshot.project_only`; the cursor of the pane counts these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListRow {
+    Skill(usize),
+    ProjectOnly(usize),
 }
 
 /// What a preview, and the execution that may follow it, is about. A preset
@@ -132,6 +143,13 @@ pub enum Modal {
         request: EnableRequest,
         skill_name: String,
     },
+    /// What `i` opens on a workspace-only skill: what importing it would do,
+    /// which `Enter` runs — or `F`, when the library copy is overwritten.
+    ImportPreview {
+        request: ImportRequest,
+        plan: ImportPlan,
+        view: ScrollView,
+    },
 }
 
 /// The search prompt at the bottom: what is typed filters the Skills pane as
@@ -207,6 +225,11 @@ pub enum Job {
     },
     /// Move one copy to the disabled slot or back (project mode).
     ToggleEnabled(EnableRequest),
+    /// Import a workspace-only skill into the library (project mode).
+    Import {
+        request: ImportRequest,
+        force: bool,
+    },
 }
 
 pub struct App {
@@ -220,8 +243,8 @@ pub struct App {
     pub focus: Pane,
     /// Index into [`target_display_order`], not into `snapshot.targets`.
     pub target_cursor: usize,
-    /// Index into [`App::skill_rows`], the library skills that pass the
-    /// filter — all of them while no filter is set.
+    /// Index into [`App::list_rows`]: the library skills that pass the
+    /// filter, then the workspace-only skills that do.
     pub skill_cursor: usize,
     /// Index into `snapshot.presets`.
     pub preset_cursor: usize,
@@ -305,16 +328,48 @@ impl App {
         self.snapshot_loaded
     }
 
-    /// The library skills the Skills pane lists, as indices into
-    /// `snapshot.skills`: the ones that pass the filter, in snapshot order.
-    pub fn skill_rows(&self) -> Vec<usize> {
-        self.snapshot
+    /// The rows the Skills pane lists, in its order: the library skills that
+    /// pass the filter, then the workspace-only skills that do.
+    pub fn list_rows(&self) -> Vec<ListRow> {
+        let skills = self
+            .snapshot
             .skills
             .iter()
             .enumerate()
             .filter(|(_, skill)| self.filter.matches(skill))
-            .map(|(index, _)| index)
+            .map(|(index, _)| ListRow::Skill(index));
+        let workspace = self
+            .snapshot
+            .project_only
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| self.filter.matches_project_only(row))
+            .map(|(index, _)| ListRow::ProjectOnly(index));
+        skills.chain(workspace).collect()
+    }
+
+    /// The library skills the pane lists, as indices into `snapshot.skills`.
+    pub fn skill_rows(&self) -> Vec<usize> {
+        self.list_rows()
+            .into_iter()
+            .filter_map(|row| match row {
+                ListRow::Skill(index) => Some(index),
+                ListRow::ProjectOnly(_) => None,
+            })
             .collect()
+    }
+
+    /// The row under the cursor of the Skills pane.
+    pub fn current_row(&self) -> Option<ListRow> {
+        self.list_rows().get(self.skill_cursor).copied()
+    }
+
+    /// The workspace-only skill under the cursor of the Skills pane.
+    pub fn current_project_only(&self) -> Option<&ProjectOnlyRow> {
+        match self.current_row()? {
+            ListRow::ProjectOnly(index) => self.snapshot.project_only.get(index),
+            ListRow::Skill(_) => None,
+        }
     }
 
     pub fn render(&self, frame: &mut Frame<'_>) {
@@ -331,10 +386,13 @@ impl App {
         self.snapshot.targets.get(index)
     }
 
-    /// The library skill under the cursor of the Skills pane.
+    /// The library skill under the cursor of the Skills pane: `None` when
+    /// the cursor is on a workspace-only skill.
     pub fn current_skill(&self) -> Option<&SkillRow> {
-        let index = *self.skill_rows().get(self.skill_cursor)?;
-        self.snapshot.skills.get(index)
+        match self.current_row()? {
+            ListRow::Skill(index) => self.snapshot.skills.get(index),
+            ListRow::ProjectOnly(_) => None,
+        }
     }
 
     pub fn current_preset(&self) -> Option<&PresetRow> {
@@ -386,8 +444,9 @@ impl App {
             KeyCode::Char(' ') if self.focus == Pane::Targets => self.toggle_target(),
             KeyCode::Char('x') if self.focus == Pane::Targets => self.only_current_target(),
             KeyCode::Char(' ') if self.focus == Pane::Skills => self.toggle_skill(),
-            KeyCode::Enter if self.focus == Pane::Skills => self.open_skill_detail(),
+            KeyCode::Enter if self.focus == Pane::Skills => self.open_skill_detail_or_hint(),
             KeyCode::Char('e') if self.focus == Pane::Skills => self.request_toggle_enabled(),
+            KeyCode::Char('i') if self.focus == Pane::Skills => self.plan_import(),
             KeyCode::Char('/') => self.open_search(),
             KeyCode::Char('t') => self.open_tag_filter(),
             // Presets are deployed and undone as a whole, straight to a
@@ -465,6 +524,33 @@ impl App {
             Job::ExecutePreset { request, force } => {
                 let outcome = self.backend.preset_execute(&request, force);
                 self.after_execute(outcome, |_, _| request.deploy);
+            }
+            Job::Import { request, force } => {
+                self.modal = None;
+                match self.backend.run_import(&request, force) {
+                    Ok(done) => {
+                        let done = trf(
+                            self.lang,
+                            Key::StatusImported,
+                            &[
+                                ("name", &done.name),
+                                ("path", done.central_path.as_deref().unwrap_or("")),
+                            ],
+                        );
+                        match self.backend.snapshot() {
+                            Ok(snapshot) => {
+                                self.replace_snapshot(snapshot);
+                                self.status = Some(StatusMsg { text: done });
+                            }
+                            Err(err) => {
+                                self.status = Some(StatusMsg {
+                                    text: format!("{err:#}"),
+                                })
+                            }
+                        }
+                    }
+                    Err(message) => self.status = Some(StatusMsg { text: message }),
+                }
             }
             Job::ToggleEnabled(request) => {
                 // The "working" notice gives way to what was done.
@@ -600,6 +686,11 @@ impl App {
                 doc_error,
                 view,
             } => self.on_detail_key(key, skill, doc, doc_error, view),
+            Modal::ImportPreview {
+                request,
+                plan,
+                view,
+            } => self.on_import_key(key, request, plan, view),
             Modal::ConfirmToggle { request, .. } => match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => {
                     self.modal = Some(Modal::Working);
@@ -994,7 +1085,7 @@ impl App {
     fn pane_len(&self) -> usize {
         match self.focus {
             Pane::Targets => target_display_order(&self.snapshot.targets).len(),
-            Pane::Skills => self.skill_rows().len(),
+            Pane::Skills => self.list_rows().len(),
             Pane::Presets => self.snapshot.presets.len(),
         }
     }
@@ -1053,6 +1144,12 @@ impl App {
 
     fn toggle_skill(&mut self) {
         let Some(row) = self.current_skill().cloned() else {
+            // A workspace-only skill is not deployed from the library.
+            if self.current_project_only().is_some() {
+                self.status = Some(StatusMsg {
+                    text: tr(self.lang, Key::StatusWorkspaceOnlyHint).to_string(),
+                });
+            }
             return;
         };
         if self.selected_targets.is_empty() {
@@ -1198,12 +1295,12 @@ impl App {
     /// Move the Skills cursor to the skill `keep` if the filter still lists
     /// it, else to the nearest row there is.
     fn keep_skill_cursor(&mut self, keep: Option<&str>) {
-        let rows = self.skill_rows();
+        let rows = self.list_rows();
         if let Some(keep) = keep {
-            if let Some(position) = rows
-                .iter()
-                .position(|index| self.snapshot.skills[*index].id == keep)
-            {
+            if let Some(position) = rows.iter().position(|row| match row {
+                ListRow::Skill(index) => self.snapshot.skills[*index].id == keep,
+                ListRow::ProjectOnly(_) => false,
+            }) {
                 self.skill_cursor = position;
                 return;
             }
@@ -1274,11 +1371,16 @@ impl App {
         });
     }
 
-    /// `Enter` in the Skills pane: what the library knows about the skill,
-    /// how it stands on every target, and the head of its `SKILL.md`. The
-    /// one file the TUI reads itself; it writes none.
-    fn open_skill_detail(&mut self) {
+    /// `Enter` in the Skills pane: the details of the library skill under
+    /// the cursor. On a workspace-only skill there is nothing to show from
+    /// the library, so the key that does something there is named instead.
+    fn open_skill_detail_or_hint(&mut self) {
         let Some(skill) = self.current_skill().cloned() else {
+            if self.current_project_only().is_some() {
+                self.status = Some(StatusMsg {
+                    text: tr(self.lang, Key::StatusWorkspaceOnlyHint).to_string(),
+                });
+            }
             return;
         };
         let (doc, doc_error) = match skill_doc::read(&skill.central_path) {
@@ -1292,6 +1394,73 @@ impl App {
             doc_error,
             view: ScrollView::new(),
         });
+    }
+
+    /// `i` on a skill that only exists in the workspace: ask the library
+    /// what importing it would do, and show that before anything is written.
+    fn plan_import(&mut self) {
+        let Some(row) = self.current_project_only().cloned() else {
+            self.status = Some(StatusMsg {
+                text: tr(self.lang, Key::StatusImportNeedsWorkspaceOnly).to_string(),
+            });
+            return;
+        };
+        let request = ImportRequest {
+            target_id: row.target_id.clone(),
+            relative_path: row.relative_path.clone(),
+        };
+        match self.backend.plan_import(&request) {
+            Ok(plan) => {
+                self.modal = Some(Modal::ImportPreview {
+                    request,
+                    plan,
+                    view: ScrollView::new(),
+                })
+            }
+            // The library's own words: why the copy cannot be imported.
+            Err(message) => self.status = Some(StatusMsg { text: message }),
+        }
+    }
+
+    /// The import preview: `Enter` imports, unless the library copy would be
+    /// overwritten — that takes `F`, spelled out — and `Esc` goes back.
+    fn on_import_key(
+        &mut self,
+        key: KeyEvent,
+        request: ImportRequest,
+        plan: ImportPlan,
+        view: ScrollView,
+    ) {
+        match key.code {
+            KeyCode::Esc => return,
+            KeyCode::Enter if !plan.needs_force() => {
+                self.start_import(request, false);
+                return;
+            }
+            // Not an accident away: overwriting the library copy is `F`.
+            KeyCode::Char('F') => {
+                self.start_import(request, true);
+                return;
+            }
+            KeyCode::Enter => {
+                self.status = Some(StatusMsg {
+                    text: tr(self.lang, Key::StatusImportNeedsForce).to_string(),
+                });
+            }
+            code => {
+                view.on_key(code);
+            }
+        };
+        self.modal = Some(Modal::ImportPreview {
+            request,
+            plan,
+            view,
+        });
+    }
+
+    fn start_import(&mut self, request: ImportRequest, force: bool) {
+        self.modal = Some(Modal::Working);
+        self.pending_job = Some(Job::Import { request, force });
     }
 
     /// `e`: the current skill's copy on the selected target goes to the
@@ -1422,7 +1591,7 @@ impl App {
         } else {
             self.target_cursor.min(targets - 1)
         };
-        let skills = self.skill_rows().len();
+        let skills = self.list_rows().len();
         self.skill_cursor = if skills == 0 {
             0
         } else {
@@ -1553,8 +1722,10 @@ mod tests {
 
         app.on_key(key(KeyCode::Char('g')));
         assert_eq!(app.skill_cursor, 0);
+        // The list ends with the workspace-only skill (M7 O2).
         app.on_key(key(KeyCode::Char('G')));
-        assert_eq!(app.skill_cursor, 1);
+        assert_eq!(app.skill_cursor, 2);
+        assert!(app.current_project_only().is_some());
     }
 
     #[test]
@@ -2778,12 +2949,13 @@ mod m7_tests {
         assert_eq!(names(&app), ["gamma", "Delta"]);
     }
 
-    /// Only an empty library has nothing to filter by: no tag, and no
-    /// untagged skill either.
+    /// Only a snapshot without any skill has nothing to filter by: no tag,
+    /// and no untagged skill either.
     #[test]
     fn t_over_an_empty_library_says_there_are_no_tags() {
         let mut app = app();
         app.snapshot.skills.clear();
+        app.snapshot.project_only.clear();
 
         app.on_key(key(KeyCode::Char('t')));
 
@@ -3259,5 +3431,235 @@ mod o1_tests {
             assert!(text.contains(title), "{lang:?}: {text}");
             assert!(text.contains(question), "{lang:?}: {text}");
         }
+    }
+}
+
+#[cfg(test)]
+mod o2_tests {
+    use super::*;
+    use crate::backend::{fake, ImportAction};
+    use ratatui::crossterm::event::{KeyCode, KeyModifiers};
+    use std::rc::Rc;
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    /// The fake app, Skills pane focused, the cursor on the workspace-only
+    /// skill (the last row).
+    fn app_on_workspace_only(lang: Lang) -> (App, Rc<fake::Calls>) {
+        let (mut app, calls) = fake::counted_with(lang, fake::snapshot());
+        app.focus = Pane::Skills;
+        app.on_key(key(KeyCode::Char('G')));
+        assert_eq!(
+            app.current_project_only().map(|row| row.name.as_str()),
+            Some("my-local-skill")
+        );
+        (app, calls)
+    }
+
+    fn import_preview(app: &App) -> Option<&ImportPlan> {
+        match &app.modal {
+            Some(Modal::ImportPreview { plan, .. }) => Some(plan),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn the_cursor_walks_from_the_library_over_the_heading_into_the_workspace_only_rows() {
+        let mut app = fake::app(Lang::Zh);
+        app.focus = Pane::Skills;
+        assert_eq!(
+            app.list_rows().len(),
+            3,
+            "two library skills, one workspace-only"
+        );
+
+        app.on_key(key(KeyCode::Char('G')));
+        assert_eq!(app.skill_cursor, 2);
+        assert!(app.current_skill().is_none());
+        assert_eq!(
+            app.current_project_only().map(|row| row.name.as_str()),
+            Some("my-local-skill")
+        );
+        app.on_key(key(KeyCode::Char('j')));
+        assert_eq!(app.skill_cursor, 2, "the last row stays put");
+
+        app.on_key(key(KeyCode::Char('k')));
+        assert_eq!(app.skill_cursor, 1);
+        assert_eq!(
+            app.current_skill().map(|skill| skill.name.as_str()),
+            Some("code-review"),
+            "the heading is not a place the cursor stops"
+        );
+        // The row is drawn with the cursor marker, under the heading.
+        let mut app = fake::app(Lang::Zh);
+        app.focus = Pane::Skills;
+        app.on_key(key(KeyCode::Char('G')));
+        let text = crate::ui::tests::render_text(&app, 100, 30);
+        let heading = text.find("仅在工作区").expect("the heading");
+        let row = text
+            .find("▸ my-local-skill   .claude/skills")
+            .expect("the row");
+        assert!(row > heading, "{text}");
+    }
+
+    #[test]
+    fn space_and_enter_on_a_workspace_only_row_point_at_i_instead() {
+        let (mut app, calls) = app_on_workspace_only(Lang::Zh);
+
+        app.on_key(key(KeyCode::Char(' ')));
+        assert!(app.changeset.is_empty(), "nothing is deployed from here");
+        let status = app.status.clone().expect("a status");
+        assert!(status.text.contains("按 i"), "{status:?}");
+
+        app.on_key(key(KeyCode::Enter));
+        assert!(app.modal.is_none(), "no library details for it");
+        assert!(app.status.clone().expect("a status").text.contains("按 i"));
+        assert_eq!(calls.plan_import.get(), 0);
+    }
+
+    #[test]
+    fn i_on_a_library_skill_says_what_i_is_for() {
+        let (mut app, calls) = fake::counted_with(Lang::Zh, fake::snapshot());
+        app.focus = Pane::Skills;
+
+        app.on_key(key(KeyCode::Char('i')));
+
+        assert!(app.modal.is_none());
+        let status = app.status.expect("a status");
+        assert!(status.text.contains("仅在工作区"), "{status:?}");
+        assert_eq!(calls.plan_import.get(), 0);
+    }
+
+    #[test]
+    fn i_previews_the_import_and_enter_runs_it() {
+        let (mut app, calls) = app_on_workspace_only(Lang::Zh);
+
+        app.on_key(key(KeyCode::Char('i')));
+
+        assert_eq!(
+            import_preview(&app).map(|plan| (plan.action, plan.needs_force())),
+            Some((ImportAction::Create, false))
+        );
+        assert!(matches!(
+            &app.modal,
+            Some(Modal::ImportPreview {
+                request: ImportRequest {
+                    target_id,
+                    relative_path
+                },
+                ..
+            }) if target_id == "claude_code" && relative_path == "my-local-skill"
+        ));
+        assert_eq!(calls.run_import.get(), 0, "shown first");
+
+        app.on_key(key(KeyCode::Enter));
+        assert!(matches!(app.modal, Some(Modal::Working)));
+        match app.take_job().expect("Enter queues the import") {
+            Job::Import { request, force } => {
+                assert_eq!(request.relative_path, "my-local-skill");
+                assert!(!force);
+            }
+            other => panic!("{other:?}"),
+        }
+        let job = Job::Import {
+            request: ImportRequest {
+                target_id: "claude_code".to_string(),
+                relative_path: "my-local-skill".to_string(),
+            },
+            force: false,
+        };
+        app.run_job(job);
+
+        assert_eq!(calls.run_import.get(), 1);
+        assert!(app.modal.is_none());
+        let status = app.status.expect("what was done");
+        assert_eq!(
+            status.text,
+            "已导入 my-local-skill：/library/my-local-skill"
+        );
+    }
+
+    /// Overwriting the library copy is not one Enter away: the preview says
+    /// so, Enter restates it, `F` runs it with force.
+    #[test]
+    fn an_overwrite_takes_f() {
+        let (mut app, calls) = app_on_workspace_only(Lang::En);
+        calls.import_action.set(ImportAction::Overwrite);
+
+        app.on_key(key(KeyCode::Char('i')));
+        let plan = import_preview(&app).cloned().expect("the preview");
+        assert!(plan.needs_force());
+        assert!(plan
+            .refusal
+            .as_deref()
+            .is_some_and(|r| r.starts_with("Refusing")));
+
+        app.on_key(key(KeyCode::Enter));
+        assert!(app.take_job().is_none(), "Enter does not overwrite");
+        let status = app.status.clone().expect("a status");
+        assert!(status.text.contains("press F"), "{status:?}");
+        assert!(
+            matches!(app.modal, Some(Modal::ImportPreview { .. })),
+            "still showing"
+        );
+
+        app.on_key(key(KeyCode::Char('F')));
+        match app.take_job().expect("F queues the import") {
+            Job::Import { force, .. } => assert!(force),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(calls.run_import.get(), 0, "the job does it");
+    }
+
+    #[test]
+    fn esc_leaves_the_import_preview_without_importing() {
+        let (mut app, calls) = app_on_workspace_only(Lang::Zh);
+        app.on_key(key(KeyCode::Char('i')));
+
+        app.on_key(key(KeyCode::Esc));
+
+        assert!(app.modal.is_none());
+        assert!(app.take_job().is_none());
+        assert_eq!(calls.run_import.get(), 0);
+    }
+
+    /// The same content needs no force: Enter imports (and writes nothing).
+    #[test]
+    fn an_unchanged_copy_imports_with_enter() {
+        let (mut app, calls) = app_on_workspace_only(Lang::Zh);
+        calls.import_action.set(ImportAction::Unchanged);
+        app.on_key(key(KeyCode::Char('i')));
+        assert!(!import_preview(&app).expect("the preview").needs_force());
+
+        app.on_key(key(KeyCode::Enter));
+
+        assert!(matches!(
+            app.take_job(),
+            Some(Job::Import { force: false, .. })
+        ));
+    }
+
+    /// The search reaches the workspace-only rows too: the cursor can land
+    /// on one directly.
+    #[test]
+    fn a_search_narrows_down_to_a_workspace_only_skill() {
+        let mut app = fake::app(Lang::Zh);
+        app.focus = Pane::Skills;
+        app.on_key(key(KeyCode::Char('/')));
+        for c in "local".chars() {
+            app.on_key(key(KeyCode::Char(c)));
+        }
+        app.on_key(key(KeyCode::Enter));
+
+        assert_eq!(app.list_rows(), vec![ListRow::ProjectOnly(0)]);
+        assert_eq!(app.skill_cursor, 0);
+        assert_eq!(
+            app.current_project_only().map(|row| row.name.as_str()),
+            Some("my-local-skill")
+        );
+        app.on_key(key(KeyCode::Char('i')));
+        assert!(import_preview(&app).is_some());
     }
 }

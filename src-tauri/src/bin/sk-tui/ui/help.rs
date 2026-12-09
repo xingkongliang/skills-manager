@@ -49,6 +49,7 @@ const GROUPS: &[Group] = &[
             Key::HelpRowSpaceSkill,
             Key::HelpRowDetail,
             Key::HelpRowToggleEnabled,
+            Key::HelpRowImport,
         ],
     },
     Group {

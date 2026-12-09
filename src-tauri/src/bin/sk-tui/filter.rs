@@ -1,13 +1,14 @@
 //! What the Skills pane lists: a search over names and descriptions, and a
-//! choice of tags, both at once. Pure logic, with the semantics of the desktop
-//! app's filter bar (`MySkills.tsx` with `TagFilterPills`): several tags
-//! match a skill carrying *any* of them, and "untagged" is one more choice
-//! alongside the tags — not an "and" with them.
+//! choice of tags, both at once — over the library's skills and over the ones
+//! that only exist in the workspace alike. Pure logic, with the semantics of
+//! the desktop app's filter bar (`MySkills.tsx` with `TagFilterPills`):
+//! several tags match a skill carrying *any* of them, and "untagged" is one
+//! more choice alongside the tags — not an "and" with them.
 
 use std::collections::BTreeSet;
 
 use crate::i18n::{tr, Lang};
-use crate::model::{SkillRow, Snapshot};
+use crate::model::{ProjectOnlyRow, SkillRow, Snapshot};
 
 /// One entry of the tag filter: a tag, or the skills that carry no tag at
 /// all. The desktop app spells the latter `UNTAGGED_FILTER`.
@@ -42,19 +43,20 @@ impl Filter {
         !self.query.trim().is_empty() || !self.tags.is_empty()
     }
 
-    /// Whether the pane lists `skill`.
+    /// Whether the pane lists the library `skill`.
     pub fn matches(&self, skill: &SkillRow) -> bool {
-        self.matches_query(skill) && self.matches_tags(skill)
+        self.matches_fields(&skill.name, skill.description.as_deref(), &skill.tags)
     }
 
-    /// The search alone: name and description, substring, ignoring case.
-    pub fn matches_query(&self, skill: &SkillRow) -> bool {
-        matches_query(&self.query, skill)
+    /// Whether the pane lists a skill that only exists in the workspace.
+    pub fn matches_project_only(&self, row: &ProjectOnlyRow) -> bool {
+        self.matches_fields(&row.name, row.description.as_deref(), &row.tags)
     }
 
-    /// The tags alone, the desktop app's rule.
-    pub fn matches_tags(&self, skill: &SkillRow) -> bool {
-        matches_tags(&self.tags, skill)
+    /// The search and the tags over one skill's fields, which is all either
+    /// looks at.
+    pub fn matches_fields(&self, name: &str, description: Option<&str>, tags: &[String]) -> bool {
+        matches_query(&self.query, name, description) && matches_tags(&self.tags, tags)
     }
 
     /// Forget the tags the snapshot no longer offers, as the desktop app
@@ -79,45 +81,47 @@ impl Filter {
 
 /// Substring match, ignoring case, over the name and the description. An
 /// empty (or blank) query matches everything.
-pub fn matches_query(query: &str, skill: &SkillRow) -> bool {
+pub fn matches_query(query: &str, name: &str, description: Option<&str>) -> bool {
     let needle = query.trim().to_lowercase();
     if needle.is_empty() {
         return true;
     }
-    skill.name.to_lowercase().contains(&needle)
-        || skill
-            .description
-            .as_deref()
-            .is_some_and(|description| description.to_lowercase().contains(&needle))
+    name.to_lowercase().contains(&needle)
+        || description.is_some_and(|description| description.to_lowercase().contains(&needle))
 }
 
 /// The desktop app's rule: with tags chosen, a skill passes when it carries
 /// any of them, or carries none at all while "untagged" is one of the chosen.
 /// No chosen tag passes everything.
-pub fn matches_tags(tags: &BTreeSet<TagChoice>, skill: &SkillRow) -> bool {
+pub fn matches_tags(tags: &BTreeSet<TagChoice>, skill_tags: &[String]) -> bool {
     if tags.is_empty() {
         return true;
     }
-    let untagged = tags.contains(&TagChoice::Untagged) && skill.tags.is_empty();
-    let tagged = skill
-        .tags
+    let untagged = tags.contains(&TagChoice::Untagged) && skill_tags.is_empty();
+    let tagged = skill_tags
         .iter()
         .any(|tag| tags.contains(&TagChoice::Tag(tag.clone())));
     untagged || tagged
 }
 
-/// Every tag a library skill carries, in the store's order (sorted), and
-/// after them "untagged" — but only when some library skill has no tag, as
-/// the desktop app only shows that pill then: over a fully tagged list it
-/// would filter to nothing.
+/// Every tag a skill in the snapshot carries — the library's and the ones
+/// that only exist in the workspace — in the store's order (sorted), and
+/// after them "untagged", but only when some skill has no tag at all, as the
+/// desktop app only shows that pill then: over a fully tagged list it would
+/// filter to nothing.
 pub fn tag_choices(snapshot: &Snapshot) -> Vec<TagChoice> {
-    let tags: BTreeSet<String> = snapshot
-        .skills
-        .iter()
-        .flat_map(|skill| skill.tags.iter().cloned())
+    let library = snapshot.skills.iter().map(|skill| skill.tags.as_slice());
+    let workspace = snapshot.project_only.iter().map(|row| row.tags.as_slice());
+    let tags: BTreeSet<String> = library
+        .clone()
+        .chain(workspace.clone())
+        .flat_map(|tags| tags.iter().cloned())
         .collect();
+    let untagged = library
+        .chain(workspace)
+        .any(|tags: &[String]| tags.is_empty());
     let mut choices: Vec<TagChoice> = tags.into_iter().map(TagChoice::Tag).collect();
-    if snapshot.skills.iter().any(|skill| skill.tags.is_empty()) {
+    if untagged {
         choices.push(TagChoice::Untagged);
     }
     choices
@@ -142,8 +146,9 @@ mod tests {
         }
     }
 
+    /// The fake's workspace, without its workspace-only row: a library alone.
     fn snapshot() -> Snapshot {
-        Snapshot {
+        let mut snapshot = Snapshot {
             skills: vec![
                 skill("pdf-tools", Some("Work with PDF files"), &["rust", "cli"]),
                 skill("code-review", Some("Review a diff"), &["rust"]),
@@ -151,7 +156,9 @@ mod tests {
                 skill("untagged", None, &[]),
             ],
             ..fake::snapshot()
-        }
+        };
+        snapshot.project_only.clear();
+        snapshot
     }
 
     fn names(snapshot: &Snapshot, filter: &Filter) -> Vec<String> {
@@ -192,9 +199,19 @@ mod tests {
             ["code-review"],
             "the description is searched too"
         );
-        assert!(matches_query("", &snapshot.skills[0]));
-        assert!(matches_query("   ", &snapshot.skills[0]));
-        assert!(!matches_query("pdf", &snapshot.skills[1]));
+        let skill = &snapshot.skills[0];
+        assert!(matches_query("", &skill.name, skill.description.as_deref()));
+        assert!(matches_query(
+            "   ",
+            &skill.name,
+            skill.description.as_deref()
+        ));
+        let skill = &snapshot.skills[1];
+        assert!(!matches_query(
+            "pdf",
+            &skill.name,
+            skill.description.as_deref()
+        ));
     }
 
     #[test]
@@ -345,6 +362,56 @@ mod tests {
         filter.prune(&no_rust);
         assert_eq!(filter.tags, BTreeSet::new());
         assert!(!filter.is_active());
+    }
+
+    /// The same search and tags over a skill that only exists in the
+    /// workspace, and its tags are among the choices.
+    #[test]
+    fn the_filter_applies_to_workspace_only_skills_too() {
+        let mut snapshot = snapshot();
+        snapshot.project_only = vec![ProjectOnlyRow {
+            name: "pdf-notes".to_string(),
+            description: Some("Notes on PDF export".to_string()),
+            tags: vec!["notes".to_string()],
+            relative_path: "pdf-notes".to_string(),
+            target_id: "t".to_string(),
+            path: PathBuf::from("/repo/.claude/skills/pdf-notes"),
+        }];
+        let filter = Filter {
+            query: "notes".to_string(),
+            tags: BTreeSet::new(),
+        };
+        assert!(filter.matches_project_only(&snapshot.project_only[0]));
+        assert_eq!(
+            names(&snapshot, &filter),
+            Vec::<String>::new(),
+            "no library skill mentions notes"
+        );
+
+        let filter = Filter {
+            query: String::new(),
+            tags: BTreeSet::from([tag("notes")]),
+        };
+        assert!(filter.matches_project_only(&snapshot.project_only[0]));
+        assert!(names(&snapshot, &filter).is_empty());
+        assert_eq!(
+            tag_choices(&snapshot),
+            vec![tag("cli"), tag("notes"), tag("rust"), TagChoice::Untagged],
+            "a workspace-only tag is a choice too"
+        );
+        let filter = Filter {
+            query: "pdf".to_string(),
+            tags: BTreeSet::from([tag("notes")]),
+        };
+        assert!(
+            filter.matches_project_only(&snapshot.project_only[0]),
+            "both at once"
+        );
+        let filter = Filter {
+            query: "review".to_string(),
+            tags: BTreeSet::from([tag("notes")]),
+        };
+        assert!(!filter.matches_project_only(&snapshot.project_only[0]));
     }
 
     #[test]
