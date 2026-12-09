@@ -4820,7 +4820,10 @@ mod tests {
         let result =
             apply_git_skill_update(&repo.store, &stored, &source, &dir, &head, None).unwrap();
         assert_eq!(result.skill.update_status, "up_to_date");
-        assert_eq!(result.skill.source_subpath.as_deref(), Some("skills/moved"));
+        // `relative_subpath` renders the native separator, so the stored value is
+        // `skills\moved` on Windows. The location is what matters, not the slash.
+        let moved = result.skill.source_subpath.unwrap_or_default().replace('\\', "/");
+        assert_eq!(moved, "skills/moved");
 
         git_in(&dir, &["rm", "-r", "skills/moved"]);
         git_in(&dir, &["commit", "-qm", "retire a"]);

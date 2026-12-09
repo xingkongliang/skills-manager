@@ -871,10 +871,13 @@ mod tests {
         let after_restore = repo.store.get_skill_by_id("skill-1").unwrap().unwrap();
         assert_eq!(after_restore.name, "my-custom-name");
         assert_eq!(after_restore.description.as_deref(), Some("original"));
-        assert_eq!(
-            fs::read_to_string(installed.central_path.join("SKILL.md")).unwrap(),
-            original
-        );
+        // The restore is a git checkout, and Git for Windows defaults to
+        // `core.autocrlf=true`, so the file comes back in CRLF there. The
+        // assertion is about the restored content, not its line endings.
+        let restored_skill = fs::read_to_string(installed.central_path.join("SKILL.md"))
+            .unwrap()
+            .replace("\r\n", "\n");
+        assert_eq!(restored_skill, original);
     }
 
     #[test]
