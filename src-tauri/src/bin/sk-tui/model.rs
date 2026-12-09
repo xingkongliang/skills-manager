@@ -166,7 +166,32 @@ pub struct DeployedCell {
 pub struct PresetRow {
     pub id: String,
     pub name: String,
+    /// In the preset's own order. May name skills the library no longer has.
     pub skill_ids: Vec<String>,
+}
+
+impl PresetRow {
+    /// `(deployed, total)`: how many of the preset's skills every one of
+    /// `targets` already has, going by the snapshot alone — a pending change
+    /// is not a deployment. With no targets, nothing counts as deployed.
+    pub fn coverage(&self, snapshot: &Snapshot, targets: &[String]) -> (usize, usize) {
+        let deployed = if targets.is_empty() {
+            0
+        } else {
+            self.skill_ids
+                .iter()
+                .filter(|id| {
+                    snapshot.skills.iter().any(|skill| {
+                        &skill.id == *id
+                            && targets.iter().all(|target| {
+                                skill.cells.get(target).is_some_and(Cell::is_deployed)
+                            })
+                    })
+                })
+                .count()
+        };
+        (deployed, self.skill_ids.len())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -185,4 +210,36 @@ pub fn target_display_order(targets: &[TargetRow]) -> Vec<usize> {
     // A stable sort: selectable rows first, nothing else moves.
     order.sort_by_key(|&index| !targets[index].selectable);
     order
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::fake;
+
+    #[test]
+    fn coverage_counts_a_skill_only_when_every_selected_target_has_it() {
+        let snapshot = fake::snapshot();
+        // brainstorming is on claude_code only; code-review likewise; kiro has nothing.
+        let preset = PresetRow {
+            skill_ids: vec![
+                "skill-brainstorming".to_string(),
+                "skill-code-review".to_string(),
+                "skill-gone".to_string(),
+            ],
+            ..fake::preset("p", "P", &[])
+        };
+
+        assert_eq!(
+            preset.coverage(&snapshot, &["claude_code".to_string()]),
+            (2, 3),
+            "two of the three members are on claude_code; the third is gone from the library"
+        );
+        assert_eq!(
+            preset.coverage(&snapshot, &["claude_code".to_string(), "kiro".to_string()]),
+            (0, 3),
+            "a skill missing on any selected target does not count"
+        );
+        assert_eq!(preset.coverage(&snapshot, &[]), (0, 3));
+    }
 }

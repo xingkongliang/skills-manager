@@ -99,19 +99,33 @@ fn render_library(
 /// Names line up in a column so the dots do too, as long as the pane has room
 /// for the widest name and one dot per selected target.
 fn name_column(app: &App, width: usize) -> usize {
-    let widest = app
-        .snapshot
-        .skills
-        .iter()
-        .map(|skill| display_width(&skill.name))
-        .max()
-        .unwrap_or(0);
+    name_column_for(
+        app.snapshot
+            .skills
+            .iter()
+            .map(|skill| display_width(&skill.name)),
+        app.selected_targets.len(),
+        width,
+    )
+}
+
+/// The width of the name column for rows that list `names`, each followed by
+/// a dot per selected target.
+pub(crate) fn name_column_for(
+    names: impl Iterator<Item = usize>,
+    selected: usize,
+    width: usize,
+) -> usize {
+    let widest = names.max().unwrap_or(0);
     // Marker, summary mark, a space, the dots, and a gap before them.
-    let fixed = 2 + 3 + 1 + app.selected_targets.len() + 1;
+    let fixed = 2 + 3 + 1 + selected + 1;
     widest.min(width.saturating_sub(fixed))
 }
 
-fn skill_line(
+/// One Skills row: the cursor marker, the summary mark over the selected
+/// targets, the name, one dot per selected target, and the worst sync status
+/// among their copies.
+pub(crate) fn skill_line(
     app: &App,
     skill: &SkillRow,
     at_cursor: bool,

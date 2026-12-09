@@ -1,6 +1,7 @@
 //! ratatui rendering. Every string on screen comes from `i18n::tr`.
 
 pub mod help;
+pub mod presets;
 pub mod preview;
 pub mod skills;
 pub mod targets;
@@ -13,9 +14,9 @@ use ratatui::text::Span;
 use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::Frame;
 
-use crate::app::{App, Modal};
+use crate::app::{App, Modal, Pending};
 use crate::backend::{home_label, ModeInfo};
-use crate::i18n::{tr, Key};
+use crate::i18n::{tr, trf, Key};
 use crate::model::SyncModeLabel;
 
 /// Below this the panes cannot show anything useful.
@@ -27,6 +28,9 @@ pub const TARGET_ROW_HEIGHT: u16 = 2;
 
 pub fn render(frame: &mut Frame<'_>, app: &App) {
     let area = frame.area();
+    // `p` reads this: on a short terminal it opens the preset list as a
+    // popup instead of focusing the pane.
+    app.area_height.set(area.height);
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
         frame.render_widget(
             Paragraph::new(tr(app.lang, Key::TerminalTooSmall)).alignment(Alignment::Center),
@@ -42,29 +46,46 @@ pub fn render(frame: &mut Frame<'_>, app: &App) {
     let [body, footer] = Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).areas(inner);
     render_footer(frame, footer, app);
 
-    let [targets_area, skills_area] = Layout::horizontal([
+    let [targets_area, right_area] = Layout::horizontal([
         Constraint::Length(targets_width(body.width)),
         Constraint::Min(0),
     ])
     .areas(body);
+    let [skills_area, presets_area] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(presets::PANE_HEIGHT)])
+            .areas(right_area);
     targets::render(frame, targets_area, app);
     skills::render(frame, skills_area, app);
+    presets::render(frame, presets_area, app);
 
     match &app.modal {
         Some(Modal::Help) => help::render(frame, area, app),
         Some(Modal::Preview {
             preview,
-            scroll,
-            page,
-            ..
-        }) => preview::render(frame, area, app, preview, scroll, page),
+            pending,
+            view,
+        }) => preview::render(
+            frame,
+            area,
+            app,
+            preview,
+            preset_heading(app, pending).as_deref(),
+            view,
+        ),
         Some(Modal::ConfirmForce {
             preview,
+            pending,
             targets,
-            scroll,
-            page,
-            ..
-        }) => preview::render_force(frame, area, app, preview, targets, scroll, page),
+            view,
+        }) => preview::render_force(
+            frame,
+            area,
+            app,
+            preview,
+            targets,
+            matches!(pending, Pending::Preset(_)),
+            view,
+        ),
         Some(Modal::Result { lines }) => preview::render_result(frame, area, app, lines),
         Some(Modal::Working) => preview::render_notice(
             frame,
@@ -73,8 +94,40 @@ pub fn render(frame: &mut Frame<'_>, app: &App) {
             tr(app.lang, Key::WorkingText),
         ),
         Some(Modal::ConfirmQuit) => preview::render_confirm_quit(frame, area, app),
+        Some(Modal::PresetPicker { view }) => presets::render_picker(frame, area, app, view),
+        Some(Modal::PresetMembers { preset, view }) => {
+            presets::render_members(frame, area, app, preset, view)
+        }
         None => {}
     }
+}
+
+/// The first line of a preset's plan: which preset, and doing what to how
+/// many targets. A changeset preview has none.
+fn preset_heading(app: &App, pending: &Pending) -> Option<String> {
+    let Pending::Preset(request) = pending else {
+        return None;
+    };
+    let name = app
+        .snapshot
+        .presets
+        .iter()
+        .find(|preset| preset.id == request.preset_id)
+        .map(|preset| preset.name.clone())
+        .unwrap_or_else(|| request.preset_id.clone());
+    let key = if request.deploy {
+        Key::PreviewDeployPreset
+    } else {
+        Key::PreviewUndeployPreset
+    };
+    Some(trf(
+        app.lang,
+        key,
+        &[
+            ("name", &name),
+            ("count", &request.targets.len().to_string()),
+        ],
+    ))
 }
 
 fn header(app: &App) -> String {
@@ -132,6 +185,7 @@ fn footer_hints(app: &App) -> String {
         Key::HintMove,
         Key::HintToggleTarget,
         Key::HintOnlyThis,
+        Key::HintPresets,
         Key::HintRefresh,
         Key::HintHelp,
         Key::HintQuit,
@@ -273,7 +327,7 @@ pub(crate) mod tests {
     use ratatui::Terminal;
 
     use crate::app::App;
-    use crate::i18n::Lang;
+    use crate::i18n::{Key, Lang};
 
     /// What a frame looks like as text, one line per row. A wide character
     /// occupies two cells and the second one is blank, so it is skipped.
@@ -353,12 +407,19 @@ pub(crate) mod tests {
 
     #[test]
     fn the_help_modal_lists_the_keys() {
-        let mut app = app();
-        app.modal = Some(crate::app::Modal::Help);
+        for lang in [Lang::Zh, Lang::En] {
+            let mut app = crate::backend::fake::app(lang);
+            app.modal = Some(crate::app::Modal::Help);
 
-        let text = render_text(&app, 100, 30);
+            let text = render_text(&app, 110, 30);
 
-        assert!(text.contains("按键"), "{text}");
-        assert!(text.contains("PgUp"), "{text}");
+            assert!(
+                text.contains(crate::i18n::tr(lang, Key::HelpTitle)),
+                "{text}"
+            );
+            assert!(text.contains("PgUp"), "{text}");
+            assert!(text.contains("Presets"), "{text}");
+            assert!(text.contains("PgDn"), "{text}");
+        }
     }
 }
