@@ -84,6 +84,18 @@ impl Changeset {
         }
     }
 
+    /// Switch one cell off with the smallest entry, the way `toggle` does:
+    /// a deployed copy gets a `Remove`, a cell that only a pending `Add` was
+    /// holding on loses that entry.
+    pub fn set_off(&mut self, row: &SkillRow, target: &str) {
+        let key = (target.to_string(), row.id.clone());
+        if row.cells.get(target).is_some_and(Cell::is_deployed) {
+            self.items.insert(key, Op::Remove);
+        } else {
+            self.items.remove(&key);
+        }
+    }
+
     /// One batch per target that has something to do, in snapshot order.
     /// Targets the snapshot no longer has, and skills it no longer lists, are
     /// left out: there is nothing to call the API with.
@@ -315,5 +327,23 @@ mod tests {
         changeset.toggle(&skill("three", &[("a", true)]), &[&a]);
 
         assert_eq!(changeset.counts(), (2, 1));
+    }
+
+    /// `D` in a global preview: a reader's own copy goes, a copy the same
+    /// changeset was only about to add there is simply no longer added.
+    #[test]
+    fn set_off_removes_a_deployed_copy_and_drops_a_pending_add() {
+        let a = target("a");
+        let deployed = skill("deployed", &[("a", true)]);
+        let pending = skill("pending", &[("a", false)]);
+        let mut changeset = Changeset::default();
+        changeset.toggle(&pending, &[&a]);
+        assert_eq!(changeset.pending("a", "pending"), Some(Op::Add));
+
+        changeset.set_off(&deployed, "a");
+        changeset.set_off(&pending, "a");
+
+        assert_eq!(changeset.pending("a", "deployed"), Some(Op::Remove));
+        assert_eq!(changeset.pending("a", "pending"), None);
     }
 }

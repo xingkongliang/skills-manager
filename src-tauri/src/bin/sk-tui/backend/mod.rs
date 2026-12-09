@@ -11,11 +11,13 @@ use std::sync::Arc;
 
 use app_lib::core::error::{AppError, ErrorKind};
 use app_lib::core::skill_store::{ProjectRecord, SkillRecord, SkillStore};
+use app_lib::core::{tool_adapters, tool_service};
 
 pub use crate::changeset::Batch;
 use crate::model::{
     Cell, DeployedCell, PresetRow, SkillRow, Snapshot, SyncModeLabel, TargetRow, Unavailable,
 };
+pub use crate::universal::DuplicateWarning;
 
 pub trait Backend {
     fn mode(&self) -> &ModeInfo;
@@ -90,6 +92,21 @@ pub struct BatchPreview {
     pub conflicts: Vec<(PathBuf, String)>,
     pub error: Option<String>,
     pub notes: Vec<String>,
+    /// M6: what the popup words in the interface language, and what a key
+    /// can act on (`D` acts on every [`Warning::Duplicate`]).
+    pub warnings: Vec<Warning>,
+}
+
+/// A note the plan preview shows in the interface language. Unlike
+/// [`BatchPreview::notes`], these are structured, because a key acts on them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Warning {
+    /// Project mode: the universal directory is written as links, although
+    /// Antigravity, which reads it too, would load only copies (#653).
+    UniversalLinks,
+    /// Global mode: once the plan has run, the reader loads the skill from
+    /// its own directory and from `~/.agents/skills`.
+    Duplicate(DuplicateWarning),
 }
 
 impl BatchPreview {
@@ -102,6 +119,18 @@ impl BatchPreview {
         self.removes
             .iter()
             .filter(|removal| !removal.safe)
+            .collect()
+    }
+
+    /// M6: the copies a reader of `~/.agents/skills` would load twice. What
+    /// `D` in the preview acts on.
+    pub fn duplicates(&self) -> Vec<&DuplicateWarning> {
+        self.warnings
+            .iter()
+            .filter_map(|warning| match warning {
+                Warning::Duplicate(warning) => Some(warning),
+                Warning::UniversalLinks => None,
+            })
             .collect()
     }
 }
@@ -204,6 +233,15 @@ pub(crate) fn project_write_mode(
 /// read that as every installed agent.
 pub(crate) const NO_AGENTS: &str = "no selected target has an agent to deploy to";
 
+/// What every project-mode deployment from sk-tui passes: `.agents/skills`
+/// is deployable with none of its readers detected (M6). The option touches
+/// that one directory only, so it goes with every call, unconditionally. The
+/// CLI and the app keep the default through `deploy_to_project`.
+pub(crate) const DEPLOY_OPTIONS: app_lib::commands::projects::ProjectDeployOptions =
+    app_lib::commands::projects::ProjectDeployOptions {
+        allow_undetected_universal_dir: true,
+    };
+
 /// What the panes and the preview call a target.
 pub(crate) fn target_label(target: &TargetRow) -> String {
     format!(
@@ -301,6 +339,7 @@ pub(crate) fn save_last_targets(store: &SkillStore, key: &str, target_ids: &[Str
     }
 }
 
+#[derive(Clone, Debug)]
 pub enum ModeInfo {
     Global {
         home: PathBuf,
@@ -390,6 +429,32 @@ pub(crate) fn unavailable(installed: bool, enabled: bool) -> Option<Unavailable>
     } else {
         None
     }
+}
+
+/// Every agent as [`universal`](crate::universal) sees it: its adapter, and
+/// whether the user disabled it.
+pub(crate) fn agent_facts(store: &SkillStore) -> Vec<crate::universal::AgentFacts> {
+    let disabled: std::collections::HashSet<String> = tool_service::get_disabled_tools(store)
+        .into_iter()
+        .collect();
+    tool_adapters::all_tool_adapters(store)
+        .into_iter()
+        .map(|adapter| {
+            let installed = adapter.is_installed();
+            let skills_dir = adapter.skills_dir();
+            let has_path_override = adapter.has_path_override();
+            crate::universal::AgentFacts {
+                installed,
+                skills_dir,
+                has_path_override,
+                enabled: !disabled.contains(&adapter.key),
+                key: adapter.key,
+                display_name: adapter.display_name,
+                relative_skills_dir: adapter.relative_skills_dir,
+                additional_scan_dirs: adapter.additional_scan_dirs,
+            }
+        })
+        .collect()
 }
 
 /// Paths as the panes show them: forward slashes, so a label reads the same
@@ -730,11 +795,23 @@ pub mod fake {
         lang: crate::i18n::Lang,
         snapshot: Snapshot,
     ) -> (crate::app::App, Rc<Calls>) {
-        let mode = ModeInfo::Project {
-            record: project_record("foo"),
-            via_ancestor: true,
-        };
-        let (backend, calls) = FakeBackend::counted(mode, snapshot);
+        counted_in_mode(
+            &ModeInfo::Project {
+                record: project_record("foo"),
+                via_ancestor: true,
+            },
+            lang,
+            snapshot,
+        )
+    }
+
+    /// The same in an explicit mode.
+    pub fn counted_in_mode(
+        mode: &ModeInfo,
+        lang: crate::i18n::Lang,
+        snapshot: Snapshot,
+    ) -> (crate::app::App, Rc<Calls>) {
+        let (backend, calls) = FakeBackend::counted(mode.clone(), snapshot);
         let app = crate::app::App::new(backend, lang).expect("fake snapshot");
         (app, calls)
     }

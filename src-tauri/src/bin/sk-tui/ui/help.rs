@@ -23,6 +23,7 @@ const ROWS: &[Key] = &[
     Key::HelpRowPresetDeploy,
     Key::HelpRowPresetUndeploy,
     Key::HelpRowPresetMembers,
+    Key::HelpRowDedupe,
     Key::HelpRowRefresh,
     Key::HelpRowHelp,
     Key::HelpRowQuit,

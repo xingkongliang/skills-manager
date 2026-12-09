@@ -10,12 +10,13 @@ use app_lib::core::tool_service::{self, ToolInfo};
 use app_lib::core::workspace_ops;
 
 use super::{
-    conflicts_of, global_write_mode, home_label, library_rows, load_last_targets, merged_keys,
-    preset_batches, presets, record_error, resolve_targets, save_last_targets, settings_key,
-    sync_mode, target_label, unavailable, Backend, Batch, BatchPreview, ExecutePlan, ModeInfo,
-    Outcome, PlannedRemoval, PresetRequest, Preview, NO_AGENTS,
+    agent_facts, conflicts_of, global_write_mode, home_label, library_rows, load_last_targets,
+    merged_keys, preset_batches, presets, record_error, resolve_targets, save_last_targets,
+    settings_key, sync_mode, target_label, unavailable, Backend, Batch, BatchPreview, ExecutePlan,
+    ModeInfo, Outcome, PlannedRemoval, PresetRequest, Preview, Warning, NO_AGENTS,
 };
-use crate::model::{Cell, DeployedCell, LinkKind, Snapshot, TargetRow};
+use crate::model::{Cell, DeployedCell, LinkKind, Snapshot, TargetRow, Unavailable};
+use crate::universal;
 
 /// The M4 note on a removal: the global API never deletes what is no longer
 /// the deployment it recorded.
@@ -91,6 +92,22 @@ impl Backend for GlobalBackend {
                 category: first.category,
             });
         }
+        // M6: `~/.agents/skills` is the directory several agents read besides
+        // their own. Global mode is not relaxed as project mode is: without an
+        // installed, enabled agent that has it as its own directory nothing
+        // can be written here, and the row says which agents would do.
+        let agents = agent_facts(store);
+        if let Some((id, extra_readers)) =
+            universal::global_universal(&self.home, &targets, &agents)
+        {
+            if let Some(target) = targets.iter_mut().find(|target| target.id == id) {
+                target.is_universal = true;
+                target.extra_readers = extra_readers;
+                if !target.selectable {
+                    target.unavailable = Some(Unavailable::UniversalNeedsOwner);
+                }
+            }
+        }
 
         let library = store.get_all_skills()?;
         let tags = store.get_tags_map()?;
@@ -127,12 +144,38 @@ impl Backend for GlobalBackend {
         // batches that can still be planned are.
         let snapshot = self.snapshot().ok();
         let configured = store.get_setting("sync_mode").ok().flatten();
-        Preview {
+        let mut preview = Preview {
             batches: batches
                 .iter()
                 .map(|batch| preview_batch(store, batch, snapshot.as_ref(), configured.as_deref()))
                 .collect(),
-        }
+        };
+        let Some(snapshot) = &snapshot else {
+            return preview;
+        };
+        // M6: a skill this plan puts in `~/.agents/skills`, which an agent
+        // that also reads it keeps in its own directory, would be loaded
+        // twice. The plan as a whole decides what stays where: a copy the
+        // same changeset removes from the reader's directory is no duplicate.
+        let Some(universal) = snapshot.targets.iter().find(|target| target.is_universal) else {
+            return preview;
+        };
+        let touched: Vec<String> = batches
+            .iter()
+            .find(|batch| batch.target_id == universal.id)
+            .map(|batch| batch.add.clone())
+            .unwrap_or_default();
+        self.warn_duplicates(
+            &mut preview,
+            snapshot,
+            &touched,
+            |target, skill| match batches.iter().find(|batch| batch.target_id == target) {
+                Some(batch) if batch.add.iter().any(|id| id == skill) => true,
+                Some(batch) if batch.remove.iter().any(|id| id == skill) => false,
+                _ => is_deployed(snapshot, target, skill),
+            },
+        );
+        preview
     }
 
     fn execute(&self, plan: &ExecutePlan) -> Outcome {
@@ -251,6 +294,31 @@ impl Backend for GlobalBackend {
         if !req.deploy {
             return preview;
         }
+        // M6, as for a changeset: the preset's members that a reader of
+        // `~/.agents/skills` already has in its own directory.
+        if let Some(universal) = snapshot.targets.iter().find(|target| target.is_universal) {
+            let touched: Vec<String> = preview
+                .batches
+                .iter()
+                .find(|batch| batch.target_id == universal.id)
+                .map(|batch| {
+                    batch
+                        .creates
+                        .iter()
+                        .filter_map(|(name, _)| {
+                            members
+                                .iter()
+                                .find(|member| member.name == *name)
+                                .map(|member| member.id.clone())
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.warn_duplicates(&mut preview, &snapshot, &touched, |target, skill| {
+                (target == universal.id && touched.iter().any(|id| id == skill))
+                    || is_deployed(&snapshot, target, skill)
+            });
+        }
 
         // Deployment needs the keys that can be written to; an empty list
         // would mean "every installed agent" to the API.
@@ -343,6 +411,54 @@ impl Backend for GlobalBackend {
     fn save_last_targets(&self, target_ids: &[String]) {
         save_last_targets(self.store.as_ref(), &settings_key(&self.mode), target_ids);
     }
+}
+
+impl GlobalBackend {
+    /// M6: put on the universal directory's batch, as warnings, every `touched`
+    /// skill that an agent reading `~/.agents/skills` as an extra directory
+    /// would also load from its own directory once the plan has run.
+    /// `effective_after(target, skill)` is the snapshot plus the plan.
+    fn warn_duplicates(
+        &self,
+        preview: &mut Preview,
+        snapshot: &Snapshot,
+        touched: &[String],
+        effective_after: impl Fn(&str, &str) -> bool,
+    ) {
+        let Some(universal) = snapshot.targets.iter().find(|target| target.is_universal) else {
+            return;
+        };
+        let agents = agent_facts(self.store.as_ref());
+        let readers: Vec<(String, String, String)> =
+            universal::extra_readers(universal, &snapshot.targets, &agents)
+                .into_iter()
+                .map(|reader| (reader.key, reader.name, reader.own_target_id))
+                .collect();
+        let warnings =
+            universal::duplicate_warnings(&universal.id, &readers, effective_after, touched);
+        if warnings.is_empty() {
+            return;
+        }
+        if let Some(batch) = preview
+            .batches
+            .iter_mut()
+            .find(|batch| batch.target_id == universal.id)
+        {
+            batch
+                .warnings
+                .extend(warnings.into_iter().map(Warning::Duplicate));
+        }
+    }
+}
+
+/// Whether the snapshot has `skill` deployed on `target`.
+fn is_deployed(snapshot: &Snapshot, target: &str, skill: &str) -> bool {
+    snapshot
+        .skills
+        .iter()
+        .find(|row| row.id == skill)
+        .and_then(|row| row.cells.get(target))
+        .is_some_and(Cell::is_deployed)
 }
 
 fn preview_batch(
@@ -470,11 +586,15 @@ mod tests {
     use std::path::Path;
 
     use app_lib::core::skill_store::SkillRecord;
-    use app_lib::core::tool_adapters::{CustomToolDef, ToolCategory};
+    use app_lib::core::tool_adapters::{self, CustomToolDef, ToolCategory};
     use app_lib::core::workspace_ops;
     use tempfile::{tempdir, TempDir};
 
-    use crate::model::Cell;
+    use crate::app::{App, Pane, Pending};
+    use crate::changeset::Op;
+    use crate::i18n::Lang;
+    use crate::model::{target_display_order, Cell, Unavailable};
+    use crate::universal::DuplicateWarning;
 
     struct Fx {
         _tmp: TempDir,
@@ -489,6 +609,31 @@ mod tests {
             format!("---\nname: {name}\n---\n# {name}\n"),
         )
         .unwrap();
+    }
+
+    /// A library skill whose copy lives at `central`.
+    fn skill_record(id: &str, name: &str, central: &Path) -> SkillRecord {
+        SkillRecord {
+            id: id.to_string(),
+            name: name.to_string(),
+            description: None,
+            source_type: "local".to_string(),
+            source_ref: None,
+            source_ref_resolved: None,
+            source_subpath: None,
+            source_branch: None,
+            source_revision: None,
+            remote_revision: None,
+            central_path: central.to_string_lossy().to_string(),
+            content_hash: None,
+            enabled: true,
+            created_at: 1,
+            updated_at: 1,
+            status: "ok".to_string(),
+            update_status: "local_only".to_string(),
+            last_checked_at: None,
+            last_check_error: None,
+        }
     }
 
     /// Two custom agents that write into one directory, and one library
@@ -519,27 +664,7 @@ mod tests {
         let central = tmp.path().join("central/demo");
         write_skill(&central, "demo");
         store
-            .insert_skill(&SkillRecord {
-                id: "skill-demo".to_string(),
-                name: "demo".to_string(),
-                description: None,
-                source_type: "local".to_string(),
-                source_ref: None,
-                source_ref_resolved: None,
-                source_subpath: None,
-                source_branch: None,
-                source_revision: None,
-                remote_revision: None,
-                central_path: central.to_string_lossy().to_string(),
-                content_hash: None,
-                enabled: true,
-                created_at: 1,
-                updated_at: 1,
-                status: "ok".to_string(),
-                update_status: "local_only".to_string(),
-                last_checked_at: None,
-                last_check_error: None,
-            })
+            .insert_skill(&skill_record("skill-demo", "demo", &central))
             .unwrap();
 
         Fx {
@@ -856,5 +981,329 @@ mod tests {
         assert!(outcome.done.is_empty());
         assert!(fx.store.get_all_targets().unwrap().is_empty());
         assert!(!fx.home.join(".agents/skills/demo").exists());
+    }
+
+    // ── M6: the universal `~/.agents/skills` directory ───────────────────────
+
+    /// A home nothing is installed in, with no custom agent: the only
+    /// targets are the built-in agents', all of them unavailable.
+    fn home_fixture() -> Fx {
+        let tmp = tempdir().unwrap();
+        let store = Arc::new(SkillStore::new(&tmp.path().join("skills.db")).unwrap());
+        let home = dunce::canonicalize(tmp.path()).unwrap().join("home");
+        store.set_setting("sync_mode", "copy").unwrap();
+        let central = tmp.path().join("central/demo");
+        write_skill(&central, "demo");
+        store
+            .insert_skill(&skill_record("skill-demo", "demo", &central))
+            .unwrap();
+        Fx {
+            _tmp: tmp,
+            store,
+            home,
+        }
+    }
+
+    /// Disable every built-in agent but `kept`, so nothing depends on what
+    /// the machine running the tests has installed.
+    fn disable_all_but(store: &SkillStore, kept: &[&str]) {
+        let disabled: Vec<String> = tool_adapters::default_tool_adapters()
+            .into_iter()
+            .filter(|adapter| !kept.contains(&adapter.key.as_str()))
+            .map(|adapter| adapter.key)
+            .collect();
+        tool_service::set_disabled_tools(store, &disabled).unwrap();
+    }
+
+    /// A path override makes an agent count as installed, wherever it points.
+    fn point_at(store: &SkillStore, key: &str, dir: &Path) {
+        let mut paths = tool_service::get_custom_tool_paths(store);
+        paths.insert(key.to_string(), dir.to_string_lossy().to_string());
+        tool_service::set_custom_tool_paths(store, &paths).unwrap();
+    }
+
+    fn universal(snapshot: &Snapshot) -> &TargetRow {
+        snapshot
+            .targets
+            .iter()
+            .find(|target| target.is_universal)
+            .expect("the universal row")
+    }
+
+    /// The universal row's batch (`cline` is the key its group is filed
+    /// under), in the shape the changeset hands the backend.
+    fn universal_batch(add: &[&str], remove: &[&str]) -> Batch {
+        Batch {
+            target_id: "cline".to_string(),
+            deploy_keys: vec!["cline".to_string(), "warp".to_string()],
+            member_keys: vec!["cline".to_string(), "warp".to_string()],
+            add: add.iter().map(|id| id.to_string()).collect(),
+            remove: remove.iter().map(|id| id.to_string()).collect(),
+        }
+    }
+
+    /// U4: Cline and Warp pointing at `~/.agents/skills` make the universal
+    /// row listed first and selectable, and a deploy records both keys.
+    #[test]
+    fn the_universal_directory_is_listed_first_when_an_owner_is_installed() {
+        let fx = home_fixture();
+        disable_all_but(&fx.store, &["cline", "warp"]);
+        point_at(&fx.store, "cline", &fx.home.join(".agents/skills"));
+        point_at(&fx.store, "warp", &fx.home.join(".agents/skills"));
+        let backend = backend(&fx);
+
+        let snapshot = backend.snapshot().unwrap();
+
+        let order = target_display_order(&snapshot.targets);
+        let row = universal(&snapshot);
+        assert_eq!(&snapshot.targets[order[0]].id, &row.id, "listed first");
+        assert_eq!(row.id, "cline");
+        assert_eq!(row.dir_label, "~/.agents/skills");
+        assert!(row.selectable);
+        assert_eq!(row.unavailable, None);
+        let mut owners = row.member_keys.clone();
+        owners.sort();
+        assert_eq!(owners, ["cline", "warp"]);
+        assert!(owners.iter().all(|key| row.deploy_keys.contains(key)));
+        assert!(
+            row.extra_readers.is_empty(),
+            "every other agent is disabled: {:?}",
+            row.extra_readers
+        );
+
+        let preview = backend.preview(&[universal_batch(&["skill-demo"], &[])]);
+        assert!(!preview.batches[0].is_blocked(), "{:?}", preview.batches[0]);
+        let outcome = backend.execute(&ExecutePlan {
+            batches: vec![universal_batch(&["skill-demo"], &[])],
+            force_remove_targets: Default::default(),
+        });
+
+        assert_eq!(outcome.failed, None, "{outcome:?}");
+        let records = fx.store.get_all_targets().unwrap();
+        for key in ["cline", "warp"] {
+            assert!(
+                records
+                    .iter()
+                    .any(|record| record.tool == key && record.status == "ok"),
+                "no ok record for {key}: {records:?}"
+            );
+        }
+        assert!(fx.home.join(".agents/skills/demo").is_dir());
+        assert_eq!(backend.snapshot().unwrap().deployed_count("cline"), 1);
+    }
+
+    /// U5: with neither owner installed nor enabled, the row cannot be
+    /// selected and says what it needs; it still leads the rows that cannot
+    /// be used.
+    #[test]
+    fn the_universal_directory_needs_an_installed_and_enabled_owner() {
+        let fx = home_fixture();
+        tool_service::set_disabled_tools(&fx.store, &["cline".to_string(), "warp".to_string()])
+            .unwrap();
+
+        let snapshot = backend(&fx).snapshot().unwrap();
+
+        let row = universal(&snapshot);
+        assert!(!row.selectable);
+        assert!(row.deploy_keys.is_empty());
+        assert_eq!(row.unavailable, Some(Unavailable::UniversalNeedsOwner));
+        assert!(
+            row.member_names.iter().any(|name| name == "Cline")
+                && row.member_names.iter().any(|name| name == "Warp"),
+            "the names the reason is worded with: {:?}",
+            row.member_names
+        );
+        let selectable = snapshot.targets.iter().filter(|t| t.selectable).count();
+        let order = target_display_order(&snapshot.targets);
+        assert_eq!(
+            &snapshot.targets[order[selectable]].id, &row.id,
+            "first among the rows that cannot be used"
+        );
+
+        // Nothing to deploy with: a batch for it is refused before anything
+        // could be written, by the guard against an empty agent list.
+        let outcome = backend(&fx).execute(&ExecutePlan {
+            batches: vec![universal_batch(&["skill-demo"], &[])],
+            force_remove_targets: Default::default(),
+        });
+        // The batch carries keys the row no longer does, so the API is
+        // asked with them: it refuses the disabled agents.
+        assert!(outcome.failed.is_some(), "{outcome:?}");
+        assert!(!fx.home.join(".agents").exists());
+    }
+
+    /// Cline and Warp own `~/.agents/skills`; Codex reads it as an extra
+    /// directory besides its own `~/.codex/skills`; every other agent is
+    /// disabled.
+    fn reader_fixture() -> Fx {
+        let fx = home_fixture();
+        disable_all_but(&fx.store, &["cline", "warp", "codex"]);
+        point_at(&fx.store, "cline", &fx.home.join(".agents/skills"));
+        point_at(&fx.store, "warp", &fx.home.join(".agents/skills"));
+        point_at(&fx.store, "codex", &fx.home.join(".codex/skills"));
+        fx
+    }
+
+    fn codex_warning() -> Warning {
+        Warning::Duplicate(DuplicateWarning {
+            skill_id: "skill-demo".to_string(),
+            reader_key: "codex".to_string(),
+            reader_name: "Codex".to_string(),
+            own_target_id: "codex".to_string(),
+        })
+    }
+
+    fn press(app: &mut App, code: ratatui::crossterm::event::KeyCode) {
+        app.on_key(ratatui::crossterm::event::KeyEvent::new(
+            code,
+            ratatui::crossterm::event::KeyModifiers::NONE,
+        ));
+    }
+
+    /// The preview that is open, and what it is about.
+    fn preview_of(app: &App) -> (&Preview, &Pending) {
+        match &app.modal {
+            Some(crate::app::Modal::Preview {
+                preview, pending, ..
+            }) => (preview, pending),
+            other => panic!("no preview open: {other:?}"),
+        }
+    }
+
+    /// M6 2.5: a plan that puts a skill in `~/.agents/skills` while Codex,
+    /// which reads that directory besides its own, has it in `~/.codex/skills`,
+    /// warns on the universal batch. A plan that removes Codex's copy on the
+    /// way leaves one copy, so it says nothing.
+    #[test]
+    fn a_skill_a_reader_would_load_twice_is_warned_about() {
+        let fx = reader_fixture();
+        workspace_ops::run_skill_deployment(
+            &fx.store,
+            &["demo".to_string()],
+            &["codex".to_string()],
+            true,
+            false,
+        )
+        .unwrap();
+        let backend = backend(&fx);
+        let snapshot = backend.snapshot().unwrap();
+        let row = universal(&snapshot);
+        assert_eq!(row.extra_readers, vec!["Codex".to_string()]);
+
+        let preview = backend.preview(&[universal_batch(&["skill-demo"], &[])]);
+
+        assert_eq!(preview.batches[0].warnings, vec![codex_warning()]);
+
+        // Codex's own copy goes in the same plan: one copy is left, nothing
+        // to warn about, and the removal is planned on Codex's batch.
+        let codex = Batch {
+            target_id: "codex".to_string(),
+            deploy_keys: vec!["codex".to_string()],
+            member_keys: vec!["codex".to_string()],
+            add: Vec::new(),
+            remove: vec!["skill-demo".to_string()],
+        };
+        let preview = backend.preview(&[universal_batch(&["skill-demo"], &[]), codex]);
+        assert!(
+            preview.batches[0].warnings.is_empty(),
+            "{:?}",
+            preview.batches[0]
+        );
+        assert_eq!(preview.batches[1].removes.len(), 1);
+
+        // The preset preview carries the warning for a deploy, and nothing
+        // for an undeploy: it removes, it does not duplicate.
+        fx.store
+            .insert_scenario(&ScenarioRecord {
+                id: "preset-web".to_string(),
+                name: "Web".to_string(),
+                description: None,
+                icon: None,
+                sort_order: 0,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .unwrap();
+        fx.store
+            .add_skill_to_scenario("preset-web", "skill-demo")
+            .unwrap();
+        let preview = backend.preset_preview(&request(true, &["cline"]));
+        assert_eq!(preview.batches[0].creates.len(), 1);
+        assert_eq!(preview.batches[0].warnings, vec![codex_warning()]);
+
+        workspace_ops::run_skill_deployment(
+            &fx.store,
+            &["demo".to_string()],
+            &["cline".to_string(), "warp".to_string()],
+            true,
+            false,
+        )
+        .unwrap();
+        let preview = backend.preset_preview(&request(false, &["cline"]));
+        assert!(preview
+            .batches
+            .iter()
+            .all(|batch| batch.warnings.is_empty()));
+    }
+
+    /// `D`: the reader's own copy is dropped from the changeset, the preview
+    /// is made again with that removal, and the plan that runs leaves the
+    /// skill in `~/.agents/skills` alone.
+    #[test]
+    fn d_drops_the_readers_own_copy_and_the_plan_runs_without_the_duplicate() {
+        let fx = reader_fixture();
+        workspace_ops::run_skill_deployment(
+            &fx.store,
+            &["demo".to_string()],
+            &["codex".to_string()],
+            true,
+            false,
+        )
+        .unwrap();
+        let mut app = App::new(Box::new(backend(&fx)), Lang::Zh).expect("snapshot");
+        app.selected_targets = vec!["cline".to_string()];
+        app.focus = Pane::Skills;
+        press(&mut app, ratatui::crossterm::event::KeyCode::Char(' '));
+        press(&mut app, ratatui::crossterm::event::KeyCode::Char('a'));
+        let (preview, _) = preview_of(&app);
+        assert_eq!(preview.batches[0].duplicates().len(), 1);
+
+        press(&mut app, ratatui::crossterm::event::KeyCode::Char('D'));
+
+        assert_eq!(app.changeset.pending("cline", "skill-demo"), Some(Op::Add));
+        assert_eq!(
+            app.changeset.pending("codex", "skill-demo"),
+            Some(Op::Remove)
+        );
+        let (preview, pending) = preview_of(&app);
+        assert!(matches!(pending, Pending::Changeset(_)));
+        assert!(
+            preview
+                .batches
+                .iter()
+                .all(|batch| batch.duplicates().is_empty()),
+            "nothing is loaded twice any more: {:?}",
+            preview.batches
+        );
+        let codex = preview
+            .batches
+            .iter()
+            .find(|batch| batch.target_id == "codex")
+            .expect("Codex's batch, with the removal");
+        assert_eq!(codex.removes.len(), 1);
+
+        press(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+        let job = app.take_job().expect("Enter queues the execution");
+        app.run_job(job);
+
+        assert!(
+            !fx.home.join(".codex/skills/demo").exists(),
+            "Codex's own copy is gone"
+        );
+        assert!(
+            fx.home.join(".agents/skills/demo").is_dir(),
+            "loaded from the universal directory alone"
+        );
+        assert!(app.changeset.is_empty());
     }
 }

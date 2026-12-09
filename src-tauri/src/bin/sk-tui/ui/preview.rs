@@ -8,13 +8,14 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
 use crate::app::{App, ScrollView};
-use crate::backend::{BatchPreview, Preview};
-use crate::i18n::{tr, Key};
+use crate::backend::{BatchPreview, DuplicateWarning, Preview, Warning};
+use crate::i18n::{tr, trf, Key};
 use crate::model::SyncModeLabel;
-use crate::ui::{centered, display_width, truncate};
+use crate::ui::{centered, display_width, truncate, wrap};
 
-/// Every line of a preview, in display order.
-fn lines(app: &App, preview: &Preview) -> Vec<Line<'static>> {
+/// Every line of a preview, in display order. Notes are broken to `width`,
+/// the inner width of the popup, so a long one is read whole.
+fn lines(app: &App, preview: &Preview, width: usize) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     for batch in &preview.batches {
         if !lines.is_empty() {
@@ -24,12 +25,63 @@ fn lines(app: &App, preview: &Preview) -> Vec<Line<'static>> {
             batch.target_label.clone(),
             Style::default().add_modifier(Modifier::BOLD),
         )));
-        lines.extend(batch_lines(app, batch));
+        lines.extend(batch_lines(app, batch, width));
     }
     lines
 }
 
-fn batch_lines(app: &App, batch: &BatchPreview) -> Vec<Line<'static>> {
+/// A note as the popup shows it: one bullet, the rest indented under it.
+fn note_lines(note: &str, width: usize) -> Vec<Line<'static>> {
+    wrap(note, width.saturating_sub(4))
+        .into_iter()
+        .enumerate()
+        .map(|(index, part)| {
+            Line::from(format!(
+                "{}{part}",
+                if index == 0 { "  · " } else { "    " }
+            ))
+        })
+        .collect()
+}
+
+/// M6: a reader would load the skill from its own directory and from the
+/// universal one, both spelled as the Targets pane spells them.
+fn duplicate_text(app: &App, warning: &DuplicateWarning) -> String {
+    let own = app
+        .snapshot
+        .target(&warning.own_target_id)
+        .map(|target| target.dir_label.clone())
+        .unwrap_or_default();
+    let skill = app
+        .snapshot
+        .skills
+        .iter()
+        .find(|skill| skill.id == warning.skill_id)
+        .map(|skill| skill.name.clone())
+        .unwrap_or_else(|| warning.skill_id.clone());
+    trf(
+        app.lang,
+        Key::PreviewDuplicate,
+        &[
+            ("agent", &warning.reader_name),
+            ("own", &own),
+            ("universal", &universal_label(app)),
+            ("skill", &skill),
+        ],
+    )
+}
+
+/// The universal directory as the Targets pane spells it.
+fn universal_label(app: &App) -> String {
+    app.snapshot
+        .targets
+        .iter()
+        .find(|target| target.is_universal)
+        .map(|target| target.dir_label.clone())
+        .unwrap_or_else(|| "~/.agents/skills".to_string())
+}
+
+fn batch_lines(app: &App, batch: &BatchPreview, width: usize) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     let mode = match batch.write_mode {
         SyncModeLabel::Symlink => "[link]",
@@ -78,28 +130,46 @@ fn batch_lines(app: &App, batch: &BatchPreview) -> Vec<Line<'static>> {
         )));
     }
     for note in &batch.notes {
-        lines.push(Line::from(format!("  · {note}")));
+        lines.extend(note_lines(note, width));
+    }
+    for warning in &batch.warnings {
+        let note = match warning {
+            Warning::UniversalLinks => tr(app.lang, Key::PreviewUniversalLinks).to_string(),
+            Warning::Duplicate(warning) => duplicate_text(app, warning),
+        };
+        lines.extend(note_lines(&note, width));
     }
     lines
 }
 
 /// The bottom line: what is blocked, and which keys apply.
-fn preview_footer(app: &App, preview: &Preview) -> String {
+fn preview_footer(app: &App, preview: &Preview, dedupe: bool) -> String {
     let blocked = preview
         .batches
         .iter()
         .filter(|batch| batch.is_blocked())
         .count();
+    let dedupe = dedupe
+        && preview
+            .batches
+            .iter()
+            .any(|batch| !batch.duplicates().is_empty());
     if blocked == 0 {
-        return [
-            tr(app.lang, Key::PreviewEnter),
+        let mut keys = vec![tr(app.lang, Key::PreviewEnter)];
+        if dedupe {
+            keys.push(tr(app.lang, Key::PreviewDedupe));
+        }
+        keys.extend([
             tr(app.lang, Key::PreviewEsc),
             tr(app.lang, Key::PreviewScroll),
-        ]
-        .join("  ");
+        ]);
+        return keys.join("  ");
     }
+    let dedupe = dedupe
+        .then(|| format!("  {}", tr(app.lang, Key::PreviewDedupe)))
+        .unwrap_or_default();
     format!(
-        "{blocked} {}  {}  {}  {}",
+        "{blocked} {}  {}  {}{dedupe}  {}",
         tr(app.lang, Key::PreviewBlocked),
         tr(app.lang, Key::PreviewSkipBlocked),
         tr(app.lang, Key::PreviewEsc),
@@ -132,10 +202,11 @@ pub fn render(
     app: &App,
     preview: &Preview,
     heading: Option<&str>,
+    dedupe: bool,
     view: &ScrollView,
 ) {
-    let body = with_heading(heading, lines(app, preview));
-    let footer = preview_footer(app, preview);
+    let body = with_heading(heading, lines(app, preview, popup_inner_width(area)));
+    let footer = preview_footer(app, preview, dedupe);
     draw(
         frame,
         area,
@@ -144,6 +215,11 @@ pub fn render(
         &footer,
         view,
     );
+}
+
+/// The columns a line of the popup has to itself.
+fn popup_inner_width(area: Rect) -> usize {
+    (area.width.saturating_sub(4).max(40) - 2) as usize
 }
 
 /// The second confirmation: the copies whose removal could lose content.
@@ -330,7 +406,7 @@ fn draw_popup(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::{Batch, BatchPreview, PlannedRemoval};
+    use crate::backend::{Batch, BatchPreview, DuplicateWarning, PlannedRemoval, Warning};
     use crate::i18n::Lang;
     use crate::ui::tests::render_text;
     use std::path::PathBuf;
@@ -409,5 +485,154 @@ mod tests {
         assert!(text.contains("✗"), "{text}");
         assert!(text.contains("无法执行"), "{text}");
         assert!(text.contains("s 跳过"), "{text}");
+    }
+
+    // ── M6: warnings ─────────────────────────────────────────────────────────
+
+    /// The fake app with `~/.agents/skills` as the universal row (its first
+    /// target) and Codex's own directory as the second.
+    fn global_app(lang: Lang) -> App {
+        let mut snapshot = crate::backend::fake::snapshot();
+        let universal = &mut snapshot.targets[0];
+        universal.is_universal = true;
+        universal.dir_label = "~/.agents/skills".to_string();
+        universal.member_names = vec!["Cline".to_string(), "Warp".to_string()];
+        let codex = &mut snapshot.targets[1];
+        codex.id = "codex".to_string();
+        codex.dir_label = "~/.codex/skills".to_string();
+        snapshot.skills[0]
+            .cells
+            .insert("codex".to_string(), crate::model::Cell::Absent);
+        crate::backend::fake::counted_in_mode(
+            &crate::backend::ModeInfo::Global {
+                home: PathBuf::from("/home/me"),
+            },
+            lang,
+            snapshot,
+        )
+        .0
+    }
+
+    fn duplicate() -> Warning {
+        Warning::Duplicate(DuplicateWarning {
+            skill_id: "skill-brainstorming".to_string(),
+            reader_key: "codex".to_string(),
+            reader_name: "Codex".to_string(),
+            own_target_id: "codex".to_string(),
+        })
+    }
+
+    #[test]
+    fn a_duplicate_is_worded_in_the_interface_language_and_offers_d() {
+        for lang in [Lang::Zh, Lang::En] {
+            let mut app = global_app(lang);
+            app.modal = Some(crate::app::Modal::Preview {
+                preview: Preview {
+                    batches: vec![BatchPreview {
+                        target_id: "claude_code".to_string(),
+                        warnings: vec![duplicate()],
+                        ..BatchPreview::default()
+                    }],
+                },
+                pending: crate::app::Pending::Changeset(vec![batch("claude_code")]),
+                view: ScrollView::new(),
+            });
+
+            let text = render_text(&app, 100, 30);
+
+            let (warning, key) = match lang {
+                Lang::Zh => (
+                    "· Codex 会同时从 ~/.codex/skills 和 ~/.agents/skills 加载 brainstorming。",
+                    "D 去掉重复副本",
+                ),
+                Lang::En => (
+                    "· Codex will load brainstorming from both ~/.codex/skills and ~/.agents/skills.",
+                    "D drop duplicate copies",
+                ),
+            };
+            assert!(text.contains(warning), "{text}");
+            assert!(text.contains(key), "{text}");
+        }
+    }
+
+    /// The same warning over a preset: shown, with no `D` to act on it.
+    #[test]
+    fn a_preset_preview_shows_a_duplicate_without_offering_d() {
+        let mut app = global_app(Lang::Zh);
+        app.modal = Some(crate::app::Modal::Preview {
+            preview: Preview {
+                batches: vec![BatchPreview {
+                    target_id: "claude_code".to_string(),
+                    warnings: vec![duplicate()],
+                    ..BatchPreview::default()
+                }],
+            },
+            pending: crate::app::Pending::Preset(crate::backend::PresetRequest {
+                preset_id: "p1".to_string(),
+                deploy: true,
+                targets: vec!["claude_code".to_string()],
+            }),
+            view: ScrollView::new(),
+        });
+
+        let text = render_text(&app, 100, 30);
+
+        assert!(
+            text.contains(
+                "Codex 会同时从 ~/.codex/skills 和 ~/.agents/skills 加载 brainstorming。"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("D 去掉"), "{text}");
+        assert!(text.contains("Enter 执行"), "{text}");
+    }
+
+    /// The Antigravity note is long: in an 80-column terminal every line of
+    /// it still fits, and its end is on screen rather than cut off.
+    #[test]
+    fn a_long_warning_is_wrapped_and_shown_whole() {
+        for lang in [Lang::Zh, Lang::En] {
+            let mut app = global_app(lang);
+            app.modal = Some(crate::app::Modal::Preview {
+                preview: Preview {
+                    batches: vec![BatchPreview {
+                        target_id: "claude_code".to_string(),
+                        creates: vec![(
+                            "brainstorming".to_string(),
+                            PathBuf::from("/repo/.agents/skills/brainstorming"),
+                        )],
+                        warnings: vec![Warning::UniversalLinks],
+                        ..BatchPreview::default()
+                    }],
+                },
+                pending: crate::app::Pending::Changeset(vec![batch("claude_code")]),
+                view: ScrollView::new(),
+            });
+
+            let text = render_text(&app, 80, 30);
+
+            let (start, end) = match lang {
+                Lang::Zh => (
+                    "· Antigravity 不加载指向工作区外的链接（#653）。",
+                    "自动改为复制）。",
+                ),
+                Lang::En => (
+                    "· Antigravity does not load links that point outside the workspace",
+                    "(they will then be copied).",
+                ),
+            };
+            assert!(text.contains(start), "{text}");
+            assert!(
+                text.contains(end),
+                "the end of the note, not cut off: {text}"
+            );
+            for line in text.lines() {
+                assert!(
+                    crate::ui::display_width(line) <= 80,
+                    "{}",
+                    crate::ui::display_width(line)
+                );
+            }
+        }
     }
 }
