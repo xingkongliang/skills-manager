@@ -148,6 +148,11 @@ impl ToolAdapter {
     }
 }
 
+/// The project and home-relative skills directory several agents read
+/// (Cline, Warp, Antigravity and GitLab Duo in a project; Cline and Warp as
+/// their own global directory, others as an extra one).
+pub const UNIVERSAL_SKILLS_DIR: &str = ".agents/skills";
+
 pub fn default_tool_adapters() -> Vec<ToolAdapter> {
     vec![
         ToolAdapter {

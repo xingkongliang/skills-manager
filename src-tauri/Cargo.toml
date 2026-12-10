@@ -57,6 +57,19 @@ rand = "0.8"
 image = { version = "0.25", default-features = false, features = ["png"] }
 notify = "6.1.1"
 clap = { version = "4.5", features = ["derive"] }
+# Terminal UI for the sk-tui binary (src/bin/sk-tui). Use its re-exported
+# crossterm (`ratatui::crossterm`) rather than a separate crossterm version.
+ratatui = "0.30.2"
 
 [target.'cfg(windows)'.dependencies]
 junction = "2"
+
+# Keep BOTH `name` and `path`. Tauri 2.10.0 bundles at most one entry of
+# src/bin on its own (every entry after the first counts as a duplicate), so
+# without this section -- or with a `name` only -- either sk-tui or
+# skills-manager-cli is left out of every installer, depending on the order
+# the directory is read in. The release workflow checks for both.
+# See docs/sk-tui/M0-findings.md (Q1) and its M9 correction.
+[[bin]]
+name = "sk-tui"
+path = "src/bin/sk-tui/main.rs"

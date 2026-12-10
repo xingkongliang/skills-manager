@@ -1401,22 +1401,35 @@ pub async fn toggle_project_skill(
 ) -> Result<(), AppError> {
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        ensure_safe_skill_relative_path(&skill_relative_path)?;
-
-        let record = store
-            .get_project_by_id(&project_id)
-            .map_err(AppError::db)?
-            .ok_or_else(|| AppError::not_found("Workspace not found"))?;
-
-        let (skills_dir, disabled_dir) = resolve_agent_skills_roots(&store, &record, &agent)
-            .ok_or_else(|| AppError::not_found(format!("Unknown agent: {}", agent)))?;
-        let disabled_dir = disabled_dir.ok_or_else(|| {
-            AppError::invalid_input("This workspace does not support disabling skills")
-        })?;
-
-        set_project_skill_enabled_state(&skills_dir, &disabled_dir, &skill_relative_path, enabled)
+        toggle_project_skill_internal(&store, project_id, skill_relative_path, agent, enabled)
     })
     .await?
+}
+
+/// Move one copy of a workspace between its agent's skills directory and the
+/// `*-disabled` directory beside it. What the desktop app's enable and
+/// disable switches do; the CLI and sk-tui share it (M7).
+pub fn toggle_project_skill_internal(
+    store: &SkillStore,
+    project_id: String,
+    skill_relative_path: String,
+    agent: String,
+    enabled: bool,
+) -> Result<(), AppError> {
+    ensure_safe_skill_relative_path(&skill_relative_path)?;
+
+    let record = store
+        .get_project_by_id(&project_id)
+        .map_err(AppError::db)?
+        .ok_or_else(|| AppError::not_found("Workspace not found"))?;
+
+    let (skills_dir, disabled_dir) = resolve_agent_skills_roots(store, &record, &agent)
+        .ok_or_else(|| AppError::not_found(format!("Unknown agent: {}", agent)))?;
+    let disabled_dir = disabled_dir.ok_or_else(|| {
+        AppError::invalid_input("This workspace does not support disabling skills")
+    })?;
+
+    set_project_skill_enabled_state(&skills_dir, &disabled_dir, &skill_relative_path, enabled)
 }
 
 #[tauri::command]
@@ -1676,6 +1689,18 @@ pub struct ProjectDeployTarget {
     source: PathBuf,
 }
 
+/// Options that relax `plan_project_deploy`'s agent checks. The default is
+/// what the app and the CLI do.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProjectDeployOptions {
+    /// Accept the shared `.agents/skills` directory when none of the agents
+    /// that read it is detected as installed. sk-tui sets this: several
+    /// agents read the directory by convention, and writing it does not
+    /// depend on which of them this machine has. A directory whose readers
+    /// are all disabled is still refused.
+    pub allow_undetected_universal_dir: bool,
+}
+
 /// Decide, without writing, what deploying `skill_ids` to `agents` in a
 /// project would do for each (skill, directory) pair: create it, find this
 /// very skill already there, or find something else in the way.
@@ -1688,6 +1713,23 @@ pub fn plan_project_deploy(
     project_id: &str,
     skill_ids: &[String],
     agents: &[String],
+) -> Result<Vec<ProjectDeployTarget>, AppError> {
+    plan_project_deploy_with(
+        store,
+        project_id,
+        skill_ids,
+        agents,
+        ProjectDeployOptions::default(),
+    )
+}
+
+/// [`plan_project_deploy`] with options. See [`ProjectDeployOptions`].
+pub fn plan_project_deploy_with(
+    store: &SkillStore,
+    project_id: &str,
+    skill_ids: &[String],
+    agents: &[String],
+    opts: ProjectDeployOptions,
 ) -> Result<Vec<ProjectDeployTarget>, AppError> {
     let project = get_project_record(store, project_id)?;
     ensure_workspace_path_exists(&project)?;
@@ -1705,15 +1747,7 @@ pub fn plan_project_deploy(
                 .iter()
                 .find(|row| row.key == group.key)
                 .ok_or_else(|| AppError::not_found(format!("Unknown agent: {}", agent)))?;
-            if !row.installed {
-                return Err(AppError::invalid_input(format!(
-                    "Agent is not installed: {}",
-                    agent
-                )));
-            }
-            if !row.enabled {
-                return Err(AppError::invalid_input(format!("Agent is disabled: {}", agent)));
-            }
+            ensure_deploy_row_usable(row, is_universal_dir(store, &project, &group), opts, agent)?;
         }
         if !groups.iter().any(|existing| existing.key == group.key) {
             groups.push(group);
@@ -1816,6 +1850,41 @@ pub fn plan_project_deploy(
         ));
     }
     Ok(plan)
+}
+
+/// Whether a workspace's directory group is the shared `.agents/skills`,
+/// judged by the directory itself: never by the key its row is filed under,
+/// which is whichever sharing adapter happens to be registered first.
+fn is_universal_dir(store: &SkillStore, rec: &ProjectRecord, group: &ProjectAgentGroup) -> bool {
+    rec.workspace_type != "linked"
+        && tool_adapters::all_tool_adapters(store)
+            .iter()
+            .find(|adapter| adapter.key == group.key)
+            .is_some_and(|adapter| {
+                adapter.project_relative_skills_dir() == tool_adapters::UNIVERSAL_SKILLS_DIR
+            })
+}
+
+/// The agent check of a deploy plan, for one directory row: installed and
+/// enabled. With `allow_undetected_universal_dir`, a universal directory
+/// whose readers none is detected passes the installed check; disabled is
+/// disabled whatever the directory.
+fn ensure_deploy_row_usable(
+    row: &ProjectAgentTargetDto,
+    is_universal_dir: bool,
+    opts: ProjectDeployOptions,
+    agent: &str,
+) -> Result<(), AppError> {
+    if !row.installed && !(opts.allow_undetected_universal_dir && is_universal_dir) {
+        return Err(AppError::invalid_input(format!(
+            "Agent is not installed: {}",
+            agent
+        )));
+    }
+    if !row.enabled {
+        return Err(AppError::invalid_input(format!("Agent is disabled: {}", agent)));
+    }
+    Ok(())
 }
 
 /// The refusal for a deploy plan that has something else in the way, in the
@@ -2976,6 +3045,72 @@ mod project_plan_tests {
         skills.iter().map(|s| s.id.clone()).collect()
     }
 
+    /// The command's own body, as sk-tui calls it: a deployed copy goes to
+    /// the disabled slot and back, and the workspace scan follows.
+    #[test]
+    fn toggle_project_skill_internal_moves_the_copy_between_the_slots_and_back() {
+        let fx = fixture(&["claude_code"]);
+        let demo = library_skill(&fx, "s-demo", "demo", "# Demo");
+        let plan = plan_project_deploy(
+            &fx.store,
+            &fx.project_id,
+            &ids(&[&demo]),
+            &["claude_code".into()],
+        )
+        .unwrap();
+        apply_project_deploy(&fx.store, &plan).unwrap();
+        let enabled_path = fx.repo.join(".claude/skills/demo");
+        let disabled_path = fx.repo.join(".claude/skills-disabled/demo");
+        assert!(enabled_path.is_dir());
+
+        toggle_project_skill_internal(
+            &fx.store,
+            fx.project_id.clone(),
+            "demo".into(),
+            "claude_code".into(),
+            false,
+        )
+        .unwrap();
+
+        assert!(!enabled_path.exists());
+        assert!(disabled_path.is_dir());
+        let skills = super::get_project_skills_internal(&fx.store, fx.project_id.clone()).unwrap();
+        let copy = skills.iter().find(|s| s.name == "demo").unwrap();
+        assert!(!copy.enabled);
+        assert_eq!(copy.sync_status, "in_sync");
+
+        toggle_project_skill_internal(
+            &fx.store,
+            fx.project_id.clone(),
+            "demo".into(),
+            "claude_code".into(),
+            true,
+        )
+        .unwrap();
+
+        assert!(enabled_path.is_dir());
+        assert!(!disabled_path.exists());
+        let skills = super::get_project_skills_internal(&fx.store, fx.project_id.clone()).unwrap();
+        assert!(skills.iter().find(|s| s.name == "demo").unwrap().enabled);
+
+        // A path that is not a plain relative directory is refused before
+        // anything is touched, as the command always did.
+        let err = toggle_project_skill_internal(
+            &fx.store,
+            fx.project_id.clone(),
+            "../demo".into(),
+            "claude_code".into(),
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.kind,
+            crate::core::error::ErrorKind::InvalidInput,
+            "{err}"
+        );
+        assert!(enabled_path.is_dir());
+    }
+
     /// Compared as paths, not strings: on Windows a conflict path mixes `\` with
     /// the `/` of an agent directory such as `.claude/skills`.
     fn conflict_paths(err: &AppError) -> Vec<PathBuf> {
@@ -3530,5 +3665,137 @@ mod project_plan_tests {
         apply_project_deploy(&fx.store, &plan).unwrap();
         let target = fx.repo.join(".agents/skills/demo");
         assert!(fs::symlink_metadata(&target).unwrap().file_type().is_symlink());
+    }
+
+    // ── M6: the universal `.agents/skills` directory ─────────────────────────
+
+    /// L1: the row check on its own. Only an undetected universal directory
+    /// with the option on gets past "not installed"; "disabled" holds
+    /// whatever the directory and the option.
+    #[test]
+    fn an_undetected_universal_directory_passes_only_with_the_option_and_never_when_disabled() {
+        let relaxed = ProjectDeployOptions {
+            allow_undetected_universal_dir: true,
+        };
+        let row = |installed, enabled| ProjectAgentTargetDto {
+            key: String::new(),
+            display_name: String::new(),
+            installed,
+            enabled,
+            is_custom: false,
+        };
+        // What the check says, or nothing when it lets the row through.
+        let strict = ProjectDeployOptions::default();
+        let refused = |installed, enabled, universal, opts| {
+            ensure_deploy_row_usable(&row(installed, enabled), universal, opts, "x")
+                .err()
+                .map_or_else(String::new, |err| err.to_string())
+        };
+
+        assert_eq!(refused(true, true, false, strict), "");
+        assert!(refused(false, true, false, strict).contains("not installed"));
+        assert!(refused(false, true, true, strict).contains("not installed"));
+        assert_eq!(refused(false, true, true, relaxed), "");
+        assert!(refused(false, false, true, relaxed).contains("disabled"));
+        // The relaxation is the universal directory's alone.
+        assert!(refused(false, true, false, relaxed).contains("not installed"));
+    }
+
+    /// L2: `.agents/skills` can be deployed to although no agent that reads it
+    /// is detected, with sk-tui's option; named through whichever member. The
+    /// default, which the CLI and the app use, is unchanged.
+    #[test]
+    fn an_undetected_universal_directory_deploys_with_the_option() {
+        let fx = fixture(&[]);
+        let demo = library_skill(&fx, "s-demo", "demo", "# Demo");
+        let rec = get_project_record(&fx.store, &fx.project_id).unwrap();
+        let group = project_agent_group(&fx.store, &rec, "warp").unwrap();
+        assert_eq!(
+            Path::new(&group.skills_root),
+            fx.repo.join(".agents/skills")
+        );
+        let agents = [group.key.clone()];
+        let relaxed = ProjectDeployOptions {
+            allow_undetected_universal_dir: true,
+        };
+
+        let plan =
+            plan_project_deploy_with(&fx.store, &fx.project_id, &ids(&[&demo]), &agents, relaxed)
+                .unwrap();
+        assert_eq!(plan.len(), 1);
+        assert_eq!(
+            PathBuf::from(&plan[0].path),
+            fx.repo.join(".agents/skills/demo")
+        );
+        apply_project_deploy(&fx.store, &plan).unwrap();
+        assert!(fx.repo.join(".agents/skills/demo/SKILL.md").is_file());
+
+        // Whatever this machine has installed, the default refuses exactly
+        // what it did before, and only the universal directory is relaxed.
+        let rows = project_agent_targets_for_record(&fx.store, &rec);
+        let installed = |key: &str| {
+            rows.iter()
+                .find(|row| row.key == key)
+                .is_some_and(|row| row.installed)
+        };
+        let again = plan_project_deploy(&fx.store, &fx.project_id, &ids(&[&demo]), &agents);
+        if installed(&group.key) {
+            assert!(again.is_ok());
+        } else {
+            assert!(again.unwrap_err().to_string().contains("not installed"));
+        }
+        if !installed("claude_code") {
+            let err = plan_project_deploy_with(
+                &fx.store,
+                &fx.project_id,
+                &ids(&[&demo]),
+                &["claude_code".into()],
+                relaxed,
+            )
+            .unwrap_err();
+            assert!(err.to_string().contains("not installed"), "{err}");
+        }
+    }
+
+    /// L3: with every agent that reads `.agents/skills` disabled, the
+    /// directory is refused as disabled, option or not. The reader keys come
+    /// from the adapter list, so a new one is covered without editing this.
+    #[test]
+    fn a_universal_directory_whose_readers_are_all_disabled_stays_refused() {
+        let fx = fixture(&["warp"]);
+        let demo = library_skill(&fx, "s-demo", "demo", "# Demo");
+        let mut readers: Vec<String> = tool_adapters::all_tool_adapters(&fx.store)
+            .iter()
+            .filter(|adapter| {
+                adapter.project_relative_skills_dir() == tool_adapters::UNIVERSAL_SKILLS_DIR
+            })
+            .map(|adapter| adapter.key.clone())
+            .collect();
+        readers.sort();
+        assert!(readers.contains(&"antigravity".to_string()));
+        assert!(readers.contains(&"warp".to_string()));
+        fx.store
+            .set_setting("disabled_tools", &serde_json::to_string(&readers).unwrap())
+            .unwrap();
+        let rec = get_project_record(&fx.store, &fx.project_id).unwrap();
+        let group = project_agent_group(&fx.store, &rec, "warp").unwrap();
+
+        for opts in [
+            ProjectDeployOptions::default(),
+            ProjectDeployOptions {
+                allow_undetected_universal_dir: true,
+            },
+        ] {
+            let err = plan_project_deploy_with(
+                &fx.store,
+                &fx.project_id,
+                &ids(&[&demo]),
+                std::slice::from_ref(&group.key),
+                opts,
+            )
+            .unwrap_err();
+            assert!(err.to_string().contains("disabled"), "{err}");
+        }
+        assert!(fs::symlink_metadata(fx.repo.join(".agents/skills/demo")).is_err());
     }
 }

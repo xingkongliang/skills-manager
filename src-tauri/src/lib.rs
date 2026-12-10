@@ -892,9 +892,10 @@ pub fn run() {
                 }
             });
 
-            // Publish the CLI that ships in this bundle to a fixed path so
-            // agents can drive Skills Manager without it being on PATH. A
-            // ~15 MB copy plus one `--version` run, so never on the UI thread.
+            // Publish the CLI and sk-tui that ship in this bundle to a fixed
+            // path so agents and users can run them without their being on
+            // PATH. Two binaries, each copied only when its version changes
+            // (plus one `--version` run per copy), so never on the UI thread.
             // The crate version, not `tauri.conf.json`'s: it is what the CLI
             // reports about itself, and the bridge verifies the copy by asking
             // it. Reading the app config here would silently disable the
