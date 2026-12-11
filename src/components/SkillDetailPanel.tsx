@@ -49,6 +49,7 @@ import { SyncDots } from "./SyncDots";
 import { SegmentedTabs, type SegmentedTab } from "./SegmentedTabs";
 import { CardActionMenu, type CardAction } from "./CardActionMenu";
 import { SkillTagEditor } from "./SkillTagEditor";
+import { SkillNoteEditor } from "./SkillNoteEditor";
 import { resolveRelativePath } from "../lib/relativeLink";
 import { DetailEmptyPaper, DetailEmptyState, DetailPaper } from "./DetailPaper";
 import { ToggleSwitch } from "./ToggleSwitch";
@@ -87,6 +88,8 @@ interface Props {
   /** Resolves true once the tag is added. */
   onAddTag?: (tag: string) => Promise<boolean>;
   onRemoveTag?: (tag: string) => void;
+  /** Persist the local note (stored in skill_notes, never in SKILL.md). */
+  onSaveNote?: (value: string) => void;
 }
 
 export function SkillDetailPanel(props: Props) {
@@ -119,6 +122,7 @@ function SkillDetailPanelContent({
   allTags,
   onAddTag,
   onRemoveTag,
+  onSaveNote,
 }: Props & { skill: ManagedSkill }) {
   const { t, i18n } = useTranslation();
   const [requestedTab, setContentTab] = useState<ContentTab>("local");
@@ -138,6 +142,8 @@ function SkillDetailPanelContent({
   const [loading, setLoading] = useState(true);
   const [tagEditing, setTagEditing] = useState(false);
   const [tagValue, setTagValue] = useState("");
+  const [noteEditing, setNoteEditing] = useState(false);
+  const [noteValue, setNoteValue] = useState("");
   const localRequestIdRef = useRef(0);
   const sourceRequestedRef = useRef<string | null>(null);
   const diffRequestedRef = useRef<string | null>(null);
@@ -333,7 +339,14 @@ function SkillDetailPanelContent({
     }
   };
 
-  const meta = onAddTag && onRemoveTag ? (
+  const handleSaveNote = (value: string) => {
+    setNoteEditing(false);
+    setNoteValue("");
+    if (value.trim() === (skill.note ?? "")) return;
+    onSaveNote?.(value);
+  };
+
+  const tagsMeta = onAddTag && onRemoveTag ? (
     <SkillTagEditor
       tags={skill.tags}
       allTags={allTags ?? skill.tags}
@@ -356,6 +369,24 @@ function SkillDetailPanelContent({
           {tag}
         </span>
       ))}
+    </div>
+  ) : null;
+
+  const meta = tagsMeta || onSaveNote ? (
+    <div className="group flex flex-col gap-1.5">
+      {tagsMeta}
+      {onSaveNote && (
+        <SkillNoteEditor
+          note={skill.note ?? ""}
+          placeholder={t("mySkills.notePlaceholder")}
+          editing={noteEditing}
+          value={noteValue}
+          onValueChange={setNoteValue}
+          onStartEditing={() => { setNoteEditing(true); setNoteValue(skill.note ?? ""); }}
+          onStopEditing={() => { setNoteEditing(false); setNoteValue(""); }}
+          onCommit={handleSaveNote}
+        />
+      )}
     </div>
   ) : null;
 

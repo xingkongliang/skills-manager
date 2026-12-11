@@ -399,6 +399,7 @@
       "git": "Git",
       "skillssh": "skills.sh"
     },
+    "notePlaceholder": "메모 추가…",
     "tags": {
       "filter": "태그",
       "allTags": "모든 태그",

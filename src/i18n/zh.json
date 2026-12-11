@@ -413,6 +413,7 @@
       "clear": "清除来源筛选",
       "unknownSource": "未分类"
     },
+    "notePlaceholder": "添加备注…",
     "tags": {
       "filter": "标签",
       "allTags": "全部标签",

@@ -413,6 +413,7 @@
       "clear": "Clear source filter",
       "unknownSource": "Unclassified"
     },
+    "notePlaceholder": "Add a note…",
     "tags": {
       "filter": "Tags",
       "allTags": "All Tags",
