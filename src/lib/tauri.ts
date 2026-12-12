@@ -197,6 +197,8 @@ export interface ProjectSkill {
   in_center: boolean;
   sync_status: "project_only" | "in_sync" | "project_newer" | "center_newer" | "diverged";
   center_skill_id: string | null;
+  /** Local note from the matched center skill (read-only here). */
+  note?: string;
 }
 
 export interface ProjectSkillDocument {

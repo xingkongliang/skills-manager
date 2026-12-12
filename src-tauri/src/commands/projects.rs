@@ -972,6 +972,7 @@ pub fn get_project_skills_internal(
 
     let all_managed = store.get_all_skills().unwrap_or_default();
     let tags_map = store.get_tags_map().unwrap_or_default();
+    let notes_map = store.get_notes_map().unwrap_or_default();
     for skill in &mut skills {
         let matched = find_best_center_match(skill, &all_managed);
         skill.in_center = matched.is_some();
@@ -980,6 +981,11 @@ pub fn get_project_skills_internal(
             .center_skill_id
             .as_ref()
             .and_then(|skill_id| tags_map.get(skill_id).cloned())
+            .unwrap_or_default();
+        skill.note = skill
+            .center_skill_id
+            .as_ref()
+            .and_then(|skill_id| notes_map.get(skill_id).cloned())
             .unwrap_or_default();
         skill.sync_status = classify_sync_status(skill, matched);
     }
@@ -2292,6 +2298,7 @@ mod tests {
             in_center: true,
             sync_status: "project_only".to_string(),
             center_skill_id: Some("skill-1".to_string()),
+            note: String::new(),
             last_modified_at,
             content_hash,
         }
@@ -2319,6 +2326,7 @@ mod tests {
             in_center: false,
             sync_status: "project_only".to_string(),
             center_skill_id: None,
+            note: String::new(),
             last_modified_at: Some(1_000),
             content_hash,
         }
