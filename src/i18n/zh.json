@@ -336,6 +336,22 @@
       "files": "文件"
     },
     "sourceDiffUnavailable": "暂时无法读取来源版本内容",
+
+    "translation": {
+
+      "translateToChinese": "翻译为中文",
+
+      "showOriginal": "显示原文",
+
+      "showChinese": "显示中文",
+
+      "translating": "正在翻译…",
+
+      "notice": "点击翻译会将当前技能说明发送至 Google 翻译；原始技能文件不会被修改。",
+
+      "failed": "翻译失败：{{error}}"
+
+    },
     "sourceDiff": {
       "noChanges": "无差异 —— 来源与中心库内容一致",
       "status": {

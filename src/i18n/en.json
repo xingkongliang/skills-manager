@@ -336,6 +336,22 @@
       "files": "Files"
     },
     "sourceDiffUnavailable": "Source content is unavailable right now",
+
+    "translation": {
+
+      "translateToChinese": "Translate to Chinese",
+
+      "showOriginal": "Show original",
+
+      "showChinese": "Show Chinese",
+
+      "translating": "Translating…",
+
+      "notice": "Translation sends this skill document to Google Translate. The original skill file is not changed.",
+
+      "failed": "Translation failed: {{error}}"
+
+    },
     "sourceDiff": {
       "noChanges": "No changes — the source matches the central library",
       "status": {

@@ -1017,6 +1017,7 @@ pub fn run() {
             commands::skills::get_managed_skills,
             commands::skills::get_skills_for_preset,
             commands::skills::get_skill_document,
+            commands::translation::translate_skill_markdown,
             commands::skills::get_source_skill_document,
             commands::skills::get_skill_source_diff,
             commands::skills::list_skill_files,

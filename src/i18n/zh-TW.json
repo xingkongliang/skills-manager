@@ -339,6 +339,22 @@
       "source": "來源"
     },
     "sourceDiffUnavailable": "暫時無法讀取來源版本內容",
+
+    "translation": {
+
+      "translateToChinese": "翻譯為中文",
+
+      "showOriginal": "顯示原文",
+
+      "showChinese": "顯示中文",
+
+      "translating": "正在翻譯…",
+
+      "notice": "點擊翻譯會將目前的技能說明傳送至 Google 翻譯；原始技能檔案不會被修改。",
+
+      "failed": "翻譯失敗：{{error}}"
+
+    },
     "sourceDiff": {
       "noChanges": "無差異 —— 來源與中央倉庫內容一致",
       "status": {

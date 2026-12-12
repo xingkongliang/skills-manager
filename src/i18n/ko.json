@@ -335,6 +335,22 @@
       "source": "출처"
     },
     "sourceDiffUnavailable": "지금은 출처 내용을 불러오지 못합니다",
+
+    "translation": {
+
+      "translateToChinese": "중국어로 번역",
+
+      "showOriginal": "원문 보기",
+
+      "showChinese": "중국어 번역 보기",
+
+      "translating": "번역 중…",
+
+      "notice": "번역을 누르면 이 스킬 문서가 Google 번역으로 전송됩니다. 원본 스킬 파일은 변경되지 않습니다.",
+
+      "failed": "번역 실패: {{error}}"
+
+    },
     "sourceDiff": {
       "noChanges": "변경 없음. 출처와 중앙 라이브러리가 같습니다",
       "status": {

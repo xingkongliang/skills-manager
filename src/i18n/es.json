@@ -383,6 +383,22 @@
       }
     },
     "sourceDiffUnavailable": "El contenido de origen no está disponible en este momento",
+
+    "translation": {
+
+      "translateToChinese": "Traducir al chino",
+
+      "showOriginal": "Mostrar original",
+
+      "showChinese": "Mostrar chino",
+
+      "translating": "Traduciendo…",
+
+      "notice": "La traducción envía este documento de skill a Google Translate. El archivo original no se modifica.",
+
+      "failed": "Error de traducción: {{error}}"
+
+    },
     "sourceFilter": {
       "all": "Todos los orígenes",
       "git": "Git",

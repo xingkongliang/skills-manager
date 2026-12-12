@@ -270,6 +270,9 @@ export const getSkillsForPreset = (presetId: string) =>
 export const getSkillDocument = (skillId: string) =>
   invoke<SkillDocument>("get_skill_document", { skillId });
 
+export const translateSkillMarkdown = (content: string) =>
+  invoke<string>("translate_skill_markdown", { content });
+
 export const getSourceSkillDocument = (skillId: string) =>
   invoke<SourceSkillDocument>("get_source_skill_document", { skillId });
 
