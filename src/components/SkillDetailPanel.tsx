@@ -533,6 +533,9 @@ function SkillDetailPanelContent({
               value={translationProvider}
               onChange={(event) => {
                 setTranslationProvider(event.target.value as TranslationProvider);
+                setTranslationApiKey("");
+                setTranslationRegion("");
+                setTranslationEndpoint("");
                 setTranslatedDoc(null);
                 setShowTranslatedDoc(false);
               }}
