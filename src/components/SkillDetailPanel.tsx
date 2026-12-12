@@ -294,7 +294,7 @@ function SkillDetailPanelContent({
       }
     } catch (error) {
       if (requestId === translationRequestIdRef.current) {
-        toast.error(t("mySkills.translation.failed", { error: getErrorMessage(error) }));
+        toast.error(t("mySkills.translation.failed", { error: getErrorMessage(error, t("common.error")) }));
       }
     } finally {
       if (requestId === translationRequestIdRef.current) setTranslatingDoc(false);
