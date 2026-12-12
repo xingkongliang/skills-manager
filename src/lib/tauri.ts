@@ -440,6 +440,9 @@ export const setSkillTags = (skillId: string, tags: string[]) =>
 export const setSkillNote = (skillId: string, note: string) =>
   invoke<void>("set_skill_note", { skillId, note });
 
+export const setLocalSkillNote = (agent: string, relativePath: string, note: string) =>
+  invoke<void>("set_local_skill_note", { agent, relativePath, note });
+
 export const renameTag = (oldName: string, newName: string) =>
   invoke<void>("rename_tag", { oldName, newName });
 

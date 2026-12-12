@@ -688,16 +688,22 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
     [currentTool, loadLocalSkills, t]
   );
 
-  /** Save a note on the center skill this local copy is linked to. */
+  /** Save a note: on the center skill if linked, else on the local skill key. */
   const handleSaveNote = useCallback(
     async (skill: ProjectSkill, value: string) => {
-      if (!skill.center_skill_id) return;
       try {
-        await api.setSkillNote(skill.center_skill_id, value);
-        await loadLocalSkills();
-        if (localDetailSkill?.center_skill_id === skill.center_skill_id) {
-          setLocalDetailSkill((prev) => prev ? { ...prev, note: value } : prev);
+        if (skill.center_skill_id) {
+          await api.setSkillNote(skill.center_skill_id, value);
+        } else {
+          await api.setLocalSkillNote(skill.agent, skill.relative_path, value);
         }
+        await loadLocalSkills();
+        const same = localDetailSkill && (
+          skill.center_skill_id
+            ? localDetailSkill.center_skill_id === skill.center_skill_id
+            : localDetailSkill.agent === skill.agent && localDetailSkill.relative_path === skill.relative_path
+        );
+        if (same) setLocalDetailSkill((prev) => prev ? { ...prev, note: value } : prev);
       } catch (error: unknown) {
         toast.error(getErrorMessage(error, t("common.error")));
       }
@@ -1188,7 +1194,7 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
                 description={skill.description || skill.relative_path}
                 note={skill.note ?? ""}
                 notePlaceholder={t("mySkills.notePlaceholder")}
-                onSaveNote={skill.center_skill_id ? (value) => { void handleSaveNote(skill, value); } : undefined}
+                onSaveNote={(value) => { void handleSaveNote(skill, value); }}
                 tags={skill.tags.map((tag) => ({ label: tag, className: getTagColor(tag, allLocalTags) }))}
                 status={statusMeta}
                 fileCount={skill.files.length}
@@ -1237,13 +1243,11 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
               <span className={cn("inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium", getLocalStatusMeta(t, localDetailSkill.sync_status).className)}>
                 {getLocalStatusMeta(t, localDetailSkill.sync_status).label}
               </span>
-              {localDetailSkill.center_skill_id ? (
-                <LocalSkillNoteEditor
-                  note={localDetailSkill.note ?? ""}
-                  placeholder={t("mySkills.notePlaceholder")}
-                  onCommit={(value) => { void handleSaveNote(localDetailSkill, value); }}
-                />
-              ) : null}
+              <LocalSkillNoteEditor
+                note={localDetailSkill.note ?? ""}
+                placeholder={t("mySkills.notePlaceholder")}
+                onCommit={(value) => { void handleSaveNote(localDetailSkill, value); }}
+              />
             </div>
           ) : null
         }

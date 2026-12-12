@@ -3779,6 +3779,24 @@ pub async fn set_skill_note(
     .await?
 }
 
+/// Set a note for a skill that exists only in an agent's local directory.
+/// Keyed by (agent, relative_path) since it has no center-library skill id.
+#[tauri::command]
+pub async fn set_local_skill_note(
+    agent: String,
+    relative_path: String,
+    note: String,
+    store: State<'_, Arc<SkillStore>>,
+) -> Result<(), AppError> {
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store
+            .set_local_note_for_skill(&agent, &relative_path, &note)
+            .map_err(AppError::db)
+    })
+    .await?
+}
+
 /// Globally rename a tag across all skills (used by the tag filter bar). If the
 /// new name already exists, the tags are merged.
 #[tauri::command]
