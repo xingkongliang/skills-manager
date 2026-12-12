@@ -383,21 +383,28 @@
       }
     },
     "sourceDiffUnavailable": "El contenido de origen no está disponible en este momento",
-
     "translation": {
-
       "translateToChinese": "Traducir al chino",
-
       "showOriginal": "Mostrar original",
-
       "showChinese": "Mostrar chino",
-
       "translating": "Traduciendo…",
-
-      "notice": "La traducción envía este documento de skill a Google Translate. El archivo original no se modifica.",
-
-      "failed": "Error de traducción: {{error}}"
-
+      "notice": "La traducción envía el documento de skill actual al servicio seleccionado. El archivo original no se modifica.",
+      "failed": "Error de traducción: {{error}}",
+      "providerLabel": "Servicio de traducción",
+      "providers": {
+        "google": "Google Translate (gratis, sin clave)",
+        "azure": "Azure Translator (requiere clave y región)",
+        "deepl": "DeepL API (requiere clave)",
+        "libretranslate": "LibreTranslate (instancia propia o pública)"
+      },
+      "apiKeyLabel": "Clave API",
+      "apiKeyPlaceholder": "Introduce la clave API",
+      "apiKeyOptional": "Clave API (opcional)",
+      "regionLabel": "Región de Azure",
+      "regionPlaceholder": "Por ejemplo, eastasia",
+      "endpointLabel": "Dirección del servicio",
+      "endpointPlaceholder": "Por ejemplo, http://localhost:5000/translate",
+      "keySessionNotice": "Las claves API solo se usan en la memoria de esta ventana; no se guardan en archivos de skill ni en los ajustes."
     },
     "sourceFilter": {
       "all": "Todos los orígenes",

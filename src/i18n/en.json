@@ -336,21 +336,28 @@
       "files": "Files"
     },
     "sourceDiffUnavailable": "Source content is unavailable right now",
-
     "translation": {
-
       "translateToChinese": "Translate to Chinese",
-
       "showOriginal": "Show original",
-
       "showChinese": "Show Chinese",
-
       "translating": "Translating…",
-
-      "notice": "Translation sends this skill document to Google Translate. The original skill file is not changed.",
-
-      "failed": "Translation failed: {{error}}"
-
+      "notice": "Translation sends the current skill document to the selected service. The original skill file is not changed.",
+      "failed": "Translation failed: {{error}}",
+      "providerLabel": "Translation service",
+      "providers": {
+        "google": "Google Translate (free, no key)",
+        "azure": "Azure Translator (API key and region required)",
+        "deepl": "DeepL API (API key required)",
+        "libretranslate": "LibreTranslate (self-hosted or public instance)"
+      },
+      "apiKeyLabel": "API key",
+      "apiKeyPlaceholder": "Enter service API key",
+      "apiKeyOptional": "API key (optional)",
+      "regionLabel": "Azure region",
+      "regionPlaceholder": "For example, eastasia",
+      "endpointLabel": "Service endpoint",
+      "endpointPlaceholder": "For example, http://localhost:5000/translate",
+      "keySessionNotice": "API keys are used in this window's memory only and are not saved to skill files or app settings."
     },
     "sourceDiff": {
       "noChanges": "No changes — the source matches the central library",

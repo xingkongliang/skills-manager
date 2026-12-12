@@ -57,6 +57,7 @@ import { DetailEmptyPaper, DetailEmptyState, DetailPaper } from "./DetailPaper";
 import { ToggleSwitch } from "./ToggleSwitch";
 
 type ContentTab = "local" | "diff" | "source" | "files";
+type TranslationProvider = "google" | "azure" | "deepl" | "libretranslate";
 
 interface Props {
   skill: ManagedSkill | null;
@@ -140,6 +141,10 @@ function SkillDetailPanelContent({
   } | null>(null);
   const [loading, setLoading] = useState(true);
   const [translatedDoc, setTranslatedDoc] = useState<string | null>(null);
+  const [translationProvider, setTranslationProvider] = useState<TranslationProvider>("google");
+  const [translationApiKey, setTranslationApiKey] = useState("");
+  const [translationRegion, setTranslationRegion] = useState("");
+  const [translationEndpoint, setTranslationEndpoint] = useState("");
   const [showTranslatedDoc, setShowTranslatedDoc] = useState(false);
   const [translatingDoc, setTranslatingDoc] = useState(false);
   const [tagEditing, setTagEditing] = useState(false);
@@ -282,7 +287,7 @@ function SkillDetailPanelContent({
     const requestId = ++translationRequestIdRef.current;
     setTranslatingDoc(true);
     try {
-      const translated = await translateSkillMarkdown(activeDoc.content);
+      const translated = await translateSkillMarkdown(activeDoc.content, translationProvider, translationApiKey || null, translationEndpoint || null, translationRegion || null);
       if (requestId === translationRequestIdRef.current) {
         setTranslatedDoc(translated);
         setShowTranslatedDoc(true);
@@ -520,8 +525,64 @@ function SkillDetailPanelContent({
     >
       <SegmentedTabs className="mb-4" tabs={tabs} value={contentTab} onChange={setContentTab} />
       {contentTab === "local" && activeDoc && (
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border-subtle bg-surface px-3 py-2.5">
-          <p className="text-xs leading-5 text-muted">{t("mySkills.translation.notice")}</p>
+        <>
+          <div className="mb-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <label className="sr-only" htmlFor="skill-translation-provider">{t("mySkills.translation.providerLabel")}</label>
+            <select
+              id="skill-translation-provider"
+              value={translationProvider}
+              onChange={(event) => {
+                setTranslationProvider(event.target.value as TranslationProvider);
+                setTranslatedDoc(null);
+                setShowTranslatedDoc(false);
+              }}
+              className="h-9 min-w-0 rounded-md border border-border-subtle bg-background px-2.5 text-xs text-primary outline-none focus:border-accent-border"
+            >
+              <option value="google">{t("mySkills.translation.providers.google")}</option>
+              <option value="azure">{t("mySkills.translation.providers.azure")}</option>
+              <option value="deepl">{t("mySkills.translation.providers.deepl")}</option>
+              <option value="libretranslate">{t("mySkills.translation.providers.libretranslate")}</option>
+            </select>
+            {(translationProvider === "azure" || translationProvider === "deepl" || translationProvider === "libretranslate") && (
+              <input
+                type="password"
+                autoComplete="off"
+                spellCheck={false}
+                value={translationApiKey}
+                onChange={(event) => setTranslationApiKey(event.target.value)}
+                placeholder={translationProvider === "libretranslate"
+                  ? t("mySkills.translation.apiKeyOptional")
+                  : t("mySkills.translation.apiKeyPlaceholder")}
+                aria-label={t("mySkills.translation.apiKeyLabel")}
+                className="h-9 min-w-0 rounded-md border border-border-subtle bg-background px-2.5 text-xs text-primary outline-none placeholder:text-muted focus:border-accent-border"
+              />
+            )}
+            {translationProvider === "azure" && (
+              <input
+                value={translationRegion}
+                onChange={(event) => setTranslationRegion(event.target.value)}
+                placeholder={t("mySkills.translation.regionPlaceholder")}
+                aria-label={t("mySkills.translation.regionLabel")}
+                className="h-9 min-w-0 rounded-md border border-border-subtle bg-background px-2.5 text-xs text-primary outline-none placeholder:text-muted focus:border-accent-border"
+              />
+            )}
+            {(translationProvider === "deepl" || translationProvider === "libretranslate") && (
+              <input
+                value={translationEndpoint || (translationProvider === "deepl" ? "https://api-free.deepl.com/v2/translate" : "")}
+                onChange={(event) => setTranslationEndpoint(event.target.value)}
+                placeholder={translationProvider === "deepl"
+                  ? "https://api-free.deepl.com/v2/translate"
+                  : t("mySkills.translation.endpointPlaceholder")}
+                aria-label={t("mySkills.translation.endpointLabel")}
+                className="h-9 min-w-0 rounded-md border border-border-subtle bg-background px-2.5 text-xs text-primary outline-none placeholder:text-muted focus:border-accent-border"
+              />
+            )}
+          </div>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border-subtle bg-surface px-3 py-2.5">
+            <div className="min-w-0">
+              <p className="text-xs leading-5 text-muted">{t("mySkills.translation.notice")}</p>
+              <p className="mt-1 text-[11px] leading-4 text-muted">{t("mySkills.translation.keySessionNotice")}</p>
+            </div>
           <button
             type="button"
             onClick={() => {
@@ -540,7 +601,8 @@ function SkillDetailPanelContent({
                 ? t(showTranslatedDoc ? "mySkills.translation.showOriginal" : "mySkills.translation.showChinese")
                 : t("mySkills.translation.translateToChinese")}
           </button>
-        </div>
+          </div>
+        </>
       )}
       {body}
     </DetailSheet>

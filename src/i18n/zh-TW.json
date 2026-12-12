@@ -339,21 +339,28 @@
       "source": "來源"
     },
     "sourceDiffUnavailable": "暫時無法讀取來源版本內容",
-
     "translation": {
-
       "translateToChinese": "翻譯為中文",
-
       "showOriginal": "顯示原文",
-
       "showChinese": "顯示中文",
-
       "translating": "正在翻譯…",
-
-      "notice": "點擊翻譯會將目前的技能說明傳送至 Google 翻譯；原始技能檔案不會被修改。",
-
-      "failed": "翻譯失敗：{{error}}"
-
+      "notice": "翻譯會將目前技能說明傳送至所選服務；原始技能檔案不會被修改。",
+      "failed": "翻譯失敗：{{error}}",
+      "providerLabel": "翻譯服務",
+      "providers": {
+        "google": "Google 翻譯（免費免密）",
+        "azure": "Azure Translator（需 API Key 和區域）",
+        "deepl": "DeepL API（需 API Key）",
+        "libretranslate": "LibreTranslate（自託管或公共執行個體）"
+      },
+      "apiKeyLabel": "API Key",
+      "apiKeyPlaceholder": "輸入服務 API Key",
+      "apiKeyOptional": "API Key（選填）",
+      "regionLabel": "Azure 區域",
+      "regionPlaceholder": "例如 eastasia",
+      "endpointLabel": "服務地址",
+      "endpointPlaceholder": "例如 http://localhost:5000/translate",
+      "keySessionNotice": "API Key 僅在目前視窗記憶體中使用，不會儲存到技能檔案或應用設定。"
     },
     "sourceDiff": {
       "noChanges": "無差異 —— 來源與中央倉庫內容一致",
