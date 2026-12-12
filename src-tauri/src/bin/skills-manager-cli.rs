@@ -243,6 +243,12 @@ enum SkillsCommand {
         dry_run: bool,
     },
     Tag(TagArgs),
+    /// Get or set a skill's local note (stored in skill_notes, never in SKILL.md).
+    Note {
+        reference: String,
+        /// New note text. Omit to read the current note. Pass "" to clear it.
+        note: Option<String>,
+    },
 }
 
 #[derive(Args, Debug)]
@@ -1096,6 +1102,23 @@ fn run_skills(args: SkillsArgs, store: &SkillStore, json: bool) -> anyhow::Resul
             print_json(&report, json);
         }
         SkillsCommand::Tag(args) => run_tag(args, store, json)?,
+        SkillsCommand::Note { reference, note } => {
+            let skill = resolve_skill(store, &reference)?;
+            if let Some(new_note) = note {
+                store.set_note_for_skill(&skill.id, &new_note)?;
+            }
+            let current = store
+                .get_note_for_skill(&skill.id)?
+                .unwrap_or_default();
+            print_json(
+                &serde_json::json!({
+                    "skill_id": skill.id,
+                    "name": skill.name,
+                    "note": current,
+                }),
+                json,
+            );
+        }
     }
     Ok(())
 }

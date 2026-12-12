@@ -40,6 +40,8 @@ export interface ManagedSkill {
   targets: SkillTarget[];
   preset_ids: string[];
   tags: string[];
+  /** Local user-authored note (stored in skill_notes, never in SKILL.md). */
+  note?: string;
 }
 
 export interface SkillTarget {
@@ -195,6 +197,8 @@ export interface ProjectSkill {
   in_center: boolean;
   sync_status: "project_only" | "in_sync" | "project_newer" | "center_newer" | "diverged";
   center_skill_id: string | null;
+  /** Local note from the matched center skill (read-only here). */
+  note?: string;
 }
 
 export interface ProjectSkillDocument {
@@ -432,6 +436,12 @@ export const getAllTags = () => invoke<string[]>("get_all_tags");
 
 export const setSkillTags = (skillId: string, tags: string[]) =>
   invoke<void>("set_skill_tags", { skillId, tags });
+
+export const setSkillNote = (skillId: string, note: string) =>
+  invoke<void>("set_skill_note", { skillId, note });
+
+export const setLocalSkillNote = (agent: string, relativePath: string, note: string) =>
+  invoke<void>("set_local_skill_note", { agent, relativePath, note });
 
 export const renameTag = (oldName: string, newName: string) =>
   invoke<void>("rename_tag", { oldName, newName });

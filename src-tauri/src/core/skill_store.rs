@@ -1296,6 +1296,93 @@ impl SkillStore {
         Ok(map)
     }
 
+    // ── Skill Notes (local, user-authored; never written to SKILL.md) ──
+
+    pub fn get_notes_map(&self) -> Result<std::collections::HashMap<String, String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT skill_id, note FROM skill_notes")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut map: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        for row in rows.filter_map(|r| r.ok()) {
+            map.insert(row.0, row.1);
+        }
+        Ok(map)
+    }
+
+    pub fn get_note_for_skill(&self, skill_id: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT note FROM skill_notes WHERE skill_id = ?1")?;
+        let mut rows = stmt.query_map(params![skill_id], |row| row.get::<_, String>(0))?;
+        Ok(rows.next().transpose()?)
+    }
+
+    pub fn set_note_for_skill(&self, skill_id: &str, note: &str) -> Result<()> {
+        let note = note.trim();
+        let conn = self.conn.lock().unwrap();
+        if note.is_empty() {
+            conn.execute(
+                "DELETE FROM skill_notes WHERE skill_id = ?1",
+                params![skill_id],
+            )?;
+        } else {
+            conn.execute(
+                "INSERT INTO skill_notes (skill_id, note) VALUES (?1, ?2) \
+                 ON CONFLICT(skill_id) DO UPDATE SET note = excluded.note",
+                params![skill_id, note],
+            )?;
+        }
+        Ok(())
+    }
+
+    // ── Local (agent-directory) skill notes ──
+    // Keyed by (agent, relative_path): these skills have no center-library row,
+    // so they cannot use the skill_notes table's skill_id foreign key.
+
+    pub fn get_local_notes_map(
+        &self,
+    ) -> Result<std::collections::HashMap<(String, String), String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT agent, relative_path, note FROM local_skill_notes")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut map = std::collections::HashMap::new();
+        for row in rows.filter_map(|r| r.ok()) {
+            map.insert((row.0, row.1), row.2);
+        }
+        Ok(map)
+    }
+
+    pub fn set_local_note_for_skill(
+        &self,
+        agent: &str,
+        relative_path: &str,
+        note: &str,
+    ) -> Result<()> {
+        let note = note.trim();
+        let conn = self.conn.lock().unwrap();
+        if note.is_empty() {
+            conn.execute(
+                "DELETE FROM local_skill_notes WHERE agent=?1 AND relative_path=?2",
+                params![agent, relative_path],
+            )?;
+        } else {
+            conn.execute(
+                "INSERT INTO local_skill_notes (agent, relative_path, note) VALUES (?1,?2,?3) \
+                 ON CONFLICT(agent, relative_path) DO UPDATE SET note=excluded.note",
+                params![agent, relative_path, note],
+            )?;
+        }
+        Ok(())
+    }
+
     /// Globally rename a tag across every skill that carries it. Returns the
     /// ids of the affected skills so the caller can refresh their metadata.
     /// If a skill already has `new`, the rows are merged (no duplicate) thanks

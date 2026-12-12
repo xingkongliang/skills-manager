@@ -2,7 +2,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::Connection;
 
 /// Current schema version. Bump this when adding a new migration.
-const LATEST_VERSION: u32 = 9;
+const LATEST_VERSION: u32 = 11;
 
 /// Run all pending migrations on the database.
 ///
@@ -56,6 +56,8 @@ fn migrate_step(conn: &Connection, from_version: u32) -> Result<()> {
         6 => migrate_v6_to_v7(conn),
         7 => migrate_v7_to_v8(conn),
         8 => migrate_v8_to_v9(conn),
+        9 => migrate_v9_to_v10(conn),
+        10 => migrate_v10_to_v11(conn),
         _ => bail!("unknown migration version: {from_version}"),
     }
 }
@@ -176,6 +178,18 @@ fn migrate_v0_to_v1(conn: &Connection) -> Result<()> {
             PRIMARY KEY(skill_id, tag)
         );
         CREATE INDEX IF NOT EXISTS idx_skill_tags_tag ON skill_tags(tag);
+
+        CREATE TABLE IF NOT EXISTS skill_notes (
+            skill_id TEXT PRIMARY KEY REFERENCES skills(id) ON DELETE CASCADE,
+            note TEXT NOT NULL DEFAULT ''
+        );
+
+        CREATE TABLE IF NOT EXISTS local_skill_notes (
+            agent TEXT NOT NULL,
+            relative_path TEXT NOT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY(agent, relative_path)
+        );
         ",
     )?;
 
@@ -338,6 +352,38 @@ fn migrate_v8_to_v9(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// v9 → v10: local, user-authored notes for skills. Stored in a dedicated
+/// table (never in SKILL.md) so GitHub/git skill updates cannot overwrite
+/// them; the row follows the skill via ON DELETE CASCADE.
+fn migrate_v9_to_v10(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS skill_notes (
+            skill_id TEXT PRIMARY KEY REFERENCES skills(id) ON DELETE CASCADE,
+            note TEXT NOT NULL DEFAULT ''
+        );
+        ",
+    )?;
+    Ok(())
+}
+
+/// v10 → v11: notes for skills that exist only in an agent's local directory
+/// (not in the center library). Keyed by (agent, relative_path) so they are
+/// stable across re-scans and don't need a center skill row.
+fn migrate_v10_to_v11(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS local_skill_notes (
+            agent TEXT NOT NULL,
+            relative_path TEXT NOT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY(agent, relative_path)
+        );
+        ",
+    )?;
+    Ok(())
+}
+
 // ── Helpers ──
 
 fn add_column_if_missing(
@@ -404,8 +450,82 @@ mod tests {
         assert!(tables.contains(&"scenarios".to_string()));
         assert!(tables.contains(&"projects".to_string()));
         assert!(tables.contains(&"skill_tags".to_string()));
+        assert!(tables.contains(&"skill_notes".to_string()));
+        assert!(tables.contains(&"local_skill_notes".to_string()));
         assert!(tables.contains(&"scenario_skill_tools".to_string()));
         assert!(tables.contains(&"audit_log".to_string()));
+    }
+
+    #[test]
+    fn test_v9_database_upgrades_with_skill_notes() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+
+        // Build a v9 database: everything except the new skill_notes table.
+        run_migrations(&conn).unwrap();
+        conn.execute("DROP TABLE skill_notes", []).unwrap();
+        conn.pragma_update(None, "user_version", 9).unwrap();
+
+        conn.execute(
+            "INSERT INTO skills (id, name, source_type, central_path) VALUES ('s1','one','local','/one')",
+            [],
+        )
+        .unwrap();
+
+        run_migrations(&conn).unwrap();
+        let version: u32 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, LATEST_VERSION);
+
+        let exists: bool = conn
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='skill_notes'",
+                [],
+                |_| Ok(true),
+            )
+            .unwrap_or(false);
+        assert!(exists, "v9 → v10 must create skill_notes");
+
+        // Rows follow their skill via ON DELETE CASCADE.
+        conn.execute(
+            "INSERT INTO skill_notes (skill_id, note) VALUES ('s1','hello')",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM skills WHERE id='s1'", []).unwrap();
+        let remaining: i64 = conn
+            .query_row("SELECT COUNT(*) FROM skill_notes", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(remaining, 0, "note must be deleted with its skill");
+    }
+
+    #[test]
+    fn test_v10_database_upgrades_with_local_skill_notes() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        conn.execute("DROP TABLE local_skill_notes", []).unwrap();
+        conn.pragma_update(None, "user_version", 10).unwrap();
+
+        run_migrations(&conn).unwrap();
+        let version: u32 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, LATEST_VERSION);
+
+        conn.execute(
+            "INSERT INTO local_skill_notes (agent, relative_path, note) VALUES ('claude_code','x/SKILL.md','hello')",
+            [],
+        )
+        .unwrap();
+        let note: String = conn
+            .query_row(
+                "SELECT note FROM local_skill_notes WHERE agent='claude_code' AND relative_path='x/SKILL.md'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(note, "hello");
     }
 
     #[test]

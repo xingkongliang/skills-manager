@@ -33,6 +33,7 @@ import { DetailSheet } from "../components/DetailSheet";
 import { SegmentedTabs } from "../components/SegmentedTabs";
 import { DetailEmptyPaper, DetailPaper } from "../components/DetailPaper";
 import { SkillMarkdown } from "../components/SkillMarkdown";
+import { SkillNoteEditor } from "../components/SkillNoteEditor";
 import { DocumentDiffViewer } from "../components/DocumentDiffViewer";
 import * as api from "../lib/tauri";
 import type { ManagedSkill, ProjectSkill } from "../lib/tauri";
@@ -59,6 +60,9 @@ function WorkspaceSkillCard({
   title,
   description,
   tags = [],
+  note,
+  notePlaceholder,
+  onSaveNote,
   status,
   fileCount = 0,
   active = false,
@@ -72,6 +76,10 @@ function WorkspaceSkillCard({
   title: string;
   description?: string | null;
   tags?: WorkspaceSkillCardTag[];
+  note?: string;
+  notePlaceholder?: string;
+  /** When provided, the note is editable; otherwise read-only. */
+  onSaveNote?: (value: string) => void;
   status: WorkspaceSkillCardStatus;
   fileCount?: number;
   active?: boolean;
@@ -117,6 +125,14 @@ function WorkspaceSkillCard({
         <p className="min-w-0 flex-1 truncate text-[13px] text-muted">
           {description || "-"}
         </p>
+        {note ? (
+          <span
+            title={note + (onSaveNote ? "（点开详情可编辑）" : "")}
+            className="max-w-[140px] shrink-0 truncate text-[12px] text-amber-600 dark:text-amber-400/80"
+          >
+            {note}
+          </span>
+        ) : null}
         {tags.length > 0 && (
           <div className="flex shrink-0 items-center gap-1.5">
             {tags.map((tag) => (
@@ -157,6 +173,9 @@ function WorkspaceSkillCard({
     );
   }
 
+  const [noteEditing, setNoteEditing] = useState(false);
+  const [noteValue, setNoteValue] = useState("");
+
   return (
     <div
       className={cn(
@@ -186,6 +205,18 @@ function WorkspaceSkillCard({
         <p className="truncate text-[13px] leading-[18px] text-muted">
           {description || "-"}
         </p>
+        {onSaveNote && (
+          <SkillNoteEditor
+            note={note ?? ""}
+            placeholder={notePlaceholder ?? ""}
+            editing={noteEditing}
+            value={noteValue}
+            onValueChange={setNoteValue}
+            onStartEditing={() => { setNoteEditing(true); setNoteValue(note ?? ""); }}
+            onStopEditing={() => { setNoteEditing(false); setNoteValue(""); }}
+            onCommit={(value) => { setNoteEditing(false); setNoteValue(""); onSaveNote(value); }}
+          />
+        )}
         {tags.length > 0 && (
           <div className="mt-2 flex flex-wrap items-center gap-1">
             {tags.map((tag) => (
@@ -655,6 +686,29 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
       }
     },
     [currentTool, loadLocalSkills, t]
+  );
+
+  /** Save a note: on the center skill if linked, else on the local skill key. */
+  const handleSaveNote = useCallback(
+    async (skill: ProjectSkill, value: string) => {
+      try {
+        if (skill.center_skill_id) {
+          await api.setSkillNote(skill.center_skill_id, value);
+        } else {
+          await api.setLocalSkillNote(skill.agent, skill.relative_path, value);
+        }
+        await loadLocalSkills();
+        const same = localDetailSkill && (
+          skill.center_skill_id
+            ? localDetailSkill.center_skill_id === skill.center_skill_id
+            : localDetailSkill.agent === skill.agent && localDetailSkill.relative_path === skill.relative_path
+        );
+        if (same) setLocalDetailSkill((prev) => prev ? { ...prev, note: value } : prev);
+      } catch (error: unknown) {
+        toast.error(getErrorMessage(error, t("common.error")));
+      }
+    },
+    [loadLocalSkills, localDetailSkill, t]
   );
 
   const openLocalDetail = useCallback(
@@ -1138,6 +1192,9 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
                 viewMode={viewMode}
                 title={skill.name}
                 description={skill.description || skill.relative_path}
+                note={skill.note ?? ""}
+                notePlaceholder={t("mySkills.notePlaceholder")}
+                onSaveNote={(value) => { void handleSaveNote(skill, value); }}
                 tags={skill.tags.map((tag) => ({ label: tag, className: getTagColor(tag, allLocalTags) }))}
                 status={statusMeta}
                 fileCount={skill.files.length}
@@ -1182,9 +1239,16 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
         description={localDetailSkill?.description}
         meta={
           localDetailSkill ? (
-            <span className={cn("inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium", getLocalStatusMeta(t, localDetailSkill.sync_status).className)}>
-              {getLocalStatusMeta(t, localDetailSkill.sync_status).label}
-            </span>
+            <div className="group flex flex-col gap-2">
+              <span className={cn("inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium", getLocalStatusMeta(t, localDetailSkill.sync_status).className)}>
+                {getLocalStatusMeta(t, localDetailSkill.sync_status).label}
+              </span>
+              <LocalSkillNoteEditor
+                note={localDetailSkill.note ?? ""}
+                placeholder={t("mySkills.notePlaceholder")}
+                onCommit={(value) => { void handleSaveNote(localDetailSkill, value); }}
+              />
+            </div>
           ) : null
         }
         onClose={() => setLocalDetailSkill(null)}
@@ -1293,3 +1357,29 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
   );
 }
 
+
+/** Note editor for the workspace detail sheet (owns its own editing state). */
+function LocalSkillNoteEditor({
+  note,
+  placeholder,
+  onCommit,
+}: {
+  note: string;
+  placeholder: string;
+  onCommit: (value: string) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState("");
+  return (
+    <SkillNoteEditor
+      note={note}
+      placeholder={placeholder}
+      editing={editing}
+      value={value}
+      onValueChange={setValue}
+      onStartEditing={() => { setEditing(true); setValue(note); }}
+      onStopEditing={() => { setEditing(false); setValue(""); }}
+      onCommit={(v) => { setEditing(false); setValue(""); onCommit(v); }}
+    />
+  );
+}

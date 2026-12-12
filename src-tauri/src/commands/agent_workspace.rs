@@ -54,6 +54,8 @@ fn enrich_center_status(
     all_managed: &[SkillRecord],
     all_targets: &[SkillTargetRecord],
     tags_map: &std::collections::HashMap<String, Vec<String>>,
+    notes_map: &std::collections::HashMap<String, String>,
+    local_notes_map: &std::collections::HashMap<(String, String), String>,
 ) -> Vec<project_scanner::ProjectSkillInfo> {
     for skill in &mut skills {
         let matched = find_verified_center_match(skill, all_managed, all_targets);
@@ -63,6 +65,16 @@ fn enrich_center_status(
             .center_skill_id
             .as_ref()
             .and_then(|skill_id| tags_map.get(skill_id).cloned())
+            .unwrap_or_default();
+        skill.note = skill
+            .center_skill_id
+            .as_ref()
+            .and_then(|skill_id| notes_map.get(skill_id).cloned())
+            .or_else(|| {
+                local_notes_map
+                    .get(&(skill.agent.clone(), skill.relative_path.clone()))
+                    .cloned()
+            })
             .unwrap_or_default();
         skill.sync_status = classify_sync_status(skill, matched);
     }
@@ -151,11 +163,15 @@ pub async fn get_global_local_skills(
         let all_managed = store.get_all_skills().map_err(AppError::db)?;
         let all_targets = store.get_all_targets().map_err(AppError::db)?;
         let tags_map = store.get_tags_map().unwrap_or_default();
+        let notes_map = store.get_notes_map().unwrap_or_default();
+        let local_notes_map = store.get_local_notes_map().unwrap_or_default();
         Ok(enrich_center_status(
             skills,
             &all_managed,
             &all_targets,
             &tags_map,
+            &notes_map,
+            &local_notes_map,
         ))
     })
     .await?
@@ -910,6 +926,7 @@ mod tests {
             in_center: false,
             sync_status: "project_only".to_string(),
             center_skill_id: None,
+            note: String::new(),
             last_modified_at: None,
             content_hash: Some("same-hash".to_string()),
         };
@@ -942,7 +959,7 @@ mod tests {
             vec!["create".to_string(), "manage".to_string()],
         );
 
-        let enriched = enrich_center_status(vec![skill], &[managed], &[], &tags_map);
+        let enriched = enrich_center_status(vec![skill], &[managed], &[], &tags_map, &HashMap::new(), &HashMap::new());
         assert_eq!(enriched[0].center_skill_id.as_deref(), Some("center-id"));
         assert_eq!(
             enriched[0].tags,

@@ -224,6 +224,8 @@ pub struct ManagedSkillDto {
     pub targets: Vec<TargetDto>,
     pub preset_ids: Vec<String>,
     pub tags: Vec<String>,
+    /// Local user-authored note, stored in skill_notes (never in SKILL.md).
+    pub note: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -370,10 +372,11 @@ pub async fn get_managed_skills(
         let skills = store.get_all_skills().map_err(AppError::db)?;
         let all_targets = store.get_all_targets().map_err(AppError::db)?;
         let tags_map = store.get_tags_map().map_err(AppError::db)?;
+        let notes_map = store.get_notes_map().map_err(AppError::db)?;
         let count = skills.len();
         let dtos: Vec<ManagedSkillDto> = skills
             .into_iter()
-            .map(|skill| managed_skill_to_dto(&store, skill, &all_targets, &tags_map))
+            .map(|skill| managed_skill_to_dto(&store, skill, &all_targets, &tags_map, &notes_map))
             .collect();
         let elapsed_ms = start.elapsed().as_millis();
         if should_log_first_or_slow(&GET_MANAGED_SKILLS_FIRST_CALL, elapsed_ms, 100) {
@@ -396,10 +399,11 @@ pub async fn get_skills_for_preset(
             .map_err(AppError::db)?;
         let all_targets = store.get_all_targets().map_err(AppError::db)?;
         let tags_map = store.get_tags_map().map_err(AppError::db)?;
+        let notes_map = store.get_notes_map().map_err(AppError::db)?;
 
         Ok(skills
             .into_iter()
-            .map(|skill| managed_skill_to_dto(&store, skill, &all_targets, &tags_map))
+            .map(|skill| managed_skill_to_dto(&store, skill, &all_targets, &tags_map, &notes_map))
             .collect())
     })
     .await?
@@ -2289,6 +2293,7 @@ fn managed_skill_to_dto(
     skill: SkillRecord,
     all_targets: &[SkillTargetRecord],
     tags_map: &std::collections::HashMap<String, Vec<String>>,
+    notes_map: &std::collections::HashMap<String, String>,
 ) -> ManagedSkillDto {
     let targets = all_targets
         .iter()
@@ -2306,6 +2311,7 @@ fn managed_skill_to_dto(
 
     let preset_ids = store.get_scenarios_for_skill(&skill.id).unwrap_or_default();
     let tags = tags_map.get(&skill.id).cloned().unwrap_or_default();
+    let note = notes_map.get(&skill.id).cloned().unwrap_or_default();
 
     // Prefer description from SKILL.md so the list view reflects edits made
     // directly on disk (file watcher emits a change event; this read serves
@@ -2338,6 +2344,7 @@ fn managed_skill_to_dto(
         targets,
         preset_ids,
         tags,
+        note,
     }
 }
 
@@ -2351,7 +2358,8 @@ pub fn managed_skill_by_id(
         .ok_or_else(|| AppError::not_found("Skill not found"))?;
     let all_targets = store.get_all_targets().map_err(AppError::db)?;
     let tags_map = store.get_tags_map().map_err(AppError::db)?;
-    Ok(managed_skill_to_dto(store, skill, &all_targets, &tags_map))
+    let notes_map = store.get_notes_map().map_err(AppError::db)?;
+    Ok(managed_skill_to_dto(store, skill, &all_targets, &tags_map, &notes_map))
 }
 
 /// Update an installed git-sourced skill.
@@ -3751,6 +3759,42 @@ pub fn set_skill_tags_internal(
         sync_metadata::ensure_skill_metadata_unlocked(store, skill_id)
     })
     .map_err(AppError::db)
+}
+
+/// Set a local user-authored note for a skill. The note lives only in
+/// `skill_notes` and is never written into SKILL.md, so git skill updates
+/// cannot overwrite it.
+#[tauri::command]
+pub async fn set_skill_note(
+    skill_id: String,
+    note: String,
+    store: State<'_, Arc<SkillStore>>,
+) -> Result<(), AppError> {
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store
+            .set_note_for_skill(&skill_id, &note)
+            .map_err(AppError::db)
+    })
+    .await?
+}
+
+/// Set a note for a skill that exists only in an agent's local directory.
+/// Keyed by (agent, relative_path) since it has no center-library skill id.
+#[tauri::command]
+pub async fn set_local_skill_note(
+    agent: String,
+    relative_path: String,
+    note: String,
+    store: State<'_, Arc<SkillStore>>,
+) -> Result<(), AppError> {
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store
+            .set_local_note_for_skill(&agent, &relative_path, &note)
+            .map_err(AppError::db)
+    })
+    .await?
 }
 
 /// Globally rename a tag across all skills (used by the tag filter bar). If the
