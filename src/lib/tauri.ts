@@ -270,6 +270,16 @@ export const getSkillsForPreset = (presetId: string) =>
 export const getSkillDocument = (skillId: string) =>
   invoke<SkillDocument>("get_skill_document", { skillId });
 
+export type TranslationProvider = "google" | "azure" | "deepl" | "libretranslate";
+
+export const translateSkillMarkdown = (
+  content: string,
+  provider: TranslationProvider,
+  apiKey: string | null,
+  endpoint: string | null,
+  region: string | null,
+) => invoke<string>("translate_skill_markdown", { content, provider, apiKey, endpoint, region });
+
 export const getSourceSkillDocument = (skillId: string) =>
   invoke<SourceSkillDocument>("get_source_skill_document", { skillId });
 

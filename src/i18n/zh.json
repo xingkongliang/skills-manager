@@ -336,6 +336,29 @@
       "files": "文件"
     },
     "sourceDiffUnavailable": "暂时无法读取来源版本内容",
+    "translation": {
+      "translateToChinese": "翻译为中文",
+      "showOriginal": "显示原文",
+      "showChinese": "显示中文",
+      "translating": "正在翻译…",
+      "notice": "翻译会把当前技能说明发送到所选服务；原始技能文件不会被修改。",
+      "failed": "翻译失败：{{error}}",
+      "providerLabel": "翻译服务",
+      "providers": {
+        "google": "Google 翻译（免费免密）",
+        "azure": "Azure Translator（需 API Key 和区域）",
+        "deepl": "DeepL API（需 API Key）",
+        "libretranslate": "LibreTranslate（自托管或公共实例）"
+      },
+      "apiKeyLabel": "API Key",
+      "apiKeyPlaceholder": "输入服务 API Key",
+      "apiKeyOptional": "API Key（可选）",
+      "regionLabel": "Azure 区域",
+      "regionPlaceholder": "例如 eastasia",
+      "endpointLabel": "服务地址",
+      "endpointPlaceholder": "例如 http://localhost:5000/translate",
+      "keySessionNotice": "API Key 只在当前窗口内存中使用，不会保存到技能文件或应用设置。"
+    },
     "sourceDiff": {
       "noChanges": "无差异 —— 来源与中心库内容一致",
       "status": {
