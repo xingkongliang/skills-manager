@@ -292,6 +292,22 @@ decide.
 "$SM" skills tag list           # all distinct tags
 ```
 
+## Note
+
+The user's own one-line note on a skill ("what is this for"). It stays on this
+device: it is not written into `SKILL.md` or the Git backup, and upstream
+updates never touch it. `skills show` includes it as `note`.
+
+```bash
+"$SM" --json skills note <skill>                       # read
+"$SM" --json skills note <skill> "for PDF forms" --dry-run
+"$SM" --json skills note <skill> "for PDF forms"       # set
+"$SM" --json skills note <skill> ""                    # clear
+```
+
+The report is `{skill_id, name, note, changed, dry_run}`. Write a note only
+when the user asks for one; do not overwrite an existing note without saying so.
+
 Useful organization queries:
 
 ```bash

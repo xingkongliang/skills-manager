@@ -14,7 +14,7 @@ const fixture = vi.hoisted(() => ({
     source_subpath: "skills/gone", source_branch: null, source_revision: "old",
     remote_revision: "new", update_status: "update_available", last_checked_at: null,
     last_check_error: null, central_path: "/fixture/gone", enabled: true,
-    created_at: 1, updated_at: 1, status: "ok", targets: [], preset_ids: [], tags: [],
+    created_at: 1, updated_at: 1, status: "ok", targets: [], preset_ids: [], tags: [], note: "",
   },
   refresh: vi.fn(async () => {}),
 }));

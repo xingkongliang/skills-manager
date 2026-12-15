@@ -415,6 +415,7 @@
       "unknownSource": "未分类"
     },
     "notePlaceholder": "添加备注…",
+    "noteLocalOnly": "备注只保存在本机，不会进入 Git 备份。",
     "tags": {
       "filter": "标签",
       "allTags": "全部标签",

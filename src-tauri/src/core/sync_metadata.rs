@@ -814,6 +814,39 @@ mod tests {
         }
     }
 
+    /// Notes live only in the database, keyed by skill id: a reindex (every
+    /// launch and CLI command) and a local update keep them, and they are
+    /// never written into the skill's files.
+    #[test]
+    fn skill_note_survives_reindex_and_update() {
+        let repo = test_repo();
+        let source = repo._tmp.path().join("source");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("SKILL.md"), "---\nname: s\ndescription: d\n---\n").unwrap();
+        let installed = super::super::installer::install_from_local(&source, None).unwrap();
+        let mut record = sample_skill("skill-1", &installed.central_path);
+        record.source_ref = Some(source.to_string_lossy().to_string());
+        repo.store.insert_skill(&record).unwrap();
+        write_all_from_db_unlocked(&repo.store).unwrap();
+        repo.store.set_note_for_skill("skill-1", "  for PDFs  ").unwrap();
+
+        reindex_from_metadata_unlocked(&repo.store).unwrap();
+        fs::write(source.join("SKILL.md"), "---\nname: s\ndescription: new\n---\n").unwrap();
+        crate::commands::skills::reimport_local_skill_internal(&repo.store, "skill-1", None)
+            .unwrap();
+        reindex_from_metadata_unlocked(&repo.store).unwrap();
+
+        assert_eq!(
+            repo.store.get_note_for_skill("skill-1").unwrap().as_deref(),
+            Some("for PDFs")
+        );
+        let skill_md = fs::read_to_string(installed.central_path.join("SKILL.md")).unwrap();
+        assert!(!skill_md.contains("for PDFs"));
+
+        repo.store.set_note_for_skill("skill-1", " ").unwrap();
+        assert_eq!(repo.store.get_note_for_skill("skill-1").unwrap(), None);
+    }
+
     #[test]
     fn installed_name_survives_reindex_update_and_restore() {
         let repo = test_repo();

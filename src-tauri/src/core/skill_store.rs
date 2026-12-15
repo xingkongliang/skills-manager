@@ -1296,7 +1296,8 @@ impl SkillStore {
         Ok(map)
     }
 
-    // ── Skill Notes (local, user-authored; never written to SKILL.md) ──
+    // ── Skill notes: the user's own, kept only in this database (never in
+    // SKILL.md or the Git backup), so upstream updates cannot touch them ──
 
     pub fn get_notes_map(&self) -> Result<std::collections::HashMap<String, String>> {
         let conn = self.conn.lock().unwrap();
@@ -1304,10 +1305,10 @@ impl SkillStore {
         let rows = stmt.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
-        let mut map: std::collections::HashMap<String, String> =
-            std::collections::HashMap::new();
-        for row in rows.filter_map(|r| r.ok()) {
-            map.insert(row.0, row.1);
+        let mut map = std::collections::HashMap::new();
+        for row in rows {
+            let (skill_id, note) = row?;
+            map.insert(skill_id, note);
         }
         Ok(map)
     }
@@ -1332,52 +1333,6 @@ impl SkillStore {
                 "INSERT INTO skill_notes (skill_id, note) VALUES (?1, ?2) \
                  ON CONFLICT(skill_id) DO UPDATE SET note = excluded.note",
                 params![skill_id, note],
-            )?;
-        }
-        Ok(())
-    }
-
-    // ── Local (agent-directory) skill notes ──
-    // Keyed by (agent, relative_path): these skills have no center-library row,
-    // so they cannot use the skill_notes table's skill_id foreign key.
-
-    pub fn get_local_notes_map(
-        &self,
-    ) -> Result<std::collections::HashMap<(String, String), String>> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare("SELECT agent, relative_path, note FROM local_skill_notes")?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })?;
-        let mut map = std::collections::HashMap::new();
-        for row in rows.filter_map(|r| r.ok()) {
-            map.insert((row.0, row.1), row.2);
-        }
-        Ok(map)
-    }
-
-    pub fn set_local_note_for_skill(
-        &self,
-        agent: &str,
-        relative_path: &str,
-        note: &str,
-    ) -> Result<()> {
-        let note = note.trim();
-        let conn = self.conn.lock().unwrap();
-        if note.is_empty() {
-            conn.execute(
-                "DELETE FROM local_skill_notes WHERE agent=?1 AND relative_path=?2",
-                params![agent, relative_path],
-            )?;
-        } else {
-            conn.execute(
-                "INSERT INTO local_skill_notes (agent, relative_path, note) VALUES (?1,?2,?3) \
-                 ON CONFLICT(agent, relative_path) DO UPDATE SET note=excluded.note",
-                params![agent, relative_path, note],
             )?;
         }
         Ok(())

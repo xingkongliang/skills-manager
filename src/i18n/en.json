@@ -415,6 +415,7 @@
       "unknownSource": "Unclassified"
     },
     "notePlaceholder": "Add a note…",
+    "noteLocalOnly": "Notes stay on this device; they are not included in the Git backup.",
     "tags": {
       "filter": "Tags",
       "allTags": "All Tags",

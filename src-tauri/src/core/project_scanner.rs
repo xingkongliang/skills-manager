@@ -36,9 +36,6 @@ pub struct ProjectSkillInfo {
     pub sync_status: String,
     #[serde(default)]
     pub center_skill_id: Option<String>,
-    /// Local note from the matched center skill, if any. Not stored here.
-    #[serde(default)]
-    pub note: String,
     #[serde(skip_serializing)]
     pub last_modified_at: Option<i64>,
     #[serde(skip_serializing)]
@@ -210,7 +207,6 @@ fn read_skills_from_dir_recursive(
                 in_center: false,
                 sync_status: "project_only".to_string(),
                 center_skill_id: None,
-            note: String::new(),
                 last_modified_at,
                 content_hash,
             });

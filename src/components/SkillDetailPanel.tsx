@@ -387,6 +387,9 @@ function SkillDetailPanelContent({
           onCommit={handleSaveNote}
         />
       )}
+      {onSaveNote && (skill.note || noteEditing) && (
+        <p className="text-[12px] text-muted">{t("mySkills.noteLocalOnly")}</p>
+      )}
     </div>
   ) : null;
 

@@ -15,8 +15,9 @@ interface Props {
 }
 
 /**
- * A skill's local note: one-line text under the description. Click to edit,
- * Enter commits, Escape cancels. Never written to SKILL.md.
+ * The user's own note on a skill: one line under the description. Click to
+ * edit, Enter or blur saves, Escape cancels. Kept only in this device's
+ * database — never in SKILL.md or the Git backup.
  */
 export function SkillNoteEditor({
   note,
@@ -39,6 +40,8 @@ export function SkillNoteEditor({
           placeholder={placeholder}
           onChange={(e) => onValueChange(e.target.value)}
           onKeyDown={(e) => {
+            // Enter / Escape while an IME is composing pick a candidate.
+            if (e.nativeEvent.isComposing) return;
             if (e.key === "Enter") {
               e.preventDefault();
               onCommit(value);
@@ -49,7 +52,7 @@ export function SkillNoteEditor({
             }
           }}
           onBlur={() => onCommit(value)}
-          className="w-full rounded-md border border-border-subtle bg-surface px-2 py-1 text-[12px] leading-[16px] text-secondary outline-none placeholder:text-faint focus:border-amber-500/60"
+          className="app-input h-8 w-full bg-background px-2 text-[12px]"
         />
       </div>
     );
@@ -61,7 +64,7 @@ export function SkillNoteEditor({
         <span
           onClick={(e) => { e.stopPropagation(); onStartEditing(); }}
           title={note}
-          className="min-w-0 flex-1 cursor-text truncate text-[12px] leading-[16px] text-amber-600 dark:text-amber-400/80 hover:underline"
+          className="min-w-0 flex-1 cursor-text truncate text-[12px] leading-[16px] text-muted hover:underline"
         >
           {note}
         </span>

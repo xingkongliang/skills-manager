@@ -243,11 +243,15 @@ enum SkillsCommand {
         dry_run: bool,
     },
     Tag(TagArgs),
-    /// Get or set a skill's local note (stored in skill_notes, never in SKILL.md).
+    /// Read or set your own note on a skill. Notes stay on this device: they
+    /// are not written into SKILL.md or the Git backup.
     Note {
         reference: String,
-        /// New note text. Omit to read the current note. Pass "" to clear it.
+        /// New note text. Omit to read the current note; pass "" to clear it.
         note: Option<String>,
+        /// Report what the note would become without saving it.
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -563,6 +567,8 @@ struct DeploymentVerification {
 struct SkillDetail {
     #[serde(flatten)]
     summary: SkillSummary,
+    /// The user's own note ("" when none); see `skills note`.
+    note: String,
     skill_file: String,
     files: Vec<String>,
     markdown: String,
@@ -722,6 +728,17 @@ struct AdoptReport {
     adopted: Vec<InstallReport>,
     candidates: Vec<AdoptCandidate>,
     skipped: Vec<AdoptCandidate>,
+}
+
+#[derive(Debug, Serialize)]
+struct NoteReport {
+    skill_id: String,
+    name: String,
+    /// The note after this command ("" when none); with --dry-run, the note it
+    /// would save.
+    note: String,
+    changed: bool,
+    dry_run: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -1103,23 +1120,11 @@ fn run_skills(args: SkillsArgs, store: &SkillStore, json: bool) -> anyhow::Resul
             print_json(&report, json);
         }
         SkillsCommand::Tag(args) => run_tag(args, store, json)?,
-        SkillsCommand::Note { reference, note } => {
-            let skill = resolve_skill(store, &reference)?;
-            if let Some(new_note) = note {
-                store.set_note_for_skill(&skill.id, &new_note)?;
-            }
-            let current = store
-                .get_note_for_skill(&skill.id)?
-                .unwrap_or_default();
-            print_json(
-                &serde_json::json!({
-                    "skill_id": skill.id,
-                    "name": skill.name,
-                    "note": current,
-                }),
-                json,
-            );
-        }
+        SkillsCommand::Note {
+            reference,
+            note,
+            dry_run,
+        } => print_json(&run_note(store, &reference, note.as_deref(), dry_run)?, json),
     }
     Ok(())
 }
@@ -1236,6 +1241,28 @@ fn list_skills_filtered(
         .collect())
 }
 
+fn run_note(
+    store: &SkillStore,
+    reference: &str,
+    new_note: Option<&str>,
+    dry_run: bool,
+) -> anyhow::Result<NoteReport> {
+    let skill = resolve_skill(store, reference)?;
+    let current = store.get_note_for_skill(&skill.id)?.unwrap_or_default();
+    let note = new_note.map_or_else(|| current.clone(), |n| n.trim().to_string());
+    let changed = note != current;
+    if changed && !dry_run {
+        store.set_note_for_skill(&skill.id, &note)?;
+    }
+    Ok(NoteReport {
+        skill_id: skill.id,
+        name: skill.name,
+        note,
+        changed,
+        dry_run,
+    })
+}
+
 fn show_skill(store: &SkillStore, reference: &str) -> anyhow::Result<SkillDetail> {
     let skill = resolve_skill(store, reference)?;
 
@@ -1253,6 +1280,7 @@ fn show_skill(store: &SkillStore, reference: &str) -> anyhow::Result<SkillDetail
 
     Ok(SkillDetail {
         summary,
+        note: store.get_note_for_skill(&skill.id)?.unwrap_or_default(),
         skill_file: skill_file.to_string_lossy().to_string(),
         files: collect_files(&skill_dir)?,
         markdown,
@@ -4437,6 +4465,28 @@ mod tests {
         assert_eq!(deploy(false).changed_pairs, 1);
         assert!(new_root.join("demo/SKILL.md").is_file());
         assert_eq!(deploy(false).changed_pairs, 0);
+    }
+
+    #[test]
+    fn note_reads_sets_clears_and_dry_runs() {
+        let tmp = tempdir().unwrap();
+        let (store, _) = sync_mode_fixture(tmp.path(), "symlink");
+
+        let read = run_note(&store, "demo", None, false).unwrap();
+        assert_eq!((read.note.as_str(), read.changed), ("", false));
+
+        let dry = run_note(&store, "demo", Some(" for PDFs "), true).unwrap();
+        assert_eq!((dry.note.as_str(), dry.changed, dry.dry_run), ("for PDFs", true, true));
+        assert_eq!(store.get_note_for_skill("skill-demo").unwrap(), None, "dry run saves nothing");
+
+        let set = run_note(&store, "demo", Some(" for PDFs "), false).unwrap();
+        assert_eq!((set.note.as_str(), set.changed), ("for PDFs", true));
+        assert_eq!(show_skill(&store, "demo").unwrap().note, "for PDFs");
+        assert!(!run_note(&store, "demo", Some("for PDFs"), false).unwrap().changed);
+
+        let cleared = run_note(&store, "demo", Some(""), false).unwrap();
+        assert_eq!((cleared.note.as_str(), cleared.changed), ("", true));
+        assert_eq!(store.get_note_for_skill("skill-demo").unwrap(), None);
     }
 
     fn sync_mode_fixture(tmp: &Path, mode: &str) -> (SkillStore, PathBuf) {
