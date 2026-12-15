@@ -1296,6 +1296,55 @@ impl SkillStore {
         Ok(map)
     }
 
+    // ── Skill notes: the user's own, kept only in this database (never in
+    // SKILL.md or the Git backup), so upstream updates cannot touch them ──
+
+    pub fn get_notes_map(&self) -> Result<std::collections::HashMap<String, String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT skill_id, note FROM skill_notes")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut map = std::collections::HashMap::new();
+        for row in rows {
+            let (skill_id, note) = row?;
+            map.insert(skill_id, note);
+        }
+        Ok(map)
+    }
+
+    pub fn get_note_for_skill(&self, skill_id: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT note FROM skill_notes WHERE skill_id = ?1")?;
+        let mut rows = stmt.query_map(params![skill_id], |row| row.get::<_, String>(0))?;
+        Ok(rows.next().transpose()?)
+    }
+
+    /// Notes are one line: line breaks become spaces, ends are trimmed. The
+    /// CLI reports the same value it saves.
+    pub fn normalize_note(note: &str) -> String {
+        note.replace(['\r', '\n'], " ").trim().to_string()
+    }
+
+    pub fn set_note_for_skill(&self, skill_id: &str, note: &str) -> Result<()> {
+        let note = Self::normalize_note(note);
+        let note = note.as_str();
+        let conn = self.conn.lock().unwrap();
+        if note.is_empty() {
+            conn.execute(
+                "DELETE FROM skill_notes WHERE skill_id = ?1",
+                params![skill_id],
+            )?;
+        } else {
+            conn.execute(
+                "INSERT INTO skill_notes (skill_id, note) VALUES (?1, ?2) \
+                 ON CONFLICT(skill_id) DO UPDATE SET note = excluded.note",
+                params![skill_id, note],
+            )?;
+        }
+        Ok(())
+    }
+
     /// Globally rename a tag across every skill that carries it. Returns the
     /// ids of the affected skills so the caller can refresh their metadata.
     /// If a skill already has `new`, the rows are merged (no duplicate) thanks

@@ -44,6 +44,7 @@ import { SyncDots } from "../components/SyncDots";
 import { ToggleSwitch } from "../components/ToggleSwitch";
 import { CardActionMenu, type CardAction } from "../components/CardActionMenu";
 import { SkillTagEditor } from "../components/SkillTagEditor";
+import { SkillNoteEditor } from "../components/SkillNoteEditor";
 import * as api from "../lib/tauri";
 import { getTagColor, pruneStaleTagFilters, UNTAGGED_FILTER } from "../lib/skillTags";
 import type {
@@ -205,6 +206,8 @@ export function MySkills() {
   const [menuSkillId, setMenuSkillId] = useState<string | null>(null);
   const [skillToDelete, setSkillToDelete] = useState<ManagedSkill | null>(null);
   const [tagInput, setTagInput] = useState("");
+  const [noteEditSkillId, setNoteEditSkillId] = useState<string | null>(null);
+  const [noteInput, setNoteInput] = useState("");
 
   const [presetSkillOrder, setPresetSkillOrder] = useState<string[]>([]);
 
@@ -1016,6 +1019,20 @@ export function MySkills() {
     }
   };
 
+  /** Persist the local note. Note lives only in skill_notes, never in SKILL.md. */
+  const handleSaveNote = async (skill: ManagedSkill, rawValue: string) => {
+    const value = rawValue.trim();
+    setNoteEditSkillId(null);
+    setNoteInput("");
+    if (value === (skill.note ?? "")) return;
+    try {
+      await api.setSkillNote(skill.id, value);
+      await refreshManagedSkills();
+    } catch (error: unknown) {
+      toast.error(getErrorMessage(error, t("common.error")));
+    }
+  };
+
   const handleRemoveTag = async (skill: ManagedSkill, tagToRemove: string) => {
     try {
       await api.setSkillTags(skill.id, skill.tags.filter((t) => t !== tagToRemove));
@@ -1661,6 +1678,16 @@ export function MySkills() {
                     <p className="text-[13px] leading-[18px] text-muted truncate">
                       {skill.description || "—"}
                     </p>
+                    <SkillNoteEditor
+                      note={skill.note ?? ""}
+                      placeholder={t("mySkills.notePlaceholder")}
+                      editing={noteEditSkillId === skill.id}
+                      value={noteInput}
+                      onValueChange={setNoteInput}
+                      onStartEditing={() => { setNoteEditSkillId(skill.id); setNoteInput(skill.note ?? ""); }}
+                      onStopEditing={() => { setNoteEditSkillId(null); setNoteInput(""); }}
+                      onCommit={(value) => { void handleSaveNote(skill, value); }}
+                    />
                     {((badge && !showUpdatePill) || conflictIds.has(skill.id)) && (
                       <div className="mt-2 flex flex-wrap items-center gap-1.5">
                         {conflictIds.has(skill.id) && (
@@ -1952,6 +1979,7 @@ export function MySkills() {
         allTags={allTags}
         onAddTag={selectedSkill ? (tag) => handleAddTag(selectedSkill, tag) : undefined}
         onRemoveTag={selectedSkill ? (tag) => { void handleRemoveTag(selectedSkill, tag); } : undefined}
+        onSaveNote={selectedSkill ? (value) => { void handleSaveNote(selectedSkill, value); } : undefined}
       />
 
       <ConfirmDialog

@@ -40,6 +40,8 @@ export interface ManagedSkill {
   targets: SkillTarget[];
   preset_ids: string[];
   tags: string[];
+  /** The user's own note, kept only in this device's database ("" when none). */
+  note: string;
 }
 
 export interface SkillTarget {
@@ -432,6 +434,9 @@ export const getAllTags = () => invoke<string[]>("get_all_tags");
 
 export const setSkillTags = (skillId: string, tags: string[]) =>
   invoke<void>("set_skill_tags", { skillId, tags });
+
+export const setSkillNote = (skillId: string, note: string) =>
+  invoke<void>("set_skill_note", { skillId, note });
 
 export const renameTag = (oldName: string, newName: string) =>
   invoke<void>("rename_tag", { oldName, newName });

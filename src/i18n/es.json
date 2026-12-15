@@ -402,6 +402,7 @@
     "syncNothingToDo": "Este skill ya cubre todos los agentes instalados",
     "syncSummary": "{{synced}} / {{total}} sincronizados",
     "synced": "Sincronizado",
+    "notePlaceholder": "Añadir nota…",
     "tags": {
       "addTag": "Agregar etiqueta...",
       "allTags": "Todas las etiquetas",

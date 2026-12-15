@@ -18,7 +18,7 @@ const skills: ManagedSkill[] = ["alpha", "beta"].map((id) => ({
   source_revision: null, remote_revision: null, update_status: "update_available",
   last_checked_at: null, last_check_error: null, central_path: `/fixture/${id}`,
   enabled: true, created_at: 0, updated_at: 0, status: "ok", targets: [],
-  preset_ids: ["preset"], tags: [],
+  preset_ids: ["preset"], tags: [], note: "",
 }));
 const app = {
   viewedPreset: { id: "preset", name: "Test" }, activePreset: { id: "preset" },

@@ -814,6 +814,61 @@ mod tests {
         }
     }
 
+    /// Notes live only in the database, keyed by skill id: a reindex (every
+    /// launch and CLI command) and a local update keep them, and they are
+    /// never written into the skill's files.
+    #[test]
+    fn skill_note_survives_reindex_and_update() {
+        let repo = test_repo();
+        let source = repo._tmp.path().join("source");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("SKILL.md"), "---\nname: s\ndescription: d\n---\n").unwrap();
+        let installed = super::super::installer::install_from_local(&source, None).unwrap();
+        let mut record = sample_skill("skill-1", &installed.central_path);
+        record.source_ref = Some(source.to_string_lossy().to_string());
+        repo.store.insert_skill(&record).unwrap();
+        write_all_from_db_unlocked(&repo.store).unwrap();
+        repo.store.set_note_for_skill("skill-1", "  for PDFs  ").unwrap();
+
+        reindex_from_metadata_unlocked(&repo.store).unwrap();
+        fs::write(source.join("SKILL.md"), "---\nname: s\ndescription: new\n---\n").unwrap();
+        let result =
+            crate::commands::skills::reimport_local_skill_internal(&repo.store, "skill-1", None)
+                .unwrap();
+        assert!(result.pending_removals.is_empty());
+        assert_eq!(result.skill.description.as_deref(), Some("new"), "the update ran");
+        reindex_from_metadata_unlocked(&repo.store).unwrap();
+
+        assert_eq!(
+            repo.store.get_note_for_skill("skill-1").unwrap().as_deref(),
+            Some("for PDFs")
+        );
+        let skill_md = fs::read_to_string(installed.central_path.join("SKILL.md")).unwrap();
+        assert!(!skill_md.contains("for PDFs"));
+        for entry in walkdir::WalkDir::new(central_repo::base_dir()) {
+            let path = entry.unwrap().into_path();
+            if path.extension().is_some_and(|ext| ext == "json") {
+                let text = fs::read_to_string(&path).unwrap_or_default();
+                assert!(!text.contains("for PDFs"), "note leaked into {}", path.display());
+            }
+        }
+
+        // A restore to a snapshot without the skill drops its row; restoring
+        // back brings the same id, and the note with it.
+        let record = repo.store.get_skill_by_id("skill-1").unwrap().unwrap();
+        repo.store.delete_skill("skill-1").unwrap();
+        repo.store.insert_skill(&record).unwrap();
+        assert_eq!(
+            repo.store.get_note_for_skill("skill-1").unwrap().as_deref(),
+            Some("for PDFs")
+        );
+
+        // Removing the skill removes its note.
+        crate::commands::skills::delete_managed_skills_by_ids(&repo.store, &["skill-1".to_string()])
+            .unwrap();
+        assert_eq!(repo.store.get_note_for_skill("skill-1").unwrap(), None);
+    }
+
     #[test]
     fn installed_name_survives_reindex_update_and_restore() {
         let repo = test_repo();
