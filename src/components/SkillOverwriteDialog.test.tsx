@@ -105,7 +105,12 @@ describe("SkillOverwriteDialog", () => {
     trigger.remove();
   });
 
-  it("locks all close and submit paths while Overwrite or Keep Existing is running and unlocks on failure", async () => {
+  it("locks all close and submit paths while Overwrite is running, moves focus to dialog, announces status, and restores focus on failure and close", async () => {
+    const trigger = document.createElement("button");
+    trigger.textContent = "Install";
+    document.body.append(trigger);
+    trigger.focus();
+
     let rejectOverwrite!: (err: Error) => void;
     const onOverwrite = vi.fn(
       () => new Promise<void>((_, reject) => {
@@ -115,13 +120,19 @@ describe("SkillOverwriteDialog", () => {
     const props = createProps({ onOverwrite });
     await act(async () => root.render(<SkillOverwriteDialog {...props} />));
 
-    const dialog = container.querySelector('[role="alertdialog"]')!;
+    const dialog = container.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    const statusRegion = dialog.querySelector<HTMLElement>('[role="status"][aria-live="polite"]')!;
+    expect(dialog.getAttribute("tabindex")).toBe("-1");
+    expect(statusRegion).not.toBeNull();
+    expect(statusRegion.textContent).toBe("");
+
     const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("button"));
     const overwriteBtn = buttons.find((b) => b.textContent?.includes("install.overwriteDialog.overwrite"))!;
     const keepBtn = buttons.find((b) => b.textContent?.includes("install.overwriteDialog.keepExisting"))!;
     const cancelBtn = buttons.find((b) => b.textContent === "common.cancel")!;
 
     await act(async () => {
+      overwriteBtn.focus();
       overwriteBtn.click();
     });
 
@@ -129,18 +140,22 @@ describe("SkillOverwriteDialog", () => {
     expect(overwriteBtn.disabled).toBe(true);
     expect(keepBtn.disabled).toBe(true);
     expect(cancelBtn.disabled).toBe(true);
+    expect(document.activeElement).toBe(dialog);
+    expect(statusRegion.textContent).toBe("install.overwriteDialog.overwriting");
 
-    // Escape and secondary clicks must be ignored while running.
+    // Escape, Tab, and secondary clicks must be ignored while running, keeping focus on dialog.
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
       keepBtn.click();
       overwriteBtn.click();
     });
     expect(props.onCancel).not.toHaveBeenCalled();
     expect(props.onKeepExisting).not.toHaveBeenCalled();
     expect(onOverwrite).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(dialog);
 
-    // Rejection unlocks dialog so user can cancel or retry.
+    // Rejection unlocks dialog, clears status announcement, and restores focus to Overwrite button.
     await act(async () => {
       rejectOverwrite(new Error("IO failed"));
       await Promise.resolve();
@@ -149,5 +164,74 @@ describe("SkillOverwriteDialog", () => {
     expect(cancelBtn.disabled).toBe(false);
     expect(keepBtn.disabled).toBe(false);
     expect(overwriteBtn.disabled).toBe(false);
+    expect(statusRegion.textContent).toBe("");
+    expect(document.activeElement).toBe(overwriteBtn);
+
+    // Closing dialog afterwards still restores focus to the original trigger control.
+    await act(async () => root.render(<SkillOverwriteDialog {...props} open={false} />));
+    expect(document.activeElement).toBe(trigger);
+    trigger.remove();
+  });
+
+  it("moves focus to dialog and announces installing status during Keep Existing, restoring focus to Keep Existing on failure", async () => {
+    let resolveKeep!: () => void;
+    const onKeepExisting = vi.fn(
+      () => new Promise<void>((resolve) => {
+        resolveKeep = resolve;
+      }),
+    );
+    const props = createProps({ onKeepExisting });
+    await act(async () => root.render(<SkillOverwriteDialog {...props} />));
+
+    const dialog = container.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    const statusRegion = dialog.querySelector<HTMLElement>('[role="status"][aria-live="polite"]')!;
+    const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("button"));
+    const keepBtn = buttons.find((b) => b.textContent?.includes("install.overwriteDialog.keepExisting"))!;
+
+    await act(async () => {
+      keepBtn.focus();
+      keepBtn.click();
+    });
+
+    expect(dialog.getAttribute("aria-busy")).toBe("true");
+    expect(document.activeElement).toBe(dialog);
+    expect(statusRegion.textContent).toBe("install.overwriteDialog.installing");
+
+    // Unlocking while dialog remains open (e.g. caller handled error and kept dialog open)
+    // restores focus to the Keep Existing button.
+    await act(async () => {
+      resolveKeep();
+      await Promise.resolve();
+    });
+    expect(dialog.getAttribute("aria-busy")).toBeNull();
+    expect(statusRegion.textContent).toBe("");
+    expect(document.activeElement).toBe(keepBtn);
+  });
+
+  it("applies high-visibility focus rings, accessible danger button styling, and dark scrollbar color-scheme", async () => {
+    const names = ["skill-one", "skill-two"];
+    await act(async () => root.render(<SkillOverwriteDialog {...createProps({ skillNames: names })} />));
+
+    const dialog = container.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    const buttons = Array.from(dialog.querySelectorAll<HTMLButtonElement>("button"));
+    expect(buttons).toHaveLength(4);
+
+    for (const button of buttons) {
+      expect(button.className).toContain("focus-visible:ring-2");
+      expect(button.className).toContain("focus-visible:ring-accent");
+      expect(button.className).not.toContain("focus-visible:ring-border");
+      expect(button.className).not.toContain("focus-visible:ring-red-500/50");
+    }
+
+    const overwriteBtn = buttons.find((b) => b.textContent?.includes("install.overwriteDialog.overwriteAll"))!;
+    expect(overwriteBtn.className).toContain("bg-danger");
+    expect(overwriteBtn.className).toContain("text-white");
+    expect(overwriteBtn.className).toContain("hover:bg-red-700");
+    expect(overwriteBtn.className).toContain("dark:text-background");
+    expect(overwriteBtn.className).toContain("dark:hover:bg-red-400");
+
+    const scrollContainer = dialog.querySelector("ul")!.parentElement!;
+    expect(scrollContainer.className).toContain("dark:[color-scheme:dark]");
+    expect(scrollContainer.style.scrollbarGutter).toBe("stable");
   });
 });
