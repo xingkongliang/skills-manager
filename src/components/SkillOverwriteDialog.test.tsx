@@ -130,13 +130,17 @@ describe("SkillOverwriteDialog", () => {
     const overwriteBtn = buttons.find((b) => b.textContent?.includes("install.overwriteDialog.overwrite"))!;
     const keepBtn = buttons.find((b) => b.textContent?.includes("install.overwriteDialog.keepExisting"))!;
     const cancelBtn = buttons.find((b) => b.textContent === "common.cancel")!;
+    const actionsBar = overwriteBtn.parentElement!;
 
     await act(async () => {
       overwriteBtn.focus();
       overwriteBtn.click();
     });
 
-    expect(dialog.getAttribute("aria-busy")).toBe("true");
+    expect(dialog.getAttribute("aria-busy")).toBeNull();
+    expect(actionsBar.getAttribute("aria-busy")).toBe("true");
+    expect(dialog.contains(statusRegion)).toBe(true);
+    expect(statusRegion.closest('[aria-busy="true"]')).toBeNull();
     expect(overwriteBtn.disabled).toBe(true);
     expect(keepBtn.disabled).toBe(true);
     expect(cancelBtn.disabled).toBe(true);
@@ -161,6 +165,7 @@ describe("SkillOverwriteDialog", () => {
       await Promise.resolve();
     });
     expect(dialog.getAttribute("aria-busy")).toBeNull();
+    expect(actionsBar.getAttribute("aria-busy")).toBeNull();
     expect(cancelBtn.disabled).toBe(false);
     expect(keepBtn.disabled).toBe(false);
     expect(overwriteBtn.disabled).toBe(false);
@@ -187,13 +192,17 @@ describe("SkillOverwriteDialog", () => {
     const statusRegion = dialog.querySelector<HTMLElement>('[role="status"][aria-live="polite"]')!;
     const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("button"));
     const keepBtn = buttons.find((b) => b.textContent?.includes("install.overwriteDialog.keepExisting"))!;
+    const actionsBar = keepBtn.parentElement!;
 
     await act(async () => {
       keepBtn.focus();
       keepBtn.click();
     });
 
-    expect(dialog.getAttribute("aria-busy")).toBe("true");
+    expect(dialog.getAttribute("aria-busy")).toBeNull();
+    expect(actionsBar.getAttribute("aria-busy")).toBe("true");
+    expect(dialog.contains(statusRegion)).toBe(true);
+    expect(statusRegion.closest('[aria-busy="true"]')).toBeNull();
     expect(document.activeElement).toBe(dialog);
     expect(statusRegion.textContent).toBe("install.overwriteDialog.installing");
 
@@ -204,6 +213,7 @@ describe("SkillOverwriteDialog", () => {
       await Promise.resolve();
     });
     expect(dialog.getAttribute("aria-busy")).toBeNull();
+    expect(actionsBar.getAttribute("aria-busy")).toBeNull();
     expect(statusRegion.textContent).toBe("");
     expect(document.activeElement).toBe(keepBtn);
   });

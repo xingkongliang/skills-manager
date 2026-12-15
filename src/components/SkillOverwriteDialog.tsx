@@ -194,7 +194,6 @@ export function SkillOverwriteDialog({
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={descId}
-        aria-busy={busy || undefined}
         className="relative flex w-full max-w-[440px] max-h-[calc(85vh/var(--app-scale,1))] flex-col rounded-xl border border-border bg-surface p-5 shadow-2xl outline-none focus-visible:ring-2 focus-visible:ring-accent"
       >
         <span
@@ -263,7 +262,10 @@ export function SkillOverwriteDialog({
         ) : null}
 
         {/* Footer actions */}
-        <div className="mt-5 flex shrink-0 justify-end gap-2">
+        <div
+          aria-busy={busy || undefined}
+          className="mt-5 flex shrink-0 justify-end gap-2"
+        >
           <button
             ref={cancelBtnRef}
             type="button"
