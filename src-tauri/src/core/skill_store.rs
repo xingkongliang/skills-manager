@@ -1320,8 +1320,15 @@ impl SkillStore {
         Ok(rows.next().transpose()?)
     }
 
+    /// Notes are one line: line breaks become spaces, ends are trimmed. The
+    /// CLI reports the same value it saves.
+    pub fn normalize_note(note: &str) -> String {
+        note.replace(['\r', '\n'], " ").trim().to_string()
+    }
+
     pub fn set_note_for_skill(&self, skill_id: &str, note: &str) -> Result<()> {
-        let note = note.trim();
+        let note = Self::normalize_note(note);
+        let note = note.as_str();
         let conn = self.conn.lock().unwrap();
         if note.is_empty() {
             conn.execute(

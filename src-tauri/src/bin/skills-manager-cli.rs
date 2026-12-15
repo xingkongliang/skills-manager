@@ -1249,7 +1249,7 @@ fn run_note(
 ) -> anyhow::Result<NoteReport> {
     let skill = resolve_skill(store, reference)?;
     let current = store.get_note_for_skill(&skill.id)?.unwrap_or_default();
-    let note = new_note.map_or_else(|| current.clone(), |n| n.trim().to_string());
+    let note = new_note.map_or_else(|| current.clone(), SkillStore::normalize_note);
     let changed = note != current;
     if changed && !dry_run {
         store.set_note_for_skill(&skill.id, &note)?;
@@ -4483,6 +4483,9 @@ mod tests {
         assert_eq!((set.note.as_str(), set.changed), ("for PDFs", true));
         assert_eq!(show_skill(&store, "demo").unwrap().note, "for PDFs");
         assert!(!run_note(&store, "demo", Some("for PDFs"), false).unwrap().changed);
+
+        let multiline = run_note(&store, "demo", Some("one\r\ntwo\n"), true).unwrap();
+        assert_eq!(multiline.note, "one  two", "notes are one line");
 
         let cleared = run_note(&store, "demo", Some(""), false).unwrap();
         assert_eq!((cleared.note.as_str(), cleared.changed), ("", true));

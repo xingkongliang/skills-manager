@@ -832,8 +832,11 @@ mod tests {
 
         reindex_from_metadata_unlocked(&repo.store).unwrap();
         fs::write(source.join("SKILL.md"), "---\nname: s\ndescription: new\n---\n").unwrap();
-        crate::commands::skills::reimport_local_skill_internal(&repo.store, "skill-1", None)
-            .unwrap();
+        let result =
+            crate::commands::skills::reimport_local_skill_internal(&repo.store, "skill-1", None)
+                .unwrap();
+        assert!(result.pending_removals.is_empty());
+        assert_eq!(result.skill.description.as_deref(), Some("new"), "the update ran");
         reindex_from_metadata_unlocked(&repo.store).unwrap();
 
         assert_eq!(
@@ -842,8 +845,27 @@ mod tests {
         );
         let skill_md = fs::read_to_string(installed.central_path.join("SKILL.md")).unwrap();
         assert!(!skill_md.contains("for PDFs"));
+        for entry in walkdir::WalkDir::new(central_repo::base_dir()) {
+            let path = entry.unwrap().into_path();
+            if path.extension().is_some_and(|ext| ext == "json") {
+                let text = fs::read_to_string(&path).unwrap_or_default();
+                assert!(!text.contains("for PDFs"), "note leaked into {}", path.display());
+            }
+        }
 
-        repo.store.set_note_for_skill("skill-1", " ").unwrap();
+        // A restore to a snapshot without the skill drops its row; restoring
+        // back brings the same id, and the note with it.
+        let record = repo.store.get_skill_by_id("skill-1").unwrap().unwrap();
+        repo.store.delete_skill("skill-1").unwrap();
+        repo.store.insert_skill(&record).unwrap();
+        assert_eq!(
+            repo.store.get_note_for_skill("skill-1").unwrap().as_deref(),
+            Some("for PDFs")
+        );
+
+        // Removing the skill removes its note.
+        crate::commands::skills::delete_managed_skills_by_ids(&repo.store, &["skill-1".to_string()])
+            .unwrap();
         assert_eq!(repo.store.get_note_for_skill("skill-1").unwrap(), None);
     }
 

@@ -339,15 +339,16 @@ fn migrate_v8_to_v9(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// v9 → v10: local, user-authored notes for skills. Stored in a dedicated
-/// table (never in SKILL.md) so GitHub/git skill updates cannot overwrite
-/// them; the row follows the skill via ON DELETE CASCADE.
+/// v9 → v10: the user's own notes on skills, kept only in this database
+/// (never in SKILL.md or the Git backup). No foreign key on purpose: restoring
+/// an older snapshot or a reindex can drop a skill row and bring the same id
+/// back later, and the note must survive that. Removing the skill deletes it.
 fn migrate_v9_to_v10(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "
         CREATE TABLE IF NOT EXISTS skill_notes (
-            skill_id TEXT PRIMARY KEY REFERENCES skills(id) ON DELETE CASCADE,
-            note TEXT NOT NULL DEFAULT ''
+            skill_id TEXT PRIMARY KEY,
+            note TEXT NOT NULL
         );
         ",
     )?;
@@ -456,7 +457,8 @@ mod tests {
             .unwrap_or(false);
         assert!(exists, "v9 → v10 must create skill_notes");
 
-        // Rows follow their skill via ON DELETE CASCADE.
+        // A note outlives its skill row: a restore or reindex can drop the
+        // row and bring the same id back.
         conn.execute(
             "INSERT INTO skill_notes (skill_id, note) VALUES ('s1','hello')",
             [],
@@ -466,7 +468,7 @@ mod tests {
         let remaining: i64 = conn
             .query_row("SELECT COUNT(*) FROM skill_notes", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(remaining, 0, "note must be deleted with its skill");
+        assert_eq!(remaining, 1, "note must survive its skill row");
     }
 
     #[test]

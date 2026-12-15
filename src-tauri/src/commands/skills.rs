@@ -1030,6 +1030,7 @@ pub fn delete_managed_skills_by_ids(
             }
 
             store.delete_skill(skill_id)?;
+            store.set_note_for_skill(skill_id, "")?;
             store.log_audit(
                 AuditDraft::new("remove")
                     .skill(skill_id.clone(), skill.name.clone())

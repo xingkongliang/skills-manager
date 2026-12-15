@@ -61,17 +61,19 @@ export function SkillNoteEditor({
   return (
     <div className={cn("mt-1 flex items-start gap-1", className)}>
       {note ? (
-        <span
+        <button
+          type="button"
           onClick={(e) => { e.stopPropagation(); onStartEditing(); }}
           title={note}
-          className="min-w-0 flex-1 cursor-text truncate text-[12px] leading-[16px] text-muted hover:underline"
+          className="min-w-0 flex-1 cursor-text truncate text-left text-[12px] leading-[16px] text-muted hover:underline"
         >
           {note}
-        </span>
+        </button>
       ) : (
         <button
           onClick={(e) => { e.stopPropagation(); onStartEditing(); }}
-          className="inline-flex items-center gap-1 text-[12px] leading-[16px] text-faint opacity-0 transition-opacity hover:text-secondary group-hover:opacity-100"
+          type="button"
+          className="inline-flex items-center gap-1 text-[12px] leading-[16px] text-faint opacity-0 transition-opacity hover:text-secondary focus-visible:opacity-100 group-hover:opacity-100"
         >
           <Pencil className="h-2.5 w-2.5" />
           {placeholder}

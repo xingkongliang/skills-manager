@@ -67,3 +67,33 @@ describe("SkillNoteEditor", () => {
     expect(onStopEditing).not.toHaveBeenCalled();
   });
 });
+
+describe("SkillNoteEditor (not editing)", () => {
+  it("opens an existing note from the keyboard and saves on blur", () => {
+    const onStartEditing = vi.fn();
+    act(() => {
+      root.render(
+        <SkillNoteEditor
+          note="for PDFs"
+          placeholder="Add a note…"
+          editing={false}
+          value=""
+          onValueChange={() => {}}
+          onStartEditing={onStartEditing}
+          onStopEditing={() => {}}
+          onCommit={() => {}}
+        />,
+      );
+    });
+    const button = container.querySelector("button")!;
+    expect(button.textContent).toBe("for PDFs");
+    act(() => button.click());
+    expect(onStartEditing).toHaveBeenCalledTimes(1);
+
+    const { input, onCommit } = renderEditing();
+    act(() => input.focus());
+    act(() => input.blur());
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(onCommit).toHaveBeenCalledWith("for PDFs");
+  });
+});
