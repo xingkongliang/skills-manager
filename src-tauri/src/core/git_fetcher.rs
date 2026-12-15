@@ -1321,13 +1321,18 @@ pub fn checkout_revision(repo_dir: &Path, revision: &str) -> Result<()> {
     Ok(())
 }
 
+/// The skill's path inside the repo, always `/`-separated: it is a git path
+/// (and URL segment), not a host path, so Windows must not store `\`.
+/// Elsewhere `\` is a legal name character and is kept as is.
 pub fn relative_subpath(repo_dir: &Path, skill_dir: &Path) -> Option<String> {
     let relative = skill_dir.strip_prefix(repo_dir).ok()?;
     if relative.as_os_str().is_empty() {
-        None
-    } else {
-        Some(relative.to_string_lossy().to_string())
+        return None;
     }
+    let relative = relative.to_string_lossy().to_string();
+    #[cfg(windows)]
+    let relative = relative.replace('\\', "/");
+    Some(relative)
 }
 
 fn normalize_url(url: &str) -> (String, Option<String>, Option<String>) {
@@ -1990,7 +1995,7 @@ mod tests {
         let repo = tmp.path().join("repo");
         let skill = repo.join("tools").join("my-skill");
         assert_eq!(
-            relative_subpath(&repo, &skill).map(|s| s.replace('\\', "/")),
+            relative_subpath(&repo, &skill),
             Some("tools/my-skill".to_string())
         );
     }

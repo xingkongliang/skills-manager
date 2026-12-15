@@ -55,6 +55,7 @@
     }
   },
   "commandPalette": {
+    "title": "Command palette",
     "placeholder": "Jump to skill, preset, project, action…",
     "empty": "No matches. Try a different query.",
     "skills": "Skills",
@@ -842,6 +843,7 @@
     "remember": "Remember my choice for next time"
   },
   "common": {
+    "noContentChanges": "No content changes",
     "loading": "Loading...",
     "error": "Something went wrong",
     "requestFailed": "Request failed",
