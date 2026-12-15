@@ -14,6 +14,7 @@ mod git_command;
 pub mod git_credentials;
 pub mod git_fetcher;
 pub mod github_api;
+pub mod host_process;
 pub mod install_cancel;
 pub mod installer;
 pub mod log_sanitize;
