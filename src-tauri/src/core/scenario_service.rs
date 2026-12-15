@@ -119,7 +119,7 @@ fn deployment_target(
         .unwrap_or_else(|| root.join(target_name))
 }
 
-fn is_skill_path_within_root(path: &Path, root: &Path) -> bool {
+pub fn is_skill_path_within_root(path: &Path, root: &Path) -> bool {
     path.strip_prefix(root).is_ok_and(|relative| {
         !relative.as_os_str().is_empty()
             && relative

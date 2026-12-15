@@ -540,8 +540,9 @@ struct SkillDeploymentReport {
     pair_count: usize,
     changed_pairs: usize,
     skills: Vec<String>,
-    /// Paths left in place because they no longer match the deployment we
-    /// recorded — someone else's content now lives there (#363).
+    /// Paths left in place: they no longer match the deployment we recorded —
+    /// someone else's content now lives there (#363) — or a deploy moved the
+    /// skill to the agent's new directory and the old copy or link stays (#718).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     preserved: Vec<String>,
 }
@@ -1297,6 +1298,35 @@ fn resolve_skill_references(
     Ok(skills)
 }
 
+fn adapter_skills_roots(store: &SkillStore) -> std::collections::HashMap<String, PathBuf> {
+    tool_adapters::all_tool_adapters(store)
+        .into_iter()
+        .map(|adapter| {
+            let root = adapter.skills_dir();
+            (adapter.key, root)
+        })
+        .collect()
+}
+
+/// A recorded deployment a deploy leaves alone: healthy, in the mode the
+/// `sync_mode` setting asks for (#654), and under the agent's current skills
+/// directory. A built-in agent whose default directory moved still has rows at
+/// the old path, which the agent no longer reads (#718).
+fn target_is_current_for_deploy(
+    target: &app_lib::core::skill_store::SkillTargetRecord,
+    configured_mode: Option<&str>,
+    adapter_roots: &std::collections::HashMap<String, PathBuf>,
+) -> bool {
+    target.status == "ok"
+        && scenario_service::recorded_mode_satisfies(
+            &target.mode,
+            sync_engine::sync_mode_for_tool(&target.tool, configured_mode),
+        )
+        && adapter_roots.get(&target.tool).is_some_and(|root| {
+            scenario_service::is_skill_path_within_root(Path::new(&target.target_path), root)
+        })
+}
+
 fn run_skill_deployment(
     store: &SkillStore,
     references: &[String],
@@ -1319,19 +1349,16 @@ fn run_skill_deployment(
         select_agent_keys_for_removal(store, requested_agents, &skill_ids, &existing_targets)?
     };
     let pair_count = skills.len() * agent_keys.len();
-    // A deployed pair still changes when its recorded mode is not what the
-    // `sync_mode` setting asks for now: the deployment rewrites it (a link
-    // becomes a copy), so it has to be counted and audited (#654).
+    // A deployed pair still changes when the deployment rewrites it: wrong
+    // mode (#654) or a path outside the agent's current directory (#718). It
+    // has to be counted and audited.
     let configured_mode = store.get_setting("sync_mode")?;
+    let adapter_roots = adapter_skills_roots(store);
     let existing: std::collections::HashSet<(String, String)> = existing_targets
         .iter()
         .filter(|target| {
             !deploy
-                || (target.status == "ok"
-                    && scenario_service::recorded_mode_satisfies(
-                        &target.mode,
-                        sync_engine::sync_mode_for_tool(&target.tool, configured_mode.as_deref()),
-                    ))
+                || target_is_current_for_deploy(target, configured_mode.as_deref(), &adapter_roots)
         })
         .map(|target| (target.skill_id.clone(), target.tool.clone()))
         .collect();
@@ -1419,6 +1446,7 @@ fn verify_deployment_state(
     previous_targets: &[app_lib::core::skill_store::SkillTargetRecord],
 ) -> anyhow::Result<DeploymentVerification> {
     let current_targets = store.get_all_targets()?;
+    let adapter_roots = adapter_skills_roots(store);
     let mut failures = Vec::new();
     let mut preserved = Vec::new();
     let mut succeeded = std::collections::HashSet::new();
@@ -1431,12 +1459,39 @@ fn verify_deployment_state(
             if deployed {
                 match current.filter(|target| target.status == "ok") {
                     Some(target) => {
-                        if let Err(error) = std::fs::symlink_metadata(&target.target_path) {
+                        if adapter_roots.get(agent_key).is_some_and(|root| {
+                            !scenario_service::is_skill_path_within_root(
+                                Path::new(&target.target_path),
+                                root,
+                            )
+                        }) {
+                            failures.push(format!(
+                                "{skill_id}@{agent_key}: target is outside the agent's current skills directory ({})",
+                                target.target_path
+                            ));
+                        } else if let Err(error) = std::fs::symlink_metadata(&target.target_path) {
                             failures.push(format!(
                                 "{skill_id}@{agent_key}: target is missing ({error})"
                             ));
                         } else {
                             succeeded.insert((skill_id.clone(), agent_key.clone()));
+                        }
+                        // A deployment moved to the agent's new directory
+                        // leaves the old one on disk: it may hold edits, and
+                        // nothing proves it is still ours to delete (#718).
+                        for previous in previous_targets.iter().filter(|previous| {
+                            previous.skill_id == *skill_id
+                                && previous.tool == *agent_key
+                                && previous.target_path != target.target_path
+                        }) {
+                            let still_referenced = current_targets
+                                .iter()
+                                .any(|t| t.target_path == previous.target_path);
+                            if !still_referenced
+                                && std::fs::symlink_metadata(&previous.target_path).is_ok()
+                            {
+                                preserved.push(previous.target_path.clone());
+                            }
                         }
                     }
                     None => {
@@ -3104,9 +3159,14 @@ fn run_preset_deployment(
         bail!("no enabled, installed coding agents found");
     }
     let pair_count = skill_ids.len() * agent_keys.len();
+    let configured_mode = store.get_setting("sync_mode")?;
+    let adapter_roots = adapter_skills_roots(store);
     let existing: std::collections::HashSet<(String, String)> = existing_targets
         .iter()
-        .filter(|target| !deploy || target.status == "ok")
+        .filter(|target| {
+            !deploy
+                || target_is_current_for_deploy(target, configured_mode.as_deref(), &adapter_roots)
+        })
         .map(|target| (target.skill_id.clone(), target.tool.clone()))
         .collect();
     let changed: std::collections::HashSet<(String, String)> = skill_ids
@@ -4259,6 +4319,103 @@ mod tests {
 
     /// One library skill `demo` and one custom agent `test_agent` deploying to
     /// `<tmp>/agent-skills`, with `sync_mode` set to `mode`.
+    fn point_test_agent_at(store: &SkillStore, root: &Path) {
+        tool_service::set_custom_tools(
+            store,
+            &[CustomToolDef {
+                key: "test_agent".to_string(),
+                display_name: "Test Agent".to_string(),
+                skills_dir: root.to_string_lossy().to_string(),
+                project_relative_skills_dir: None,
+                category: ToolCategory::Coding,
+                icon: None,
+            }],
+        )
+        .unwrap();
+    }
+
+    /// #718: after an agent's skills directory moves, `skills deploy` counts
+    /// the pair recorded at the old path, redeploys it to the new one, and
+    /// reports the old copy instead of deleting it (it may hold edits).
+    #[test]
+    fn deploy_treats_stale_target_path_as_drifted_and_keeps_the_old_copy() {
+        let tmp = tempdir().unwrap();
+        let (store, old_root) = sync_mode_fixture(tmp.path(), "copy");
+        let deploy = |dry_run: bool| {
+            run_skill_deployment(
+                &store,
+                &["demo".to_string()],
+                &["test_agent".to_string()],
+                true,
+                dry_run,
+            )
+            .unwrap()
+        };
+
+        assert_eq!(deploy(false).changed_pairs, 1);
+        assert_eq!(deploy(false).changed_pairs, 0);
+        let old_target = old_root.join("demo");
+        fs::write(old_target.join("notes.md"), "user edit").unwrap();
+
+        let new_root = tmp.path().join("new-agent-skills");
+        fs::create_dir_all(&new_root).unwrap();
+        point_test_agent_at(&store, &new_root);
+
+        assert_eq!(deploy(true).changed_pairs, 1, "dry run sees the stale path");
+        assert!(!new_root.join("demo").exists(), "dry run writes nothing");
+
+        let audit_before = store.list_audit(None).unwrap().len();
+        let report = deploy(false);
+        assert!(report.ok);
+        assert_eq!(report.changed_pairs, 1);
+        assert_eq!(store.list_audit(None).unwrap().len(), audit_before + 1);
+        assert!(new_root.join("demo/SKILL.md").is_file());
+        assert_eq!(
+            fs::read_to_string(old_target.join("notes.md")).unwrap(),
+            "user edit",
+            "the old copy is left alone"
+        );
+        assert_eq!(report.preserved, vec![old_target.to_string_lossy().to_string()]);
+        let targets = store.get_all_targets().unwrap();
+        assert_eq!(targets.len(), 1);
+        assert_eq!(PathBuf::from(&targets[0].target_path), new_root.join("demo"));
+
+        assert_eq!(deploy(false).changed_pairs, 0, "nothing left to do");
+    }
+
+    #[test]
+    fn preset_deploy_treats_stale_target_path_as_drifted() {
+        let tmp = tempdir().unwrap();
+        let (store, _old_root) = sync_mode_fixture(tmp.path(), "copy");
+        store
+            .insert_scenario(&ScenarioRecord {
+                id: "preset-dev".to_string(),
+                name: "Dev".to_string(),
+                description: None,
+                icon: None,
+                sort_order: 0,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .unwrap();
+        store.add_skill_to_scenario("preset-dev", "skill-demo").unwrap();
+        let deploy = |dry_run: bool| {
+            run_preset_deployment(&store, "Dev", &["test_agent".to_string()], true, dry_run)
+                .unwrap()
+        };
+        assert_eq!(deploy(false).changed_pairs, 1);
+        assert_eq!(deploy(false).changed_pairs, 0);
+
+        let new_root = tmp.path().join("new-agent-skills");
+        fs::create_dir_all(&new_root).unwrap();
+        point_test_agent_at(&store, &new_root);
+
+        assert_eq!(deploy(true).changed_pairs, 1);
+        assert_eq!(deploy(false).changed_pairs, 1);
+        assert!(new_root.join("demo/SKILL.md").is_file());
+        assert_eq!(deploy(false).changed_pairs, 0);
+    }
+
     fn sync_mode_fixture(tmp: &Path, mode: &str) -> (SkillStore, PathBuf) {
         let store = SkillStore::new(&tmp.join("skills.db")).unwrap();
         let source = tmp.join("central/demo");
