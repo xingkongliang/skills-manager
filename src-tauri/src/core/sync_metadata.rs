@@ -871,8 +871,12 @@ mod tests {
         let after_restore = repo.store.get_skill_by_id("skill-1").unwrap().unwrap();
         assert_eq!(after_restore.name, "my-custom-name");
         assert_eq!(after_restore.description.as_deref(), Some("original"));
+        // Git for Windows checks out with `core.autocrlf=true`, so the restored
+        // file may be CRLF there; only the content matters.
         assert_eq!(
-            fs::read_to_string(installed.central_path.join("SKILL.md")).unwrap(),
+            fs::read_to_string(installed.central_path.join("SKILL.md"))
+                .unwrap()
+                .replace("\r\n", "\n"),
             original
         );
     }
