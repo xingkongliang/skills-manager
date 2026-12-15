@@ -80,7 +80,9 @@ function updateCargoPackageVersion(cargoToml, nextVersion) {
 }
 
 function updateCargoLockVersion(cargoLock, nextVersion) {
-  const packagePattern = /(\[\[package\]\]\nname = "skills-manager"\nversion = ")[^"]+("\n)/;
+  // `\r?\n`: Cargo.lock is checked out with CRLF on Windows (core.autocrlf),
+  // and a bare `\n` here made the release script refuse to run there.
+  const packagePattern = /(\[\[package\]\]\r?\nname = "skills-manager"\r?\nversion = ")[^"]+("\r?\n)/;
   if (!packagePattern.test(cargoLock)) {
     throw new Error('Missing skills-manager package entry in src-tauri/Cargo.lock');
   }

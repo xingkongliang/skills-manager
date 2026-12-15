@@ -5,6 +5,39 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.46.2] - 2026-12-01
+
+### Release Overview
+- The sidebar shows the distributor mark of this build next to Settings.
+
+### User-facing
+- **Distributor mark** — The Settings row at the bottom of the sidebar now shows "雷动众联" on its right. It is fixed text for this build rather than a translated label, sits at 12px in the muted colour, and stays clear of the amber update dot.
+
+### Developer & Governance
+- The mark is a plain `<span>` in `Sidebar.tsx`, deliberately outside i18n: it identifies who distributes this build and must not change with the UI language.
+## [1.46.1] - 2026-12-01
+
+### Release Overview
+- The in-app update check no longer fails when GitHub's anonymous API quota is used up.
+
+### User-facing
+- **"Check for updates" works even when GitHub's API is rate limited** — The check used to call GitHub's REST API, which allows 60 requests per hour per IP; once that quota was gone (shared and NAT addresses reach it quickly) the app reported "auto update failed" although the release was fine. It now reads the signed update manifest that the installer itself uses — a release asset served from a CDN, with no such quota — and only falls back to the API if that document cannot be read.
+- **A clearer message when the check really fails** — A failed check now says "Could not check for updates. Please try again later." instead of the install-failure text that announced a redirect to the download page.
+
+### Developer & Governance
+- `check_app_update` derives both the repository and the manifest URL from the configured updater endpoint (`tauri.fork.conf.json`), so a fork no longer needs to patch this command.
+## [1.46.0] - 2026-12-01
+
+### Release Overview
+- The skill library can be sorted, installing from a Git repository keeps the repositories you have used, and updates are served from this fork.
+
+### User-facing
+- **Sort the skill library** — The toolbar gains a sort menu: by name (default, ascending), creation time or last update, each in either direction. A "prioritize enabled" switch keeps the skills enabled in the current preset first; turn it off and the whole list follows the sort. The choice is remembered between launches.
+- **Recent repositories when installing from Git** — The Git install flow keeps a history of repositories you have used, with how many skills each holds and how many are already installed, so you can reopen one and import only what is new. The preview also shows the repository's total skill count next to the selected count.
+
+### Developer & Governance
+- Update checks and the updater manifest now point at the `1058817442/skills-manager` fork, and the updater trusts a new minisign key. Installs that still carry the previous key cannot update in place.
+- `scripts/prepare-release.mjs` now accepts a CRLF `src-tauri/Cargo.lock`, so the release script runs on a Windows checkout.
 ## [1.45.0] - 2026-11-14
 
 ### Release Overview
