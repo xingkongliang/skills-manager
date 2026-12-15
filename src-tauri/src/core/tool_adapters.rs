@@ -152,7 +152,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
     vec![
         ToolAdapter {
             key: "cursor".into(),
-            display_name: "Cursor".into(),
+            display_name: "Grok Build".into(),
             relative_skills_dir: ".cursor/skills".into(),
             relative_detect_dir: ".cursor".into(),
             additional_scan_dirs: vec![],
@@ -219,7 +219,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             // project-level skills from `<repo>/.grok/skills/`.
             // See https://docs.x.ai/build/features/skills-plugins-marketplaces
             key: "grok".into(),
-            display_name: "Grok".into(),
+            display_name: "Grok Build CLI".into(),
             relative_skills_dir: ".grok/skills".into(),
             relative_detect_dir: ".grok".into(),
             additional_scan_dirs: vec![],
