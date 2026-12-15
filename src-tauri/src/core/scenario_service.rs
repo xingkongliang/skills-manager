@@ -12,6 +12,71 @@ use super::{
     tool_service,
 };
 
+pub const PRESET_OVERWRITE_EXISTING_KEY: &str = "preset_overwrite_existing";
+
+/// Whether enabling a Preset is allowed to overwrite existing unmanaged or
+/// foreign skills with the same name in target Agent directories.
+/// Defaults to `false` when unset.
+pub fn preset_overwrite_existing_enabled(store: &SkillStore) -> bool {
+    store
+        .get_setting(PRESET_OVERWRITE_EXISTING_KEY)
+        .ok()
+        .flatten()
+        .is_some_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "true" | "1" | "yes" | "on"
+            )
+        })
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+pub struct SyncSingleOutcome {
+    pub overwritten: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+pub struct BatchApplyOutcome {
+    pub added: usize,
+    pub overwritten: usize,
+}
+
+fn is_foreign_overwrite(
+    state_before: sync_engine::TargetState,
+    normal_policy: sync_engine::ReplacePolicy<'_>,
+) -> bool {
+    matches!(
+        state_before,
+        sync_engine::TargetState::ForeignLink
+            | sync_engine::TargetState::RealDir
+            | sync_engine::TargetState::RealFile
+    ) && !normal_policy.permits(state_before)
+}
+
+/// Remove stale `skill_targets` rows belonging to other skills that pointed at
+/// the exact directory entry we just overwrote (important when multiple agents
+/// share one physical skills directory).
+fn cleanup_overwritten_foreign_targets(
+    store: &SkillStore,
+    owner_skill_id: &str,
+    target: &Path,
+) -> Result<(), AppError> {
+    let mut memo = HashMap::new();
+    let target_key = ownership_key(target, &mut memo);
+    let all_targets = store.get_all_targets().map_err(AppError::db)?;
+    for row in all_targets {
+        if row.skill_id == owner_skill_id {
+            continue;
+        }
+        if ownership_key(Path::new(&row.target_path), &mut memo) == target_key {
+            store
+                .delete_target(&row.skill_id, &row.tool)
+                .map_err(AppError::db)?;
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 pub struct ScenarioSyncTarget {
     pub skill_id: String,
@@ -232,7 +297,7 @@ pub fn resync_targets_to_sync_mode(store: &SkillStore) -> Result<usize, AppError
     }
     let mut first_error: Option<AppError> = None;
     for (skill_id, tools) in &tools_by_skill {
-        if let Err(e) = apply_add(store, std::slice::from_ref(skill_id), tools, false) {
+        if let Err(e) = apply_add(store, std::slice::from_ref(skill_id), tools, false, false) {
             log::warn!("sync mode resync: skill {skill_id} was not converted: {e}");
             first_error.get_or_insert(e);
         }
@@ -674,6 +739,15 @@ pub fn sync_desired_targets(
     store: &SkillStore,
     desired_targets: &[ScenarioSyncTarget],
 ) -> Result<Vec<TargetConflict>, AppError> {
+    sync_desired_targets_with_overwrite(store, desired_targets, false)
+        .map(|(refusals, _)| refusals)
+}
+
+pub fn sync_desired_targets_with_overwrite(
+    store: &SkillStore,
+    desired_targets: &[ScenarioSyncTarget],
+    overwrite_existing: bool,
+) -> Result<(Vec<TargetConflict>, BatchApplyOutcome), AppError> {
     let batch_start = Instant::now();
     let all_targets = store.get_all_targets().map_err(AppError::db)?;
     let mut evidence = PathEvidence::new(&all_targets);
@@ -683,6 +757,7 @@ pub fn sync_desired_targets(
         .collect();
 
     let mut synced_count = 0usize;
+    let mut overwritten_count = 0usize;
     let mut skipped_count = 0usize;
     let mut failed_count = 0usize;
     let mut refusals: Vec<TargetConflict> = Vec::new();
@@ -749,7 +824,8 @@ pub fn sync_desired_targets(
 
         // This agent's own row is what lets us replace a copy-mode directory;
         // another agent's row on a shared directory only lets us adopt an
-        // identical copy. Anything else must be left alone (#363, `PathEvidence`).
+        // identical copy. Anything else must be left alone unless the caller
+        // explicitly enabled preset overwrite (#363, `PathEvidence`).
         let recorded_mode = match deploy_step(
             evidence.judge(&desired.skill_id, &desired.tool, &desired.target),
             &desired.source,
@@ -774,13 +850,33 @@ pub fn sync_desired_targets(
                 continue;
             }
         };
-        match sync_engine::sync_skill(
-            &desired.source,
-            &desired.target,
-            desired.mode,
-            replace_policy(recorded_mode.as_deref()),
-        ) {
+        let normal_policy = replace_policy(recorded_mode.as_deref());
+        let will_overwrite = overwrite_existing
+            && sync_engine::classify_target(&desired.target, Some(&desired.source))
+                .is_ok_and(|state| is_foreign_overwrite(state, normal_policy));
+        let policy = if overwrite_existing {
+            sync_engine::ReplacePolicy::UserConfirmed
+        } else {
+            normal_policy
+        };
+        if will_overwrite {
+            crate::core::file_watcher::mute_self_writes(&desired.target);
+        }
+        match sync_engine::sync_skill(&desired.source, &desired.target, desired.mode, policy) {
             Ok(actual_mode) => {
+                if will_overwrite {
+                    crate::core::file_watcher::mute_self_writes(&desired.target);
+                    if let Err(e) = cleanup_overwritten_foreign_targets(
+                        store,
+                        &desired.skill_id,
+                        &desired.target,
+                    ) {
+                        log::warn!(
+                            "Failed to clean up overwritten foreign targets at {}: {e}",
+                            desired.target.display()
+                        );
+                    }
+                }
                 evidence.wrote(&desired.skill_id, &desired.target, actual_mode);
                 let now = chrono::Utc::now().timestamp_millis();
                 let target_record = SkillTargetRecord {
@@ -803,7 +899,11 @@ pub fn sync_desired_targets(
                         desired.skill_id
                     );
                 }
-                synced_count += 1;
+                if will_overwrite {
+                    overwritten_count += 1;
+                } else {
+                    synced_count += 1;
+                }
                 let elapsed = target_start.elapsed().as_millis();
                 if elapsed >= 200 {
                     log::warn!(
@@ -839,14 +939,20 @@ pub fn sync_desired_targets(
     }
 
     log::info!(
-        "sync_desired_targets: {} targets in {} ms (synced={synced_count}, skipped={skipped_count}, failed={failed_count})",
+        "sync_desired_targets: {} targets in {} ms (synced={synced_count}, overwritten={overwritten_count}, skipped={skipped_count}, failed={failed_count})",
         desired_targets.len(),
         batch_start.elapsed().as_millis()
     );
 
     // Everything that could be synced has been; hand back what was not.
     // Ordinary IO failures stay logged-and-tolerated, as before.
-    Ok(refusals)
+    Ok((
+        refusals,
+        BatchApplyOutcome {
+            added: synced_count,
+            overwritten: overwritten_count,
+        },
+    ))
 }
 
 /// Preview the ownership decisions made by `sync_desired_targets` without changing targets.
@@ -1014,6 +1120,35 @@ pub fn apply_scenario_to_default(
     ensure_scenario_exists(store, scenario_id)?;
     let desired_targets = collect_scenario_sync_targets(store, scenario_id)?;
 
+    // Reject duplicate targets within the same preset even when preset
+    // overwrite is enabled: two distinct skills must never silently clobber
+    // each other on the same target path.
+    let mut duplicate_targets: Vec<String> = Vec::new();
+    let mut planned_paths: HashMap<PathBuf, (&str, &str)> = HashMap::new();
+    let mut memo = HashMap::new();
+    for desired in &desired_targets {
+        let key = ownership_key(&desired.target, &mut memo);
+        let entry = (desired.skill_id.as_str(), desired.skill_name.as_str());
+        if let Some((first_id, first_name)) = planned_paths.insert(key, entry) {
+            if first_id != desired.skill_id {
+                duplicate_targets.push(format!(
+                    "{} — skills \"{}\" and \"{}\" both deploy here",
+                    desired.target.display(),
+                    first_name,
+                    desired.skill_name
+                ));
+            }
+        }
+    }
+    if !duplicate_targets.is_empty() {
+        return Err(AppError::invalid_input(format!(
+            "Refusing to deploy: {} target path(s) are claimed by two different skills. \
+             Nothing was changed. {}",
+            duplicate_targets.len(),
+            duplicate_targets.join("; ")
+        )));
+    }
+
     if let Ok(Some(old_id)) = store.get_active_scenario_id() {
         if old_id != scenario_id {
             unsync_obsolete_scenario_targets(store, &old_id, &desired_targets)?;
@@ -1021,7 +1156,9 @@ pub fn apply_scenario_to_default(
     }
 
     store.set_active_scenario(scenario_id).map_err(AppError::db)?;
-    sync_desired_targets(store, &desired_targets)
+    let overwrite_existing = preset_overwrite_existing_enabled(store);
+    sync_desired_targets_with_overwrite(store, &desired_targets, overwrite_existing)
+        .map(|(refusals, _)| refusals)
 }
 
 pub fn sync_skill_to_active_scenario(
@@ -1251,6 +1388,10 @@ pub fn sync_active_scenario_to_tool(store: &SkillStore, tool_key: &str) {
 pub enum DeployIntent<'a> {
     /// Ordinary deployment: replace only what our own records vouch for.
     Managed,
+    /// Preset-initiated deployment when `preset_overwrite_existing` is enabled:
+    /// replaces unmanaged/foreign entries at the target path while preserving
+    /// path-boundary and overlap safety checks.
+    PresetOverwrite,
     /// The user explicitly asked us to take over this scanned skill path.
     AdoptExisting(&'a Path),
 }
@@ -1324,6 +1465,15 @@ pub fn sync_single_skill_to_tool(
     tool: &str,
     intent: DeployIntent<'_>,
 ) -> Result<(), AppError> {
+    sync_single_skill_to_tool_with_outcome(store, skill_id, tool, intent).map(|_| ())
+}
+
+pub fn sync_single_skill_to_tool_with_outcome(
+    store: &SkillStore,
+    skill_id: &str,
+    tool: &str,
+    intent: DeployIntent<'_>,
+) -> Result<SyncSingleOutcome, AppError> {
     let adapter = tool_adapters::find_adapter_with_store(store, tool)
         .ok_or_else(|| AppError::not_found(format!("Unknown tool: {}", tool)))?;
 
@@ -1348,9 +1498,9 @@ pub fn sync_single_skill_to_tool(
 
     let source = PathBuf::from(&skill.central_path);
     let existing_targets = store.get_targets_for_skill(skill_id).unwrap_or_default();
+    let root = adapter.skills_dir();
     let target = match intent {
         DeployIntent::AdoptExisting(path) => {
-            let root = adapter.skills_dir();
             if !is_skill_path_within_root(path, &root) {
                 return Err(AppError::invalid_input(
                     "Skill path is outside the agent skills directory",
@@ -1358,12 +1508,20 @@ pub fn sync_single_skill_to_tool(
             }
             path.to_path_buf()
         }
-        DeployIntent::Managed => deployment_target(
-            &adapter,
-            &sync_engine::target_dir_name(&source, &skill.name),
-            skill_id,
-            &existing_targets,
-        ),
+        DeployIntent::Managed | DeployIntent::PresetOverwrite => {
+            let candidate = deployment_target(
+                &adapter,
+                &sync_engine::target_dir_name(&source, &skill.name),
+                skill_id,
+                &existing_targets,
+            );
+            if !is_skill_path_within_root(&candidate, &root) {
+                return Err(AppError::invalid_input(
+                    "Skill path is outside the agent skills directory",
+                ));
+            }
+            candidate
+        }
     };
     let configured_mode = store.get_setting("sync_mode").map_err(AppError::db)?;
     let mode = sync_engine::sync_mode_for_tool(tool, configured_mode.as_deref());
@@ -1372,7 +1530,7 @@ pub fn sync_single_skill_to_tool(
     // copy, not replace one.
     let step = match intent {
         DeployIntent::AdoptExisting(_) => DeployStep::Write(None),
-        DeployIntent::Managed => {
+        DeployIntent::Managed | DeployIntent::PresetOverwrite => {
             let all_targets = store.get_all_targets().map_err(AppError::db)?;
             let evidence = PathEvidence::new(&all_targets).judge(skill_id, tool, &target);
             deploy_step(evidence, &source, &target)
@@ -1383,12 +1541,16 @@ pub fn sync_single_skill_to_tool(
         DeployStep::Adopt(mode) => {
             let record =
                 adopted_target_record(skill_id, tool, &target, mode, skill.content_hash.clone());
-            return store.insert_target(&record).map_err(AppError::db);
+            store.insert_target(&record).map_err(AppError::db)?;
+            return Ok(SyncSingleOutcome { overwritten: false });
         }
     };
+    let normal_policy = replace_policy(recorded_mode.as_deref());
     let policy = match intent {
-        DeployIntent::AdoptExisting(_) => sync_engine::ReplacePolicy::UserConfirmed,
-        DeployIntent::Managed => replace_policy(recorded_mode.as_deref()),
+        DeployIntent::AdoptExisting(_) | DeployIntent::PresetOverwrite => {
+            sync_engine::ReplacePolicy::UserConfirmed
+        }
+        DeployIntent::Managed => normal_policy,
     };
     if matches!(intent, DeployIntent::AdoptExisting(_)) {
         // The directory at `target` may still be the import source of the very
@@ -1397,7 +1559,7 @@ pub fn sync_single_skill_to_tool(
         // adoption can never leave a dangling source behind (#425).
         detach_source_refs_from_adoption_target(store, &target)?;
     }
-    if matches!(intent, DeployIntent::Managed) {
+    if matches!(intent, DeployIntent::Managed | DeployIntent::PresetOverwrite) {
         let same_path_record = existing_targets.iter().find(|existing| {
             existing.tool == tool && PathBuf::from(&existing.target_path) == target
         });
@@ -1408,10 +1570,20 @@ pub fn sync_single_skill_to_tool(
             mode,
             skill.content_hash.as_deref(),
         ) {
-            return Ok(());
+            return Ok(SyncSingleOutcome { overwritten: false });
         }
     }
+    let state_before = sync_engine::classify_target(&target, Some(&source)).map_err(AppError::io)?;
+    let will_overwrite = matches!(intent, DeployIntent::PresetOverwrite)
+        && is_foreign_overwrite(state_before, normal_policy);
+    if will_overwrite {
+        crate::core::file_watcher::mute_self_writes(&target);
+    }
     let actual_mode = sync_engine::sync_skill(&source, &target, mode, policy).map_err(AppError::io)?;
+    if will_overwrite {
+        crate::core::file_watcher::mute_self_writes(&target);
+        cleanup_overwritten_foreign_targets(store, skill_id, &target)?;
+    }
 
     let now = chrono::Utc::now().timestamp_millis();
     let target_record = SkillTargetRecord {
@@ -1427,7 +1599,9 @@ pub fn sync_single_skill_to_tool(
     };
 
     store.insert_target(&target_record).map_err(AppError::db)?;
-    Ok(())
+    Ok(SyncSingleOutcome {
+        overwritten: will_overwrite,
+    })
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1498,15 +1672,28 @@ pub fn apply_skills_to_tools(
     tool_keys: &[String],
     mode: BatchApplyMode,
 ) -> Result<(), AppError> {
+    apply_skills_to_tools_with_overwrite(store, skill_ids, tool_keys, mode, false).map(|_| ())
+}
+
+pub fn apply_skills_to_tools_with_overwrite(
+    store: &SkillStore,
+    skill_ids: &[String],
+    tool_keys: &[String],
+    mode: BatchApplyMode,
+    overwrite_existing: bool,
+) -> Result<BatchApplyOutcome, AppError> {
     if skill_ids.is_empty() || tool_keys.is_empty() {
-        return Ok(());
+        return Ok(BatchApplyOutcome::default());
     }
 
     let add = matches!(mode, BatchApplyMode::Add);
     set_active_preset_tool_toggles(store, skill_ids, tool_keys, add)?;
     match mode {
-        BatchApplyMode::Add => apply_add(store, skill_ids, tool_keys, false),
-        BatchApplyMode::Remove => apply_remove(store, skill_ids, tool_keys),
+        BatchApplyMode::Add => apply_add(store, skill_ids, tool_keys, false, overwrite_existing),
+        BatchApplyMode::Remove => {
+            apply_remove(store, skill_ids, tool_keys)?;
+            Ok(BatchApplyOutcome::default())
+        }
     }
 }
 
@@ -1516,10 +1703,19 @@ pub fn preflight_add_skills_to_tools(
     skill_ids: &[String],
     tool_keys: &[String],
 ) -> Result<(), AppError> {
+    preflight_add_skills_to_tools_with_overwrite(store, skill_ids, tool_keys, false)
+}
+
+pub fn preflight_add_skills_to_tools_with_overwrite(
+    store: &SkillStore,
+    skill_ids: &[String],
+    tool_keys: &[String],
+    overwrite_existing: bool,
+) -> Result<(), AppError> {
     if skill_ids.is_empty() || tool_keys.is_empty() {
         return Ok(());
     }
-    apply_add(store, skill_ids, tool_keys, true)
+    apply_add(store, skill_ids, tool_keys, true, overwrite_existing).map(|_| ())
 }
 
 fn apply_add(
@@ -1527,7 +1723,8 @@ fn apply_add(
     skill_ids: &[String],
     tool_keys: &[String],
     preflight_only: bool,
-) -> Result<(), AppError> {
+    overwrite_existing: bool,
+) -> Result<BatchApplyOutcome, AppError> {
     let configured_mode = store.get_setting("sync_mode").map_err(AppError::db)?;
     let disabled = tool_service::get_disabled_tools(store);
 
@@ -1573,12 +1770,18 @@ fn apply_add(
         let source = PathBuf::from(&skill.central_path);
         let target_name = sync_engine::target_dir_name(&source, &skill.name);
         for (tool_key, adapter) in &adapters {
+            let target = deployment_target(adapter, &target_name, skill_id, &existing_targets);
+            if !is_skill_path_within_root(&target, &adapter.skills_dir()) {
+                return Err(AppError::invalid_input(
+                    "Skill path is outside the agent skills directory",
+                ));
+            }
             plan.push(PlannedPair {
                 skill: skill.clone(),
                 tool_key: tool_key.clone(),
                 mode: sync_engine::sync_mode_for_tool(tool_key, configured_mode.as_deref()),
                 source: source.clone(),
-                target: deployment_target(adapter, &target_name, skill_id, &existing_targets),
+                target,
             });
         }
     }
@@ -1596,10 +1799,12 @@ fn apply_add(
     // Keyed on skill id, not name: names are not unique, and two distinct
     // skills that happen to share one would otherwise slip through as "the
     // same skill" and silently overwrite each other.
-    let mut planned_paths: HashMap<&Path, (&str, &str)> = HashMap::new();
+    let mut planned_paths: HashMap<PathBuf, (&str, &str)> = HashMap::new();
+    let mut dup_memo: HashMap<PathBuf, PathBuf> = HashMap::new();
     for pair in &plan {
         let entry = (pair.skill.id.as_str(), pair.skill.name.as_str());
-        if let Some((first_id, first_name)) = planned_paths.insert(pair.target.as_path(), entry) {
+        let key = ownership_key(pair.target.as_path(), &mut dup_memo);
+        if let Some((first_id, first_name)) = planned_paths.insert(key, entry) {
             if first_id != pair.skill.id {
                 duplicate_targets.push(format!(
                     "{} — skills \"{}\" and \"{}\" both deploy here",
@@ -1627,16 +1832,15 @@ fn apply_add(
         if !preflighted.insert(pair.target.as_path()) {
             continue;
         }
-        if let Err(e) = sync_engine::preflight_replace(
-            &pair.source,
-            &pair.target,
-            pair.mode,
-            replace_policy(
-                evidence
-                    .judge(&pair.skill.id, &pair.tool_key, &pair.target)
-                    .any_mode(),
-            ),
-        ) {
+        let judged = evidence.judge(&pair.skill.id, &pair.tool_key, &pair.target);
+        let normal_policy = replace_policy(judged.any_mode());
+        let policy = if overwrite_existing {
+            sync_engine::ReplacePolicy::UserConfirmed
+        } else {
+            normal_policy
+        };
+        if let Err(e) = sync_engine::preflight_replace(&pair.source, &pair.target, pair.mode, policy)
+        {
             // Keep the refusal's own path and reason: the caller may be an
             // agent that has to name the directory in the way and offer the
             // way out, which a flattened sentence cannot support.
@@ -1674,10 +1878,11 @@ fn apply_add(
         return Err(AppError::target_conflict(summary, conflicts));
     }
     if preflight_only {
-        return Ok(());
+        return Ok(BatchApplyOutcome::default());
     }
 
     let mut synced = 0usize;
+    let mut overwritten = 0usize;
     let mut failed = 0usize;
     let mut left = 0usize;
     for pair in &plan {
@@ -1710,8 +1915,29 @@ fn apply_add(
             }
         }
         let recorded = evidence.judge(skill_id, tool_key, target);
-        match sync_engine::sync_skill(source, target, *mode, replace_policy(recorded.any_mode())) {
+        let normal_policy = replace_policy(recorded.any_mode());
+        let will_overwrite = overwrite_existing
+            && sync_engine::classify_target(target, Some(source))
+                .is_ok_and(|state| is_foreign_overwrite(state, normal_policy));
+        let policy = if overwrite_existing {
+            sync_engine::ReplacePolicy::UserConfirmed
+        } else {
+            normal_policy
+        };
+        if will_overwrite {
+            crate::core::file_watcher::mute_self_writes(target);
+        }
+        match sync_engine::sync_skill(source, target, *mode, policy) {
             Ok(actual_mode) => {
+                if will_overwrite {
+                    crate::core::file_watcher::mute_self_writes(target);
+                    if let Err(e) = cleanup_overwritten_foreign_targets(store, skill_id, target) {
+                        log::warn!(
+                            "apply_skills_to_tools: failed to clean up overwritten foreign targets at {}: {e}",
+                            target.display()
+                        );
+                    }
+                }
                 evidence.wrote(skill_id, target, actual_mode);
                 let now = chrono::Utc::now().timestamp_millis();
                 let target_record = SkillTargetRecord {
@@ -1730,6 +1956,8 @@ fn apply_add(
                         "apply_skills_to_tools: failed to insert target for skill {skill_id} / {tool_key}: {e}"
                     );
                     failed += 1;
+                } else if will_overwrite {
+                    overwritten += 1;
                 } else {
                     synced += 1;
                 }
@@ -1746,11 +1974,14 @@ fn apply_add(
     }
 
     log::info!(
-        "apply_skills_to_tools(Add): skills={} tools={} synced={synced} left={left} failed={failed}",
+        "apply_skills_to_tools(Add): skills={} tools={} synced={synced} overwritten={overwritten} left={left} failed={failed}",
         skill_ids.len(),
         adapters.len(),
     );
-    Ok(())
+    Ok(BatchApplyOutcome {
+        added: synced,
+        overwritten,
+    })
 }
 
 fn apply_remove(
@@ -2392,5 +2623,377 @@ mod skip_check_mode_tests {
     fn unknown_existing_mode_is_incompatible() {
         assert!(skip_check_mode("garbage", SyncMode::Symlink).is_none());
         assert!(skip_check_mode("", SyncMode::Copy).is_none());
+    }
+}
+
+#[cfg(test)]
+mod preset_overwrite_tests {
+    use super::*;
+    use crate::core::skill_store::{ScenarioRecord, SkillRecord, SkillStore, SkillTargetRecord};
+    use std::fs;
+    use tempfile::{tempdir, TempDir};
+
+    struct PresetFixture {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        tmp: TempDir,
+        store: SkillStore,
+    }
+
+    impl Drop for PresetFixture {
+        fn drop(&mut self) {
+            central_repo::set_test_base_dir_override(None);
+        }
+    }
+
+    fn setup(agent_keys: &[&str]) -> (PresetFixture, Vec<(String, PathBuf)>) {
+        let lock = central_repo::test_base_dir_lock();
+        let tmp = tempdir().unwrap();
+        let base = tmp.path().join("repo");
+        central_repo::set_test_base_dir_override(Some(base.clone()));
+        fs::create_dir_all(central_repo::skills_dir()).unwrap();
+        let store = SkillStore::new(&base.join("test.db")).unwrap();
+
+        let mut overrides = serde_json::Map::new();
+        let mut dirs = Vec::new();
+        for key in agent_keys {
+            let dir = tmp.path().join("agents").join(key);
+            fs::create_dir_all(&dir).unwrap();
+            overrides.insert(
+                (*key).to_string(),
+                serde_json::Value::String(dir.to_string_lossy().to_string()),
+            );
+            dirs.push(((*key).to_string(), dir));
+        }
+        store
+            .set_setting(
+                "custom_tool_paths",
+                &serde_json::Value::Object(overrides).to_string(),
+            )
+            .unwrap();
+        store.set_setting("sync_mode", "copy").unwrap();
+
+        (
+            PresetFixture {
+                _lock: lock,
+                tmp,
+                store,
+            },
+            dirs,
+        )
+    }
+
+    fn insert_library_skill(store: &SkillStore, id: &str, dir_name: &str, body: &str) -> PathBuf {
+        let dir = central_repo::skills_dir().join(dir_name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {dir_name}\n---\n{body}\n"),
+        )
+        .unwrap();
+        let hash = content_hash::hash_directory(&dir).ok();
+        store
+            .insert_skill(&SkillRecord {
+                id: id.to_string(),
+                name: dir_name.to_string(),
+                description: None,
+                source_type: "local".to_string(),
+                source_ref: None,
+                source_ref_resolved: None,
+                source_subpath: None,
+                source_branch: None,
+                source_revision: None,
+                remote_revision: None,
+                central_path: dir.to_string_lossy().to_string(),
+                content_hash: hash,
+                enabled: true,
+                created_at: 1,
+                updated_at: 1,
+                status: "ok".to_string(),
+                update_status: "local_only".to_string(),
+                last_checked_at: None,
+                last_check_error: None,
+            })
+            .unwrap();
+        dir
+    }
+
+    #[test]
+    fn preset_overwrite_setting_defaults_false_and_toggles() {
+        let (fx, _) = setup(&["cursor"]);
+        assert!(!preset_overwrite_existing_enabled(&fx.store));
+
+        fx.store
+            .set_setting(PRESET_OVERWRITE_EXISTING_KEY, "true")
+            .unwrap();
+        assert!(preset_overwrite_existing_enabled(&fx.store));
+
+        fx.store
+            .set_setting(PRESET_OVERWRITE_EXISTING_KEY, "false")
+            .unwrap();
+        assert!(!preset_overwrite_existing_enabled(&fx.store));
+    }
+
+    #[test]
+    fn preset_overwrite_replaces_unmanaged_conflicts_when_enabled_and_preserves_when_disabled() {
+        let (fx, dirs) = setup(&["cursor", "codex"]);
+        let cursor_dir = &dirs[0].1;
+        let codex_dir = &dirs[1].1;
+
+        insert_library_skill(&fx.store, "skill-dir", "alpha", "central alpha");
+        insert_library_skill(&fx.store, "skill-file", "beta", "central beta");
+        insert_library_skill(&fx.store, "skill-clean", "gamma", "central gamma");
+
+        // Unmanaged real directory in cursor
+        let foreign_dir = cursor_dir.join("alpha");
+        fs::create_dir_all(&foreign_dir).unwrap();
+        fs::write(foreign_dir.join("SKILL.md"), "unmanaged dir").unwrap();
+
+        // Unmanaged regular file in cursor
+        let foreign_file = cursor_dir.join("beta");
+        fs::write(&foreign_file, "unmanaged file").unwrap();
+
+        // Unmanaged dangling symlink in codex (unix)
+        #[cfg(unix)]
+        let foreign_link = {
+            let link = codex_dir.join("alpha");
+            std::os::unix::fs::symlink(fx.tmp.path().join("does-not-exist"), &link).unwrap();
+            link
+        };
+
+        // Setting disabled (default): Preset overwrite must refuse and preserve unmanaged targets.
+        assert!(sync_single_skill_to_tool_with_outcome(
+            &fx.store,
+            "skill-dir",
+            "cursor",
+            DeployIntent::Managed,
+        )
+        .is_err());
+        assert_eq!(
+            fs::read_to_string(foreign_dir.join("SKILL.md")).unwrap(),
+            "unmanaged dir"
+        );
+
+        let batch_disabled = apply_skills_to_tools_with_overwrite(
+            &fx.store,
+            &["skill-dir".into()],
+            &["cursor".into()],
+            BatchApplyMode::Add,
+            false,
+        );
+        assert!(batch_disabled.is_err());
+        assert_eq!(
+            fs::read_to_string(foreign_dir.join("SKILL.md")).unwrap(),
+            "unmanaged dir"
+        );
+
+        // Enable preset_overwrite_existing
+        fx.store
+            .set_setting(PRESET_OVERWRITE_EXISTING_KEY, "true")
+            .unwrap();
+
+        // Non-preset DeployIntent::Managed and apply_skills_to_tools MUST remain isolated!
+        assert!(sync_single_skill_to_tool_with_outcome(
+            &fx.store,
+            "skill-dir",
+            "cursor",
+            DeployIntent::Managed,
+        )
+        .is_err());
+        assert!(apply_skills_to_tools(
+            &fx.store,
+            &["skill-dir".into()],
+            &["cursor".into()],
+            BatchApplyMode::Add,
+        )
+        .is_err());
+        assert_eq!(
+            fs::read_to_string(foreign_dir.join("SKILL.md")).unwrap(),
+            "unmanaged dir"
+        );
+
+        // Preset enable overwrite replaces real dir, real file, dangling link, and installs clean skill.
+        let outcome = apply_skills_to_tools_with_overwrite(
+            &fx.store,
+            &["skill-dir".into(), "skill-file".into(), "skill-clean".into()],
+            &["cursor".into(), "codex".into()],
+            BatchApplyMode::Add,
+            true,
+        )
+        .unwrap();
+
+        assert!(fs::read_to_string(foreign_dir.join("SKILL.md"))
+            .unwrap()
+            .contains("central alpha"));
+        assert!(foreign_file.is_dir());
+        assert!(fs::read_to_string(foreign_file.join("SKILL.md"))
+            .unwrap()
+            .contains("central beta"));
+
+        #[cfg(unix)]
+        {
+            assert!(foreign_link.is_dir());
+            assert!(fs::read_to_string(foreign_link.join("SKILL.md"))
+                .unwrap()
+                .contains("central alpha"));
+            assert_eq!(outcome.overwritten, 3);
+            assert_eq!(outcome.added, 3);
+        }
+        #[cfg(not(unix))]
+        {
+            assert_eq!(outcome.overwritten, 2);
+            assert_eq!(outcome.added, 4);
+        }
+    }
+
+    #[test]
+    fn preset_overwrite_still_rejects_duplicate_targets_within_same_preset() {
+        let (fx, _) = setup(&["cursor"]);
+        fx.store
+            .set_setting(PRESET_OVERWRITE_EXISTING_KEY, "true")
+            .unwrap();
+
+        // Two distinct skills whose central paths share the same directory basename "dup".
+        let dir1 = central_repo::skills_dir().join("group-a").join("dup");
+        let dir2 = central_repo::skills_dir().join("group-b").join("dup");
+        for (id, dir) in [("s1", &dir1), ("s2", &dir2)] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("SKILL.md"), format!("---\nname: {id}\n---\n")).unwrap();
+            fx.store
+                .insert_skill(&SkillRecord {
+                    id: id.to_string(),
+                    name: id.to_string(),
+                    description: None,
+                    source_type: "local".to_string(),
+                    source_ref: None,
+                    source_ref_resolved: None,
+                    source_subpath: None,
+                    source_branch: None,
+                    source_revision: None,
+                    remote_revision: None,
+                    central_path: dir.to_string_lossy().to_string(),
+                    content_hash: None,
+                    enabled: true,
+                    created_at: 1,
+                    updated_at: 1,
+                    status: "ok".to_string(),
+                    update_status: "local_only".to_string(),
+                    last_checked_at: None,
+                    last_check_error: None,
+                })
+                .unwrap();
+        }
+
+        // Batch apply path rejects duplicate targets even with overwrite_existing = true.
+        let err = apply_skills_to_tools_with_overwrite(
+            &fx.store,
+            &["s1".into(), "s2".into()],
+            &["cursor".into()],
+            BatchApplyMode::Add,
+            true,
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("claimed by two different skills"),
+            "unexpected error: {err}"
+        );
+
+        // Legacy apply_scenario_to_default path also rejects duplicate targets.
+        fx.store
+            .insert_scenario(&ScenarioRecord {
+                id: "preset-dup".to_string(),
+                name: "Dup Preset".to_string(),
+                description: None,
+                icon: None,
+                sort_order: 0,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .unwrap();
+        fx.store.add_skill_to_scenario("preset-dup", "s1").unwrap();
+        fx.store.add_skill_to_scenario("preset-dup", "s2").unwrap();
+        let err2 = apply_scenario_to_default(&fx.store, "preset-dup").unwrap_err();
+        assert!(
+            err2.to_string().contains("claimed by two different skills"),
+            "unexpected error: {err2}"
+        );
+    }
+
+    #[test]
+    fn preset_overwrite_cleans_up_stale_targets_from_other_skill_on_shared_dir() {
+        let (fx, dirs) = setup(&["cursor"]);
+        let cursor_dir = &dirs[0].1;
+        fx.store
+            .set_setting(PRESET_OVERWRITE_EXISTING_KEY, "true")
+            .unwrap();
+
+        let dir_old = central_repo::skills_dir().join("old-group").join("shared");
+        let dir_new = central_repo::skills_dir().join("new-group").join("shared");
+        for (id, dir, body) in [
+            ("old-skill", &dir_old, "old content"),
+            ("new-skill", &dir_new, "new content"),
+        ] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("SKILL.md"), format!("---\nname: shared\n---\n{body}\n")).unwrap();
+            fx.store
+                .insert_skill(&SkillRecord {
+                    id: id.to_string(),
+                    name: id.to_string(),
+                    description: None,
+                    source_type: "local".to_string(),
+                    source_ref: None,
+                    source_ref_resolved: None,
+                    source_subpath: None,
+                    source_branch: None,
+                    source_revision: None,
+                    remote_revision: None,
+                    central_path: dir.to_string_lossy().to_string(),
+                    content_hash: content_hash::hash_directory(dir).ok(),
+                    enabled: true,
+                    created_at: 1,
+                    updated_at: 1,
+                    status: "ok".to_string(),
+                    update_status: "local_only".to_string(),
+                    last_checked_at: None,
+                    last_check_error: None,
+                })
+                .unwrap();
+        }
+
+        let target_path = cursor_dir.join("shared");
+        fs::create_dir_all(&target_path).unwrap();
+        fs::write(target_path.join("SKILL.md"), "old content").unwrap();
+        fx.store
+            .insert_target(&SkillTargetRecord {
+                id: "t-old".to_string(),
+                skill_id: "old-skill".to_string(),
+                tool: "cursor".to_string(),
+                target_path: target_path.to_string_lossy().to_string(),
+                mode: "copy".to_string(),
+                status: "ok".to_string(),
+                synced_at: Some(1),
+                last_error: None,
+                source_hash: None,
+            })
+            .unwrap();
+
+        let outcome = sync_single_skill_to_tool_with_outcome(
+            &fx.store,
+            "new-skill",
+            "cursor",
+            DeployIntent::PresetOverwrite,
+        )
+        .unwrap();
+        assert!(outcome.overwritten);
+        assert!(fs::read_to_string(target_path.join("SKILL.md"))
+            .unwrap()
+            .contains("new content"));
+        assert!(
+            fx.store.get_targets_for_skill("old-skill").unwrap().is_empty(),
+            "stale target record for overwritten skill must be cleaned up"
+        );
+        assert_eq!(
+            fx.store.get_targets_for_skill("new-skill").unwrap().len(),
+            1
+        );
     }
 }

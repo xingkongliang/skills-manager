@@ -3,8 +3,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::State;
 
+use crate::commands::skills::{
+    ensure_unique_batch_target_names, overwrite_skill_dir_in_place_unlocked,
+    skill_target_name_exists, InstallBatchOutcome, InstallConflictMode, InstallSourceMetadata,
+};
 use crate::core::{
-    error::AppError, installer, scanner, skill_store::SkillStore, sync_metadata, tool_adapters,
+    central_repo, error::AppError, installer, repo_lock::RepoLock, scanner, skill_store::SkillStore,
+    sync_metadata, tool_adapters,
 };
 
 fn canonicalize_lossy(path: &str) -> PathBuf {
@@ -84,36 +89,238 @@ pub async fn scan_local_skills(
     .await?
 }
 
+pub fn check_import_existing_conflicts_internal(
+    store: &SkillStore,
+    source_path: &str,
+    name: Option<&str>,
+) -> Result<Vec<String>, AppError> {
+    let path = PathBuf::from(source_path);
+    let resolved_name = installer::resolve_local_skill_name(&path, name).map_err(AppError::io)?;
+    if skill_target_name_exists(store, &resolved_name)? {
+        Ok(vec![resolved_name])
+    } else {
+        Ok(Vec::new())
+    }
+}
+
+#[tauri::command]
+pub async fn check_import_existing_conflicts(
+    source_path: String,
+    name: Option<String>,
+    store: State<'_, Arc<SkillStore>>,
+) -> Result<Vec<String>, AppError> {
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        check_import_existing_conflicts_internal(&store, &source_path, name.as_deref())
+    })
+    .await?
+}
+
+pub fn import_existing_skill_internal(
+    store: &SkillStore,
+    source_path: &str,
+    name: Option<&str>,
+    conflict_mode: InstallConflictMode,
+) -> Result<InstallBatchOutcome, AppError> {
+    let _lock = RepoLock::acquire_foreground("import existing skill").map_err(AppError::db)?;
+    let path = PathBuf::from(source_path);
+    let resolved_name = installer::resolve_local_skill_name(&path, name).map_err(AppError::io)?;
+
+    if conflict_mode == InstallConflictMode::Overwrite {
+        let metadata = InstallSourceMetadata {
+            source_type: "import".to_string(),
+            source_ref: Some(source_path.to_string()),
+            source_ref_resolved: None,
+            source_subpath: None,
+            source_branch: None,
+            source_revision: None,
+            remote_revision: None,
+            update_status: "local_only".to_string(),
+        };
+        let destination = central_repo::skills_dir().join(&resolved_name);
+        let (_, _, overwritten) = overwrite_skill_dir_in_place_unlocked(
+            store,
+            &path,
+            &resolved_name,
+            &destination,
+            &metadata,
+            None,
+        )?;
+        return Ok(InstallBatchOutcome {
+            installed: usize::from(!overwritten),
+            overwritten: usize::from(overwritten),
+            skipped: 0,
+        });
+    }
+
+    let result =
+        installer::install_from_local(&path, Some(&resolved_name)).map_err(AppError::io)?;
+
+    if store
+        .get_skill_by_central_path(&result.central_path.to_string_lossy())
+        .map_err(AppError::db)?
+        .is_some()
+    {
+        return Ok(InstallBatchOutcome {
+            installed: 0,
+            overwritten: 0,
+            skipped: 1,
+        });
+    }
+
+    let now = chrono::Utc::now().timestamp_millis();
+    let id = uuid::Uuid::new_v4().to_string();
+
+    let record = crate::core::skill_store::SkillRecord {
+        id,
+        name: result.name,
+        description: result.description,
+        source_type: "import".to_string(),
+        source_ref: Some(source_path.to_string()),
+        source_ref_resolved: None,
+        source_subpath: None,
+        source_branch: None,
+        source_revision: None,
+        remote_revision: None,
+        central_path: result.central_path.to_string_lossy().to_string(),
+        content_hash: Some(result.content_hash),
+        enabled: true,
+        created_at: now,
+        updated_at: now,
+        status: "ok".to_string(),
+        update_status: "local_only".to_string(),
+        last_checked_at: Some(now),
+        last_check_error: None,
+    };
+
+    store.insert_skill(&record).map_err(AppError::db)?;
+    sync_metadata::write_all_from_db_unlocked(store).map_err(AppError::io)?;
+
+    Ok(InstallBatchOutcome {
+        installed: 1,
+        overwritten: 0,
+        skipped: 0,
+    })
+}
+
 #[tauri::command]
 pub async fn import_existing_skill(
     source_path: String,
     name: Option<String>,
+    conflict_mode: Option<InstallConflictMode>,
     store: State<'_, Arc<SkillStore>>,
-) -> Result<(), AppError> {
+) -> Result<InstallBatchOutcome, AppError> {
+    let store = store.inner().clone();
+    let mode = conflict_mode.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || {
+        import_existing_skill_internal(&store, &source_path, name.as_deref(), mode)
+    })
+    .await?
+}
+
+fn pending_discovered_candidates(
+    store: &SkillStore,
+) -> Result<Vec<(PathBuf, String, String)>, AppError> {
+    let discovered = store.get_all_discovered().map_err(AppError::db)?;
+    let groups = scanner::group_discovered(&discovered);
+    let mut candidates = Vec::new();
+    for group in groups {
+        if group.imported {
+            continue;
+        }
+        if let Some(first) = group.locations.first() {
+            let path = PathBuf::from(&first.found_path);
+            let target_name =
+                installer::resolve_local_skill_name(&path, Some(&group.name)).map_err(AppError::io)?;
+            candidates.push((path, first.found_path.clone(), target_name));
+        }
+    }
+    let names: Vec<String> = candidates.iter().map(|(_, _, n)| n.clone()).collect();
+    ensure_unique_batch_target_names(&names)?;
+    Ok(candidates)
+}
+
+pub fn check_import_all_discovered_conflicts_internal(
+    store: &SkillStore,
+) -> Result<Vec<String>, AppError> {
+    let candidates = pending_discovered_candidates(store)?;
+    let mut conflicts = Vec::new();
+    for (_, _, target_name) in candidates {
+        if skill_target_name_exists(store, &target_name)? && !conflicts.contains(&target_name) {
+            conflicts.push(target_name);
+        }
+    }
+    Ok(conflicts)
+}
+
+#[tauri::command]
+pub async fn check_import_all_discovered_conflicts(
+    store: State<'_, Arc<SkillStore>>,
+) -> Result<Vec<String>, AppError> {
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        sync_metadata::with_repo_lock("import existing skill", || {
-            let path = PathBuf::from(&source_path);
-            let resolved_name = installer::resolve_local_skill_name(&path, name.as_deref())?;
+        check_import_all_discovered_conflicts_internal(&store)
+    })
+    .await?
+}
 
-            let result = installer::install_from_local(&path, Some(&resolved_name))?;
+pub fn import_all_discovered_internal(
+    store: &SkillStore,
+    conflict_mode: InstallConflictMode,
+) -> Result<InstallBatchOutcome, AppError> {
+    let _lock = RepoLock::acquire_foreground("import all discovered skills").map_err(AppError::db)?;
+    let candidates = pending_discovered_candidates(store)?;
 
+    let mut outcome = InstallBatchOutcome::default();
+    let mut need_metadata_write = false;
+
+    for (path, found_path, target_name) in candidates {
+        if conflict_mode == InstallConflictMode::Overwrite {
+            let metadata = InstallSourceMetadata {
+                source_type: "import".to_string(),
+                source_ref: Some(found_path),
+                source_ref_resolved: None,
+                source_subpath: None,
+                source_branch: None,
+                source_revision: None,
+                remote_revision: None,
+                update_status: "local_only".to_string(),
+            };
+            let destination = central_repo::skills_dir().join(&target_name);
+            let (_, _, overwritten) = overwrite_skill_dir_in_place_unlocked(
+                store,
+                &path,
+                &target_name,
+                &destination,
+                &metadata,
+                None,
+            )?;
+            if overwritten {
+                outcome.overwritten += 1;
+            } else {
+                outcome.installed += 1;
+            }
+            continue;
+        }
+
+        if let Ok(result) = installer::install_from_local(&path, Some(&target_name)) {
             if store
-                .get_skill_by_central_path(&result.central_path.to_string_lossy())?
+                .get_skill_by_central_path(&result.central_path.to_string_lossy())
+                .map_err(AppError::db)?
                 .is_some()
             {
-                return Ok(());
+                outcome.skipped += 1;
+                continue;
             }
 
             let now = chrono::Utc::now().timestamp_millis();
             let id = uuid::Uuid::new_v4().to_string();
-
             let record = crate::core::skill_store::SkillRecord {
-                id: id.clone(),
+                id,
                 name: result.name,
                 description: result.description,
                 source_type: "import".to_string(),
-                source_ref: Some(source_path),
+                source_ref: Some(found_path),
                 source_ref_resolved: None,
                 source_subpath: None,
                 source_branch: None,
@@ -129,83 +336,28 @@ pub async fn import_existing_skill(
                 last_checked_at: Some(now),
                 last_check_error: None,
             };
+            store.insert_skill(&record).map_err(AppError::db)?;
+            outcome.installed += 1;
+            need_metadata_write = true;
+        }
+    }
 
-            store.insert_skill(&record)?;
+    if need_metadata_write {
+        sync_metadata::write_all_from_db_unlocked(store).map_err(AppError::io)?;
+    }
 
-            sync_metadata::write_all_from_db_unlocked(&store)
-        })
-        .map_err(AppError::io)?;
-
-        Ok(())
-    })
-    .await?
+    Ok(outcome)
 }
 
 #[tauri::command]
-pub async fn import_all_discovered(store: State<'_, Arc<SkillStore>>) -> Result<(), AppError> {
+pub async fn import_all_discovered(
+    conflict_mode: Option<InstallConflictMode>,
+    store: State<'_, Arc<SkillStore>>,
+) -> Result<InstallBatchOutcome, AppError> {
     let store = store.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        sync_metadata::with_repo_lock("import all discovered skills", || {
-            let discovered = store.get_all_discovered()?;
-            let groups = scanner::group_discovered(&discovered);
-
-            let mut changed = false;
-
-            for group in groups {
-                if group.imported {
-                    continue;
-                }
-                if let Some(first) = group.locations.first() {
-                    let path = PathBuf::from(&first.found_path);
-
-                    if let Ok(result) = installer::install_from_local(&path, Some(&group.name)) {
-                        if store
-                            .get_skill_by_central_path(&result.central_path.to_string_lossy())?
-                            .is_some()
-                        {
-                            continue;
-                        }
-
-                        let now = chrono::Utc::now().timestamp_millis();
-                        let id = uuid::Uuid::new_v4().to_string();
-                        let record = crate::core::skill_store::SkillRecord {
-                            id: id.clone(),
-                            name: result.name,
-                            description: result.description,
-                            source_type: "import".to_string(),
-                            source_ref: Some(first.found_path.clone()),
-                            source_ref_resolved: None,
-                            source_subpath: None,
-                            source_branch: None,
-                            source_revision: None,
-                            remote_revision: None,
-                            central_path: result.central_path.to_string_lossy().to_string(),
-                            content_hash: Some(result.content_hash),
-                            enabled: true,
-                            created_at: now,
-                            updated_at: now,
-                            status: "ok".to_string(),
-                            update_status: "local_only".to_string(),
-                            last_checked_at: Some(now),
-                            last_check_error: None,
-                        };
-                        store.insert_skill(&record)?;
-                        changed = true;
-                    }
-                }
-            }
-
-            if changed {
-                sync_metadata::write_all_from_db_unlocked(&store)?;
-            }
-
-            Ok(())
-        })
-        .map_err(AppError::io)?;
-
-        Ok(())
-    })
-    .await?
+    let mode = conflict_mode.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || import_all_discovered_internal(&store, mode))
+        .await?
 }
 
 #[cfg(test)]
@@ -301,5 +453,185 @@ mod tests {
             match_imported_skill_id(&rec, &managed),
             Some("skill-1".to_string())
         );
+    }
+
+    #[test]
+    fn import_existing_and_all_discovered_support_overwrite_keep_existing_and_copy_resync() {
+        use super::*;
+        use crate::core::skill_store::{ScenarioRecord, SkillStore, SkillTargetRecord};
+        use std::fs;
+        use tempfile::tempdir;
+
+        let _lock = central_repo::test_base_dir_lock();
+        let tmp = tempdir().unwrap();
+        let base = tmp.path().join("repo");
+        central_repo::set_test_base_dir_override(Some(base.clone()));
+        fs::create_dir_all(central_repo::skills_dir()).unwrap();
+        let store = SkillStore::new(&base.join("test.db")).unwrap();
+
+        // Existing central skill with preset, tag, and copy target.
+        let central_dir = central_repo::skills_dir().join("alpha");
+        fs::create_dir_all(&central_dir).unwrap();
+        fs::write(central_dir.join("SKILL.md"), "---\nname: alpha\ndescription: v1\n---\nold\n")
+            .unwrap();
+        let old_hash = crate::core::content_hash::hash_directory(&central_dir).unwrap();
+        store
+            .insert_skill(&SkillRecord {
+                id: "skill-alpha-orig".to_string(),
+                name: "alpha".to_string(),
+                description: Some("v1".to_string()),
+                source_type: "local".to_string(),
+                source_ref: Some("/old/alpha".to_string()),
+                source_ref_resolved: None,
+                source_subpath: None,
+                source_branch: None,
+                source_revision: None,
+                remote_revision: None,
+                central_path: central_dir.to_string_lossy().to_string(),
+                content_hash: Some(old_hash),
+                enabled: true,
+                created_at: 1,
+                updated_at: 1,
+                status: "ok".to_string(),
+                update_status: "local_only".to_string(),
+                last_checked_at: None,
+                last_check_error: None,
+            })
+            .unwrap();
+        store
+            .insert_scenario(&ScenarioRecord {
+                id: "p1".to_string(),
+                name: "Preset 1".to_string(),
+                description: None,
+                icon: None,
+                sort_order: 0,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .unwrap();
+        store.add_skill_to_scenario("p1", "skill-alpha-orig").unwrap();
+        store
+            .set_tags_for_skill("skill-alpha-orig", &["core".to_string()])
+            .unwrap();
+        let copy_target = tmp.path().join("cursor-copy").join("alpha");
+        fs::create_dir_all(&copy_target).unwrap();
+        fs::write(copy_target.join("SKILL.md"), "old\n").unwrap();
+        store
+            .insert_target(&SkillTargetRecord {
+                id: "t-copy".to_string(),
+                skill_id: "skill-alpha-orig".to_string(),
+                tool: "cursor".to_string(),
+                target_path: copy_target.to_string_lossy().to_string(),
+                mode: "copy".to_string(),
+                status: "ok".to_string(),
+                synced_at: Some(1),
+                last_error: None,
+                source_hash: None,
+            })
+            .unwrap();
+
+        // Discovered skill with same name but new content.
+        let discovered_alpha = tmp.path().join("discovered").join("alpha");
+        fs::create_dir_all(&discovered_alpha).unwrap();
+        fs::write(
+            discovered_alpha.join("SKILL.md"),
+            "---\nname: alpha\ndescription: v2\n---\nnew body\n",
+        )
+        .unwrap();
+
+        let conflicts = check_import_existing_conflicts_internal(
+            &store,
+            &discovered_alpha.to_string_lossy(),
+            Some("alpha"),
+        )
+        .unwrap();
+        assert_eq!(conflicts, vec!["alpha".to_string()]);
+
+        // Overwrite keeps skill.id, preset, tag, target, and resyncs copy target.
+        let outcome = import_existing_skill_internal(
+            &store,
+            &discovered_alpha.to_string_lossy(),
+            Some("alpha"),
+            InstallConflictMode::Overwrite,
+        )
+        .unwrap();
+        assert_eq!(outcome.overwritten, 1);
+        assert_eq!(outcome.installed, 0);
+        let updated = store.get_skill_by_id("skill-alpha-orig").unwrap().unwrap();
+        assert_eq!(updated.description.as_deref(), Some("v2"));
+        assert!(fs::read_to_string(central_dir.join("SKILL.md"))
+            .unwrap()
+            .contains("new body"));
+        assert!(fs::read_to_string(copy_target.join("SKILL.md"))
+            .unwrap()
+            .contains("new body"));
+        assert_eq!(
+            store.get_scenarios_for_skill("skill-alpha-orig").unwrap(),
+            vec!["p1".to_string()]
+        );
+        assert_eq!(
+            store
+                .get_tags_map()
+                .unwrap()
+                .get("skill-alpha-orig")
+                .cloned()
+                .unwrap_or_default(),
+            vec!["core".to_string()]
+        );
+        assert_eq!(store.get_targets_for_skill("skill-alpha-orig").unwrap().len(), 1);
+
+        // Now insert another discovered skill colliding with "alpha" + a fresh "beta", test import_all_discovered KeepExisting.
+        let discovered_alpha_v3 = tmp.path().join("discovered2").join("alpha");
+        let discovered_beta = tmp.path().join("discovered2").join("beta");
+        fs::create_dir_all(&discovered_alpha_v3).unwrap();
+        fs::create_dir_all(&discovered_beta).unwrap();
+        fs::write(
+            discovered_alpha_v3.join("SKILL.md"),
+            "---\nname: alpha\n---\nv3 body\n",
+        )
+        .unwrap();
+        fs::write(
+            discovered_beta.join("SKILL.md"),
+            "---\nname: beta\n---\nbeta body\n",
+        )
+        .unwrap();
+        store
+            .insert_discovered(&DiscoveredSkillRecord {
+                id: "d-alpha".to_string(),
+                tool: "codex".to_string(),
+                found_path: discovered_alpha_v3.to_string_lossy().to_string(),
+                name_guess: Some("alpha".to_string()),
+                fingerprint: Some("fp-v3".to_string()),
+                found_at: 1,
+                imported_skill_id: None,
+            })
+            .unwrap();
+        store
+            .insert_discovered(&DiscoveredSkillRecord {
+                id: "d-beta".to_string(),
+                tool: "codex".to_string(),
+                found_path: discovered_beta.to_string_lossy().to_string(),
+                name_guess: Some("beta".to_string()),
+                fingerprint: Some("fp-beta".to_string()),
+                found_at: 1,
+                imported_skill_id: None,
+            })
+            .unwrap();
+
+        let all_conflicts = check_import_all_discovered_conflicts_internal(&store).unwrap();
+        assert_eq!(all_conflicts, vec!["alpha".to_string()]);
+
+        let keep_outcome =
+            import_all_discovered_internal(&store, InstallConflictMode::KeepExisting).unwrap();
+        assert_eq!(keep_outcome.overwritten, 0);
+        assert_eq!(keep_outcome.installed, 2);
+        // Original alpha preserved untouched, new copy placed at alpha-2, beta at beta.
+        assert!(fs::read_to_string(central_dir.join("SKILL.md"))
+            .unwrap()
+            .contains("new body"));
+        assert!(central_repo::skills_dir().join("alpha-2").join("SKILL.md").exists());
+        assert!(central_repo::skills_dir().join("beta").join("SKILL.md").exists());
+
+        central_repo::set_test_base_dir_override(None);
     }
 }

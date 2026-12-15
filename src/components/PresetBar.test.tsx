@@ -128,4 +128,34 @@ describe("PresetBar baseline behavior", () => {
     expect(props.onComplete).toHaveBeenCalledOnce();
     expect(container.querySelector<HTMLButtonElement>("button")!.disabled).toBe(false);
   });
+
+  it("shows added and overwritten toast when preset enable both adds and overwrites", async () => {
+    vi.mocked(props.onAddSkill)
+      .mockResolvedValueOnce({ overwritten: false })
+      .mockResolvedValueOnce({ overwritten: true });
+    await render();
+    await clickPreset();
+    expect(messages.success).toHaveBeenCalledWith("presetActions.enabledWithOverwriteToast");
+  });
+
+  it("shows overwrite-only toast when every enabled skill was overwritten", async () => {
+    vi.mocked(props.onAddSkill)
+      .mockResolvedValueOnce({ overwritten: true })
+      .mockResolvedValueOnce({ overwritten: true });
+    await render();
+    await clickPreset();
+    expect(messages.success).toHaveBeenCalledWith("presetActions.enabledOverwriteOnlyToast");
+  });
+
+  it("rejects presets containing duplicate target directory names before deploying", async () => {
+    props.managedSkills = [
+      { ...skills[0], id: "a", name: "Alpha", central_path: "/fixture/group-1/same-dir" },
+      { ...skills[1], id: "b", name: "Beta", central_path: "/fixture/group-2/same-dir" },
+    ];
+    await render();
+    await clickPreset();
+    expect(props.onAddSkill).not.toHaveBeenCalled();
+    expect(messages.error).toHaveBeenCalledWith("presetActions.duplicateTargetError");
+    expect(props.onComplete).not.toHaveBeenCalled();
+  });
 });

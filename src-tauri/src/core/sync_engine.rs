@@ -127,7 +127,7 @@ pub enum ReplacePolicy<'a> {
 impl ReplacePolicy<'_> {
     /// Whether this policy authorizes destroying `state`. See the module tests
     /// for the full decision table.
-    fn permits(&self, state: TargetState) -> bool {
+    pub(crate) fn permits(&self, state: TargetState) -> bool {
         match state {
             // Nothing to lose either way.
             TargetState::Absent | TargetState::LinkToSource => true,

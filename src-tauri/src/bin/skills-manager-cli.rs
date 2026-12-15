@@ -3238,12 +3238,18 @@ fn run_preset_deployment(
         .collect();
     let changed_pairs = changed.len();
 
+    let overwrite_existing = deploy && scenario_service::preset_overwrite_existing_enabled(store);
     let mut preserved: Vec<String> = Vec::new();
     if dry_run && deploy {
-        scenario_service::preflight_add_skills_to_tools(store, &skill_ids, &agent_keys)
-            .map_err(map_app_err)?;
+        scenario_service::preflight_add_skills_to_tools_with_overwrite(
+            store,
+            &skill_ids,
+            &agent_keys,
+            overwrite_existing,
+        )
+        .map_err(map_app_err)?;
     } else if !dry_run {
-        scenario_service::apply_skills_to_tools(
+        scenario_service::apply_skills_to_tools_with_overwrite(
             store,
             &skill_ids,
             &agent_keys,
@@ -3252,6 +3258,7 @@ fn run_preset_deployment(
             } else {
                 scenario_service::BatchApplyMode::Remove
             },
+            overwrite_existing,
         )
         .map_err(map_app_err)?;
         let verification =

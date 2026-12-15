@@ -924,7 +924,7 @@ export function ProjectDetail() {
   const handleAddPresetSkillToProject = useCallback(
     async (skill: ManagedSkill, agentKey: string) => {
       if (!id) return;
-      await api.exportSkillToProject(skill.id, id, [agentKey]);
+      return api.exportSkillToProject(skill.id, id, [agentKey], true);
     },
     [id]
   );

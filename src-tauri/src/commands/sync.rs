@@ -42,12 +42,21 @@ fn sync_skill_to_tool_internal(
     skill_id: &str,
     tool: &str,
 ) -> Result<(), AppError> {
-    scenario_service::sync_single_skill_to_tool(
-        store,
-        skill_id,
-        tool,
-        scenario_service::DeployIntent::Managed,
-    )
+    sync_skill_to_tool_with_intent(store, skill_id, tool, false).map(|_| ())
+}
+
+fn sync_skill_to_tool_with_intent(
+    store: &SkillStore,
+    skill_id: &str,
+    tool: &str,
+    from_preset: bool,
+) -> Result<scenario_service::SyncSingleOutcome, AppError> {
+    let intent = if from_preset && scenario_service::preset_overwrite_existing_enabled(store) {
+        scenario_service::DeployIntent::PresetOverwrite
+    } else {
+        scenario_service::DeployIntent::Managed
+    };
+    scenario_service::sync_single_skill_to_tool_with_outcome(store, skill_id, tool, intent)
 }
 
 /// The disk-side half of turning a preset toggle off for one tool: the
@@ -102,13 +111,24 @@ pub async fn sync_skill_to_tool(
     app: AppHandle,
     skill_id: String,
     tool: String,
+    from_preset: Option<bool>,
     store: State<'_, Arc<SkillStore>>,
-) -> Result<(), AppError> {
+) -> Result<scenario_service::SyncSingleOutcome, AppError> {
     let store = store.inner().clone();
+    let from_preset = from_preset.unwrap_or(false);
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let outcome = sync_skill_to_tool_internal(&store, &skill_id, &tool)
-            .and_then(|()| set_active_preset_tool_toggle(&store, &skill_id, &tool, true));
-        log_sync_outcome(&store, "enable", &skill_id, &tool, outcome.as_ref());
+        let outcome = sync_skill_to_tool_with_intent(&store, &skill_id, &tool, from_preset)
+            .and_then(|sync_outcome| {
+                set_active_preset_tool_toggle(&store, &skill_id, &tool, true)
+                    .map(|()| sync_outcome)
+            });
+        log_sync_outcome(
+            &store,
+            "enable",
+            &skill_id,
+            &tool,
+            outcome.as_ref().map(|_| &()),
+        );
         outcome
     })
     .await?;
