@@ -151,6 +151,36 @@ pub async fn set_central_repo_path(path: Option<String>) -> Result<String, AppEr
     .await?
 }
 
+/// Open an `http(s)` link in the default browser.
+///
+/// On Linux the opener plugin spawns `xdg-open` with the AppImage's
+/// `LD_LIBRARY_PATH`, which breaks `kde-open` and `gio`, so Linux goes through
+/// `file_manager::host_command`.
+#[tauri::command]
+pub async fn open_external_url(url: String) -> Result<(), AppError> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err(AppError::invalid_input("Only http(s) links can be opened"));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        if cfg!(target_os = "linux") {
+            let status = file_manager::host_command("xdg-open")
+                .arg(&url)
+                .status()
+                .map_err(|e| AppError::io(format!("Failed to open link: {e}")))?;
+            if !status.success() {
+                return Err(AppError::io(format!(
+                    "xdg-open exited with status: {status}"
+                )));
+            }
+            Ok(())
+        } else {
+            tauri_plugin_opener::open_url(&url, None::<&str>)
+                .map_err(|e| AppError::io(format!("Failed to open link: {e}")))
+        }
+    })
+    .await?
+}
+
 #[tauri::command]
 pub async fn open_central_repo_folder() -> Result<(), AppError> {
     tauri::async_runtime::spawn_blocking(|| {
