@@ -7,7 +7,7 @@ import type { ChangelogEntry } from "../lib/changelog";
 
 const opener = vi.hoisted(() => ({ openUrl: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock("@tauri-apps/plugin-opener", () => opener);
+vi.mock("../lib/openUrl", () => opener);
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: vi.fn() }));
 vi.mock("../context/AppContext", () => ({ useApp: vi.fn() }));
 vi.mock("../lib/tauri", () => ({ getSettings: vi.fn(), setSettings: vi.fn() }));

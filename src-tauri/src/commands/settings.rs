@@ -4,7 +4,7 @@ use std::sync::Arc;
 use tauri::{Manager, State};
 
 use crate::core::{
-    central_repo, error::AppError, file_manager, log_sanitize, scenario_service,
+    central_repo, error::AppError, file_manager, host_process, log_sanitize, scenario_service,
     skill_store::SkillStore, skillssh_api,
 };
 
@@ -166,6 +166,20 @@ pub async fn open_central_repo_folder() -> Result<(), AppError> {
         }
 
         Ok(())
+    })
+    .await?
+}
+
+/// Open a web or mail link with the desktop's default handler.
+///
+/// The frontend uses this instead of the opener plugin's `openUrl`: in the
+/// Linux AppImage the plugin's launcher inherits the bundled
+/// `LD_LIBRARY_PATH`, which breaks the host's `gio` and `kde-open` (#708).
+#[tauri::command]
+pub async fn open_external_url(url: String) -> Result<(), AppError> {
+    host_process::validate_external_url(&url).map_err(AppError::invalid_input)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        host_process::open_url(&url).map_err(|e| AppError::io(format!("Failed to open link: {e}")))
     })
     .await?
 }

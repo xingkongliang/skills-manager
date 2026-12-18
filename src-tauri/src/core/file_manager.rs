@@ -72,6 +72,9 @@ pub fn file_manager_command(path: &Path, action: FileManagerAction) -> (String, 
 pub fn run(path: &Path, action: FileManagerAction) -> std::io::Result<ExitStatus> {
     let (program, args) = file_manager_command(path, action);
     let mut command = Command::new(program);
+    // xdg-open and the file manager it starts are host programs: in the
+    // AppImage they must not load the bundled libraries (#708).
+    super::host_process::use_host_libraries(&mut command);
 
     #[cfg(target_os = "windows")]
     {
