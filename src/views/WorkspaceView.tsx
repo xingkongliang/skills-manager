@@ -212,6 +212,22 @@ function WorkspaceSkillCard({
   );
 }
 
+function isImportableLocalSkill(skill: ProjectSkill): boolean {
+  return (
+    skill.sync_status === "project_only" ||
+    skill.sync_status === "project_newer" ||
+    skill.sync_status === "diverged"
+  );
+}
+
+interface PendingBatchImport {
+  agentKey: string;
+  agentDisplayName: string;
+  skills: ProjectSkill[];
+  overwriteSkills: ProjectSkill[];
+  exitSelectionOnComplete: boolean;
+}
+
 function getLocalStatusMeta(t: (key: string) => string, status: ProjectSkill["sync_status"]) {
   switch (status) {
     case "in_sync":
@@ -268,6 +284,8 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
   const [batchUnsyncConfirm, setBatchUnsyncConfirm] = useState(false);
   const [batchDeleteConfirm, setBatchDeleteConfirm] = useState(false);
   const [batchRunning, setBatchRunning] = useState(false);
+  const [importingAgentKey, setImportingAgentKey] = useState<string | null>(null);
+  const [batchImportConfirm, setBatchImportConfirm] = useState<PendingBatchImport | null>(null);
   const localDetailRequestRef = useRef(0);
 
   // Cross-category redirect: a deep link like /global-workspace/openclaw should
@@ -307,7 +325,8 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
   // detail badge. The managed-only count above reads 0 for an agent whose
   // skills all live on disk but were never imported (#287). We fill this from a
   // per-agent scan and fall back to the managed count until it resolves.
-  const [localCountByAgent, setLocalCountByAgent] = useState<Record<string, number>>({});
+  const [overviewSkillsByAgent, setOverviewSkillsByAgent] = useState<Record<string, ProjectSkill[]>>({});
+  const [overviewLoading, setOverviewLoading] = useState(false);
   const overviewCountsRef = useRef(0);
 
   const currentTool = useMemo(
@@ -330,7 +349,7 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
   const loadLocalSkills = useCallback(async () => {
     const requestId = ++localSkillsRequestRef.current;
     if (!currentToolKey) {
-      setLocalSkills([]);
+      setLocalSkills((prev) => (prev.length === 0 ? prev : []));
       return;
     }
     setLocalSkillsLoading(true);
@@ -351,7 +370,7 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
   useEffect(() => {
     if (!currentToolKey) {
       loadedAgentKeyRef.current = null;
-      setLocalSkills([]);
+      setLocalSkills((prev) => (prev.length === 0 ? prev : []));
       return;
     }
     if (loadedAgentKeyRef.current === currentToolKey) return;
@@ -363,22 +382,24 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
     };
   }, [currentToolKey, loadLocalSkills]);
 
-  // Load real on-disk skill counts for every installed agent while the overview
-  // is shown (#287). Scoped to the overview (currentToolKey === null); the
-  // detail view derives its own count from `localSkills`.
-  useEffect(() => {
-    if (currentToolKey) return;
-    if (installedTools.length === 0) {
-      setLocalCountByAgent({});
+  // Load real on-disk skill counts and local skills for every installed agent
+  // while the overview is shown (#287). Scoped to the overview
+  // (currentToolKey === null); the detail view derives its own count from
+  // `localSkills`.
+  const loadOverviewSkills = useCallback(async () => {
+    if (currentToolKey || installedTools.length === 0) {
+      setOverviewSkillsByAgent((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+      setOverviewLoading(false);
       return;
     }
     const requestId = ++overviewCountsRef.current;
-    void (async () => {
+    setOverviewLoading(true);
+    try {
       const entries = await Promise.all(
         installedTools.map(async (tool) => {
           try {
             const skills = await api.getGlobalLocalSkills(tool.key);
-            return [tool.key, skills.length] as const;
+            return [tool.key, skills] as const;
           } catch {
             // Keep the managed-count fallback for an agent that fails to scan.
             return [tool.key, null] as const;
@@ -388,20 +409,30 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
       if (overviewCountsRef.current !== requestId) return;
       // Rebuild the map from this scan's results (don't merge into the previous
       // map): agents whose scan failed are omitted so they fall back to the
-      // managed count rather than showing a stale value, and counts for agents
+      // managed count rather than showing a stale value, and skills for agents
       // no longer installed are dropped.
-      const next: Record<string, number> = {};
-      for (const [key, count] of entries) {
-        if (count !== null) next[key] = count;
+      const next: Record<string, ProjectSkill[]> = {};
+      for (const [key, skills] of entries) {
+        if (skills !== null) next[key] = skills;
       }
-      setLocalCountByAgent(next);
-    })();
+      setOverviewSkillsByAgent(next);
+    } finally {
+      if (overviewCountsRef.current === requestId) {
+        setOverviewLoading(false);
+      }
+    }
+  }, [currentToolKey, installedTools]);
+
+  useEffect(() => {
+    if (currentToolKey) return;
     // Depend on the managedSkills array reference (not just its length): a
     // target-only enable/disable or an externally added unmanaged skill changes
     // on-disk presence without changing the managed count, but still produces a
     // fresh array via refreshManagedSkills (the file watcher triggers it), so
     // the overview counts re-scan and stay accurate (#287).
-  }, [currentToolKey, installedTools, managedSkills]);
+    void managedSkills;
+    void loadOverviewSkills();
+  }, [currentToolKey, loadOverviewSkills, managedSkills]);
 
   useEffect(() => {
     localDetailRequestRef.current += 1;
@@ -409,6 +440,7 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
     setUploadConfirmSkill(null);
     setPullConfirmSkill(null);
     setDeleteLocalConfirmSkill(null);
+    setBatchImportConfirm(null);
     setTagFilters(new Set());
   }, [currentTool?.key]);
 
@@ -508,8 +540,20 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
     isItemActive: () => true,
     filterSignal: JSON.stringify([search, [...tagFilters].sort()]),
     scopeSignal: agentKey ?? "",
-    escapeEnabled: !batchUnsyncConfirm && !batchDeleteConfirm,
+    escapeEnabled: !batchUnsyncConfirm && !batchDeleteConfirm && !batchImportConfirm,
   });
+
+  const importableLocalSkills = useMemo(
+    () => localSkills.filter(isImportableLocalSkill),
+    [localSkills]
+  );
+
+  const selectedImportable = useMemo(
+    () => visibleLocalSkills.filter((skill) =>
+      selectedIds.has(localSkillKey(skill)) && isImportableLocalSkill(skill)
+    ),
+    [visibleLocalSkills, selectedIds]
+  );
 
   /**
    * "Remove" means two different things here, so the toolbar never merges them:
@@ -531,6 +575,111 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
       && skill.sync_status === "project_only"
     ),
     [visibleLocalSkills, selectedIds, managedLocalIds]
+  );
+
+  const executeBatchImport = useCallback(
+    async ({
+      agentKey: targetAgentKey,
+      agentDisplayName,
+      skills,
+      exitSelectionOnComplete,
+    }: {
+      agentKey: string;
+      agentDisplayName: string;
+      skills: ProjectSkill[];
+      exitSelectionOnComplete: boolean;
+    }) => {
+      if (skills.length === 0) return;
+      setBatchRunning(true);
+      setImportingAgentKey(targetAgentKey);
+      let imported = 0;
+      let failed = 0;
+      try {
+        for (const skill of skills) {
+          try {
+            await api.importGlobalLocalSkillToCenter(targetAgentKey, skill.relative_path);
+            imported += 1;
+          } catch {
+            failed += 1;
+          }
+        }
+        if (imported > 0) {
+          toast.success(
+            t("globalWorkspace.localSkills.importedBatchToast", {
+              count: imported,
+              agent: agentDisplayName,
+            })
+          );
+        }
+        if (failed > 0) {
+          toast.error(t("globalWorkspace.localSkills.importBatchFailedToast", { count: failed }));
+        }
+        await Promise.all([
+          refreshManagedSkills(),
+          refreshTools(),
+          currentToolKey === targetAgentKey ? loadLocalSkills() : loadOverviewSkills(),
+        ]);
+      } finally {
+        setBatchRunning(false);
+        setImportingAgentKey(null);
+        setBatchImportConfirm(null);
+        if (exitSelectionOnComplete) exitMultiSelect();
+      }
+    },
+    [currentToolKey, exitMultiSelect, loadLocalSkills, loadOverviewSkills, refreshManagedSkills, refreshTools, t]
+  );
+
+  const requestBatchImport = useCallback(
+    (
+      targetAgentKey: string,
+      agentDisplayName: string,
+      skills: ProjectSkill[],
+      exitSelectionOnComplete = false
+    ) => {
+      if (skills.length === 0) {
+        toast.info(t("globalWorkspace.localSkills.nothingToImport"));
+        return;
+      }
+      const overwriteSkills = skills.filter((skill) => skill.sync_status !== "project_only");
+      if (overwriteSkills.length > 0) {
+        setBatchImportConfirm({
+          agentKey: targetAgentKey,
+          agentDisplayName,
+          skills,
+          overwriteSkills,
+          exitSelectionOnComplete,
+        });
+        return;
+      }
+      void executeBatchImport({
+        agentKey: targetAgentKey,
+        agentDisplayName,
+        skills,
+        exitSelectionOnComplete,
+      });
+    },
+    [executeBatchImport, t]
+  );
+
+  const handleOneClickImportAgent = useCallback(
+    async (tool: { key: string; display_name: string }, cachedSkills?: ProjectSkill[]) => {
+      if (importingAgentKey || batchRunning) return;
+      let skillsToScan = cachedSkills;
+      if (!skillsToScan) {
+        setImportingAgentKey(tool.key);
+        try {
+          skillsToScan = await api.getGlobalLocalSkills(tool.key);
+        } catch (error: unknown) {
+          toast.error(getErrorMessage(error, t("common.error")));
+          setImportingAgentKey(null);
+          return;
+        }
+        setImportingAgentKey(null);
+      }
+      const importable = skillsToScan.filter(isImportableLocalSkill);
+      requestBatchImport(tool.key, tool.display_name, importable, false);
+    },
+    [batchRunning, importingAgentKey, requestBatchImport, t]
   );
 
   const handleBatchUnsync = async () => {
@@ -810,6 +959,29 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
     );
   };
 
+  const batchImportDialog = (
+    <ConfirmDialog
+      open={!!batchImportConfirm}
+      title={t("globalWorkspace.localSkills.batchImportConfirmTitle")}
+      message={t("globalWorkspace.localSkills.batchImportConfirmMessage", {
+        total: batchImportConfirm?.skills.length ?? 0,
+        agent: batchImportConfirm?.agentDisplayName ?? "",
+        overwrite: batchImportConfirm?.overwriteSkills.length ?? 0,
+      })}
+      details={batchImportConfirm?.overwriteSkills.map((skill) => skill.name)}
+      tone="warning"
+      confirmLabel={t("globalWorkspace.localSkills.oneClickImport")}
+      onClose={() => {
+        if (!batchRunning) setBatchImportConfirm(null);
+      }}
+      onConfirm={() =>
+        batchImportConfirm
+          ? executeBatchImport(batchImportConfirm)
+          : Promise.resolve()
+      }
+    />
+  );
+
   if (redirectTarget) {
     return <Navigate to={redirectTarget} replace />;
   }
@@ -859,27 +1031,69 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
 
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
           {installedTools.map((tool) => {
-            const count = localCountByAgent[tool.key] ?? skillCountByAgent[tool.key] ?? 0;
+            const scannedSkills = overviewSkillsByAgent[tool.key];
+            const count = scannedSkills?.length ?? skillCountByAgent[tool.key] ?? 0;
+            const importableCount = scannedSkills ? scannedSkills.filter(isImportableLocalSkill).length : null;
+            const isImportingThisAgent = importingAgentKey === tool.key;
+            const isScanningOverview = overviewLoading && !scannedSkills;
+            const disableOneClick =
+              batchRunning ||
+              importingAgentKey !== null ||
+              isScanningOverview ||
+              (importableCount !== null && importableCount === 0);
+
             return (
-              <button
+              <div
                 key={tool.key}
-                onClick={() => navigate(`${config.basePath}/${tool.key}`)}
-                className="app-panel group flex items-center gap-3 p-3.5 text-left transition-all hover:border-border hover:bg-surface-hover"
+                className="app-panel flex flex-col overflow-hidden transition-colors hover:border-border"
               >
-                <AgentIcon
-                  agentKey={tool.key}
-                  displayName={tool.display_name}
-                  className="h-9 w-9 rounded-lg transition-colors group-hover:border-border"
-                />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-[13px] font-semibold text-secondary">{tool.display_name}</p>
-                  <p className="text-[12px] text-muted">{t("globalWorkspace.skillCount", { count })}</p>
+                <button
+                  type="button"
+                  onClick={() => navigate(`${config.basePath}/${tool.key}`)}
+                  className="group flex w-full items-center gap-3 p-3.5 text-left transition-colors hover:bg-surface-hover"
+                >
+                  <AgentIcon
+                    agentKey={tool.key}
+                    displayName={tool.display_name}
+                    className="h-9 w-9 rounded-lg transition-colors group-hover:border-border"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[13px] font-semibold text-secondary">{tool.display_name}</p>
+                    <p className="text-[12px] text-muted">{t("globalWorkspace.skillCount", { count })}</p>
+                  </div>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-faint transition-transform group-hover:translate-x-0.5" />
+                </button>
+                <div className="flex items-center justify-between gap-2 border-t border-border-faint px-3.5 py-2">
+                  <span className="truncate text-[12px] text-muted">
+                    {isScanningOverview
+                      ? t("common.loading")
+                      : importableCount === null
+                        ? t("globalWorkspace.skillCount", { count })
+                        : importableCount > 0
+                          ? t("globalWorkspace.localSkills.importableCount", { count: importableCount })
+                          : t("globalWorkspace.localSkills.allSynced")}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleOneClickImportAgent(tool, scannedSkills)}
+                    disabled={disableOneClick}
+                    title={t("globalWorkspace.localSkills.oneClickImportHint")}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-border-subtle bg-surface px-2.5 py-1 text-[12px] font-medium text-secondary transition-colors hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {isImportingThisAgent ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Upload className="h-3.5 w-3.5" />
+                    )}
+                    {t("globalWorkspace.localSkills.oneClickImport")}
+                  </button>
                 </div>
-                <ChevronRight className="h-4 w-4 shrink-0 text-faint transition-transform group-hover:translate-x-0.5" />
-              </button>
+              </div>
             );
           })}
         </div>
+
+        {batchImportDialog}
       </div>
     );
   }
@@ -968,6 +1182,29 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
                 {isMultiSelect ? t("globalWorkspace.cancelSelect") : t("globalWorkspace.selectMode")}
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => void handleOneClickImportAgent(currentTool, localSkills)}
+              disabled={
+                localSkillsLoading ||
+                batchRunning ||
+                importingAgentKey !== null ||
+                importableLocalSkills.length === 0
+              }
+              title={t("globalWorkspace.localSkills.oneClickImportHint")}
+              className="app-toolbar-button app-toolbar-button-secondary disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {importingAgentKey === currentTool.key ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Upload className="h-3.5 w-3.5" />
+              )}
+              {t("globalWorkspace.localSkills.oneClickImport")}
+              {importableLocalSkills.length > 0 && (
+                <span className="tabular-nums">({importableLocalSkills.length})</span>
+              )}
+            </button>
 
             <button
               onClick={() => setAddDialogOpen(true)}
@@ -1087,6 +1324,19 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
             selectedCount={selectedIds.size}
             isAllSelected={isAllSelected}
             actions={[
+              ...(selectedImportable.length > 0
+                ? [{
+                    key: "import",
+                    tone: "primary" as const,
+                    label: t("globalWorkspace.localSkills.importSelected", { count: selectedImportable.length }),
+                    icon: <Upload className="h-3.5 w-3.5" />,
+                    busy: batchRunning,
+                    onSelect: () => {
+                      if (!currentTool) return;
+                      requestBatchImport(currentTool.key, currentTool.display_name, selectedImportable, true);
+                    },
+                  }]
+                : []),
               ...(selectedUnsyncable.length > 0
                 ? [{
                     key: "unsync",
@@ -1289,6 +1539,8 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
         onClose={() => setDeleteLocalConfirmSkill(null)}
         onConfirm={() => deleteLocalConfirmSkill ? handleDeleteLocalSkill(deleteLocalConfirmSkill) : Promise.resolve()}
       />
+
+      {batchImportDialog}
     </div>
   );
 }
