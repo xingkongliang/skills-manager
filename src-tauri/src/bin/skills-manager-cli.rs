@@ -1575,9 +1575,13 @@ fn verify_deployment_state(
                             // took it over, keeping it was the correct call and
                             // reporting it as a failure would train users to
                             // ignore the warning (#363).
-                            let preserved_deliberately = !sync_engine::matches_recorded_deployment(
+                            // A copy the user wrote into counts as taken
+                            // over too: undeploy keeps it on purpose.
+                            let source = scenario_service::library_source(store, skill_id);
+                            let preserved_deliberately = !sync_engine::is_removable_deployment(
                                 Path::new(&previous.target_path),
                                 &previous.mode,
+                                source.as_deref(),
                             )
                             .unwrap_or(true);
                             if preserved_deliberately {
@@ -4383,6 +4387,43 @@ mod tests {
             }],
         )
         .unwrap();
+    }
+
+    /// `skills undeploy` deleted a copy the user had written into. It now keeps
+    /// it, drops the record and reports the path as preserved, which is a
+    /// success, not "target path still exists". An unedited copy still goes.
+    #[test]
+    fn undeploy_keeps_an_edited_copy_and_reports_it_as_preserved() {
+        let tmp = tempdir().unwrap();
+        let (store, root) = sync_mode_fixture(tmp.path(), "copy");
+        let run = |deploy: bool| {
+            run_skill_deployment(
+                &store,
+                &["demo".to_string()],
+                &["test_agent".to_string()],
+                deploy,
+                false,
+            )
+            .unwrap()
+        };
+        let copy = root.join("demo");
+
+        run(true);
+        fs::write(copy.join("notes.md"), "user edit").unwrap();
+        let report = run(false);
+        assert!(report.ok);
+        assert_eq!(report.preserved, vec![copy.to_string_lossy().to_string()]);
+        assert_eq!(
+            fs::read_to_string(copy.join("notes.md")).unwrap(),
+            "user edit"
+        );
+        assert!(store.get_all_targets().unwrap().is_empty());
+
+        fs::remove_dir_all(&copy).unwrap();
+        run(true);
+        let report = run(false);
+        assert!(report.preserved.is_empty());
+        assert!(!copy.exists());
     }
 
     /// #718: after an agent's skills directory moves, `skills deploy` counts

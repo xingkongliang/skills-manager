@@ -53,7 +53,7 @@ fn sync_skill_to_tool_internal(
 /// The disk-side half of turning a preset toggle off for one tool: the
 /// `skill_targets` record always goes, while whatever is at the recorded path
 /// is only removed when it still matches what we deployed (#435).
-fn unsync_skill_for_tool_in_preset(
+pub(crate) fn unsync_skill_for_tool_in_preset(
     store: &SkillStore,
     skill_id: &str,
     tool: &str,
@@ -74,9 +74,10 @@ fn unsync_skill_for_tool_in_preset(
         if still_referenced {
             return store.delete_target(skill_id, tool).map_err(AppError::db);
         }
-        sync_engine::remove_recorded_target_or_warn(
+        sync_engine::remove_recorded_deployment_or_warn(
             &PathBuf::from(&target.target_path),
             &target.mode,
+            scenario_service::library_source(store, skill_id).as_deref(),
         );
     }
     store.delete_target(skill_id, tool).map_err(AppError::db)
@@ -118,7 +119,7 @@ pub async fn sync_skill_to_tool(
     result
 }
 
-fn unsync_skill_from_tool_internal(
+pub(crate) fn unsync_skill_from_tool_internal(
     store: &SkillStore,
     skill_id: &str,
     tool: &str,
@@ -157,7 +158,12 @@ fn unsync_skill_from_tool_internal(
                 target_path.display()
             );
         } else {
-            match sync_engine::remove_recorded_target(&target_path, &target.mode) {
+            let source = scenario_service::library_source(store, skill_id);
+            match sync_engine::remove_recorded_deployment(
+                &target_path,
+                &target.mode,
+                source.as_deref(),
+            ) {
                 Ok(true) => {}
                 Ok(false) => log::warn!(
                     "unsync: preserving {} — no longer matches its recorded {} deployment; \

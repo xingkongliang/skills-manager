@@ -204,6 +204,8 @@ These commands change real managed deployments without deleting the central-libr
 
 `skills deploy` and `skills undeploy` always require at least one explicit `--agent`, whether the command names one skill or several. `skills status` also reports target rows left by a custom agent that is no longer registered, so stale deployments stay visible and can be cleaned with an explicit undeploy while the row exists.
 
+In copy mode, `skills undeploy`, `presets undeploy` and `agents disable` delete a copy only while it still matches the library file for file. A copy the user changed, including an added or edited `.gitignore` or any extra file, stays in the agent folder and only its record is dropped; the undeploy commands list its path in `preserved`. Tell the user where it is; do not delete it yourself.
+
 ## Legacy exclusive sync
 
 ```bash
