@@ -7,6 +7,8 @@ use super::content_hash;
 use super::skill_metadata::{self, sanitize_skill_name};
 use super::sync_engine;
 
+pub const ARCHIVE_TEMP_PREFIX: &str = "skills-manager-archive-";
+
 pub struct InstallResult {
     pub name: String,
     pub description: Option<String>,
@@ -44,26 +46,7 @@ impl PreparedSource {
         let file = std::fs::File::open(source)?;
         let mut archive = zip::ZipArchive::new(file)?;
         safe_extract(&mut archive, temp_dir.path())?;
-
-        // Find supported skill markers for local/archive import flows.
-        let mut found = Vec::new();
-        for entry in WalkDir::new(temp_dir.path()).max_depth(4) {
-            let entry = entry?;
-            let name = entry.file_name().to_string_lossy();
-            if name == "SKILL.md" || name == "skill.md" {
-                if let Some(parent) = entry.path().parent() {
-                    found.push(parent.to_path_buf());
-                }
-            }
-        }
-
-        found.dedup();
-
-        let skill_dir = match found.len() {
-            0 => temp_dir.path().to_path_buf(),
-            1 => found.into_iter().next().unwrap(),
-            _ => bail!("Multiple skill directories found in archive"),
-        };
+        let skill_dir = find_skill_dir_in_extracted_archive(temp_dir.path())?;
 
         Ok(PreparedSource::Archive {
             _temp_dir: temp_dir,
@@ -76,6 +59,66 @@ impl PreparedSource {
             PreparedSource::Directory(p) => p,
             PreparedSource::Archive { skill_dir, .. } => skill_dir,
         }
+    }
+}
+
+pub fn find_skill_dir_in_extracted_archive(root: &Path) -> Result<PathBuf> {
+    let mut found = Vec::new();
+    for entry in WalkDir::new(root).max_depth(4) {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy();
+        if name == "SKILL.md" || name == "skill.md" {
+            if let Some(parent) = entry.path().parent() {
+                found.push(parent.to_path_buf());
+            }
+        }
+    }
+
+    found.dedup();
+
+    match found.len() {
+        0 => Ok(root.to_path_buf()),
+        1 => Ok(found.into_iter().next().unwrap()),
+        _ => bail!("Multiple skill directories found in archive"),
+    }
+}
+
+/// Safely extract a `.zip` / `.skill` archive into a persistent temp directory
+/// under `std::env::temp_dir()` for preflight conflict inspection. The caller
+/// owns the returned temp directory and must clean it up with
+/// [`cleanup_archive_temp`] after installing or cancelling.
+pub fn extract_archive_to_persistent_temp(source: &Path) -> Result<(PathBuf, PathBuf)> {
+    let ext = source
+        .extension()
+        .map(|e| e.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if ext != "zip" && ext != "skill" {
+        bail!("Unsupported archive format: {}", ext);
+    }
+
+    let temp_dir = tempfile::Builder::new()
+        .prefix(ARCHIVE_TEMP_PREFIX)
+        .tempdir()?;
+    let file = std::fs::File::open(source)?;
+    let mut archive = zip::ZipArchive::new(file)?;
+    safe_extract(&mut archive, temp_dir.path())?;
+    let skill_dir = find_skill_dir_in_extracted_archive(temp_dir.path())?;
+    let rel_skill_dir = skill_dir
+        .strip_prefix(temp_dir.path())
+        .unwrap_or(Path::new(""))
+        .to_path_buf();
+    let kept_root = temp_dir.keep();
+    let resolved_skill_dir = if rel_skill_dir.as_os_str().is_empty() {
+        kept_root.clone()
+    } else {
+        kept_root.join(rel_skill_dir)
+    };
+    Ok((kept_root, resolved_skill_dir))
+}
+
+pub fn cleanup_archive_temp(temp_dir: &Path) {
+    if temp_dir.exists() {
+        let _ = std::fs::remove_dir_all(temp_dir);
     }
 }
 

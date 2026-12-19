@@ -9,6 +9,8 @@ interface Props {
   loading?: boolean;
   title?: string;
   className?: string;
+  ariaLabelledBy?: string;
+  ariaDescribedBy?: string;
 }
 
 /** 34x20 pill switch — the canonical on/off control (see UI spec in CLAUDE.md). */
@@ -19,13 +21,17 @@ export function ToggleSwitch({
   loading,
   title,
   className,
+  ariaLabelledBy,
+  ariaDescribedBy,
 }: Props) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={checked}
-      aria-label={title}
+      aria-label={ariaLabelledBy ? undefined : title}
+      aria-labelledby={ariaLabelledBy}
+      aria-describedby={ariaDescribedBy}
       aria-busy={loading || undefined}
       title={title}
       disabled={disabled || loading}

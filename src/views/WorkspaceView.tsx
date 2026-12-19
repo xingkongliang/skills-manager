@@ -705,7 +705,7 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
   );
 
   const handlePresetAdd = useCallback(async (skill: ManagedSkill, agentK: string) => {
-    await api.syncSkillToTool(skill.id, agentK);
+    return api.syncSkillToTool(skill.id, agentK, true);
   }, []);
 
   const handlePresetRemove = useCallback(async (skill: ManagedSkill, agentK: string) => {

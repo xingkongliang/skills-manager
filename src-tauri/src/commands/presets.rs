@@ -432,7 +432,7 @@ pub async fn apply_preset_to_coding_agents(
     preset_id: String,
     mode: PresetApplyMode,
     store: State<'_, Arc<SkillStore>>,
-) -> Result<(), AppError> {
+) -> Result<scenario_service::BatchApplyOutcome, AppError> {
     let store = store.inner().clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         scenario_service::ensure_scenario_exists(&store, &preset_id)?;
@@ -440,7 +440,7 @@ pub async fn apply_preset_to_coding_agents(
             .get_skill_ids_for_scenario(&preset_id)
             .map_err(AppError::db)?;
         if skill_ids.is_empty() {
-            return Ok(());
+            return Ok(scenario_service::BatchApplyOutcome::default());
         }
         let tool_keys: Vec<String> = tool_adapters::enabled_installed_adapters(&store)
             .into_iter()
@@ -448,9 +448,17 @@ pub async fn apply_preset_to_coding_agents(
             .map(|adapter| adapter.key)
             .collect();
         if tool_keys.is_empty() {
-            return Ok(());
+            return Ok(scenario_service::BatchApplyOutcome::default());
         }
-        scenario_service::apply_skills_to_tools(&store, &skill_ids, &tool_keys, mode.into())
+        let overwrite_existing = matches!(mode, PresetApplyMode::Add)
+            && scenario_service::preset_overwrite_existing_enabled(&store);
+        scenario_service::apply_skills_to_tools_with_overwrite(
+            &store,
+            &skill_ids,
+            &tool_keys,
+            mode.into(),
+            overwrite_existing,
+        )
     })
     .await?;
     if result.is_ok() {

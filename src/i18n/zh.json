@@ -548,7 +548,19 @@
       "done": "完成",
       "cancelled": "安装已取消",
       "timeout": "安装超时 — 请检查网络连接",
-      "view": "查看"
+      "view": "查看",
+      "overwriteSuccess": "已安装，覆盖 {{overwritten}} 个同名 Skill",
+      "keptExisting": "已保留现有 Skill，未覆盖"
+    },
+    "overwriteDialog": {
+      "title": "覆盖同名 Skill？",
+      "singleMessage": "已存在同名 Skill「{{name}}」。覆盖会替换已有内容。",
+      "multipleMessage": "以下 {{count}} 个 Skill 已存在。全部覆盖会替换这些 Skill 的已有内容。",
+      "keepExisting": "不覆盖",
+      "overwrite": "覆盖",
+      "overwriteAll": "全部覆盖",
+      "overwriting": "覆盖中…",
+      "installing": "安装中…"
     },
     "local": {
       "title": "导入本地 Skill 源",
@@ -834,7 +846,9 @@
     "trayIconDesc": "在系统托盘中显示图标，便于快速执行显示和退出操作。",
     "trayIcon_on": "显示",
     "trayIcon_off": "隐藏",
-    "trayIconOffHint": "托盘图标已隐藏，关闭窗口时将直接退出应用。"
+    "trayIconOffHint": "托盘图标已隐藏，关闭窗口时将直接退出应用。",
+    "presetOverwriteExisting": "启用 Preset 时覆盖同名 Skill",
+    "presetOverwriteExistingDesc": "开启后，启用 Preset 时直接覆盖目标 Agent 中已有的同名 Skill。关闭时保留冲突的已有目录或文件。"
   },
   "closeAction": {
     "title": "关闭行为",
@@ -857,6 +871,7 @@
     "agents": "Agent 状态",
     "skills": "Skills 列表",
     "success": "操作成功",
+    "close": "关闭",
     "cancel": "取消",
     "confirm": "确认",
     "delete": "删除",
@@ -1095,6 +1110,9 @@
     "addButton": "添加缺失 ({{count}})",
     "removeButton": "移除所选 ({{count}})",
     "addedToast": "已添加 {{added}} 个 Skill-Agent 项，跳过 {{skipped}} 个已存在项。",
+    "enabledWithOverwriteToast": "已启用 Preset：新增 {{added}} 项，覆盖 {{overwritten}} 项",
+    "enabledOverwriteOnlyToast": "已启用 Preset：覆盖 {{overwritten}} 项",
+    "duplicateTargetError": "此 Preset 中存在同名 Skill 冲突：{{names}}",
     "removedToast": "已移除 {{removed}} 个 Skill-Agent 项。",
     "partialFailedToast": "{{count}} 个操作失败",
     "nothingToAdd": "没有缺失 Skills 可添加",

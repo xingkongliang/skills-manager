@@ -8,18 +8,26 @@ import { getPresetIconOption } from "../lib/presetIcons";
 import type { ManagedSkill, Preset } from "../lib/tauri";
 import { getErrorMessage } from "../lib/error";
 
+export type PresetAddSkillResult = void | { overwritten?: boolean };
+
 export interface PresetBarProps {
   presets: Preset[];
   managedSkills: ManagedSkill[];
   agentKeys: string[];
   existsInWorkspace: (skill: ManagedSkill, agentKey: string) => boolean;
-  onAddSkill: (skill: ManagedSkill, agentKey: string) => Promise<void>;
+  onAddSkill: (skill: ManagedSkill, agentKey: string) => Promise<PresetAddSkillResult>;
   onRemoveSkill: (skill: ManagedSkill, agentKey: string) => Promise<void>;
   onComplete: () => Promise<void>;
   /** Asked before a preset's copies are removed; resolving false cancels. */
   confirmRemove?: (pairs: { skill: ManagedSkill; agentKey: string }[]) => Promise<boolean>;
   /** Whether the status badge counts agent copies or logical skills. */
   statusMode?: PresetStatusMode;
+}
+
+function skillTargetDirName(skill: ManagedSkill): string {
+  const normalized = skill.central_path.replace(/\\/g, "/").replace(/\/+$/, "");
+  const base = normalized.split("/").pop();
+  return base || skill.name;
 }
 
 export function PresetBar({
@@ -56,16 +64,44 @@ export function PresetBar({
     setLoadingKey(`${preset.id}-add`);
     try {
       const presetSkills = managedSkills.filter((s) => s.preset_ids.includes(preset.id));
-      let added = 0, skipped = 0, failed = 0;
+      const seenTargets = new Map<string, ManagedSkill>();
+      const duplicateTargets: string[] = [];
+      for (const skill of presetSkills) {
+        const dirName = skillTargetDirName(skill);
+        const first = seenTargets.get(dirName);
+        if (first && first.id !== skill.id) {
+          duplicateTargets.push(`${first.name} / ${skill.name}`);
+        } else {
+          seenTargets.set(dirName, skill);
+        }
+      }
+      if (duplicateTargets.length > 0) {
+        toast.error(t("presetActions.duplicateTargetError", { names: duplicateTargets.join(", ") }));
+        return;
+      }
+
+      let added = 0, overwritten = 0, skipped = 0, failed = 0;
       const failures: string[] = [];
       for (const skill of presetSkills) {
         for (const agentKey of agentKeys) {
           if (existsInWorkspace(skill, agentKey)) { skipped++; continue; }
-          try { await onAddSkill(skill, agentKey); added++; }
-          catch (e) { failed++; failures.push(getErrorMessage(e, t("common.error"))); }
+          try {
+            const result = await onAddSkill(skill, agentKey);
+            if (result && result.overwritten) overwritten++;
+            else added++;
+          } catch (e) {
+            failed++;
+            failures.push(getErrorMessage(e, t("common.error")));
+          }
         }
       }
-      if (added > 0) {
+      if (overwritten > 0) {
+        toast.success(
+          added > 0
+            ? t("presetActions.enabledWithOverwriteToast", { added, overwritten })
+            : t("presetActions.enabledOverwriteOnlyToast", { overwritten }),
+        );
+      } else if (added > 0) {
         toast.success(t("presetActions.addedToast", { added, skipped }));
       } else if (failed === 0) {
         toast.info(t("presetActions.nothingToAdd"));

@@ -488,11 +488,14 @@ fn apply_preset_from_tray<R: tauri::Runtime>(
             if tool_keys.is_empty() {
                 return Ok(false);
             }
-            core::scenario_service::apply_skills_to_tools(
+            let overwrite_existing = matches!(mode, core::scenario_service::BatchApplyMode::Add)
+                && core::scenario_service::preset_overwrite_existing_enabled(&store_for_task);
+            core::scenario_service::apply_skills_to_tools_with_overwrite(
                 &store_for_task,
                 &skill_ids,
                 &tool_keys,
                 mode,
+                overwrite_existing,
             )
             .map_err(|e| e.to_string())?;
             Ok(true)
@@ -1024,11 +1027,15 @@ pub fn run() {
             commands::skills::reveal_skill_folder,
             commands::skills::delete_managed_skill,
             commands::skills::delete_managed_skills,
+            commands::skills::prepare_local_install,
+            commands::skills::cancel_local_install_preview,
             commands::skills::install_local,
             commands::skills::install_git,
             commands::skills::preview_git_install,
+            commands::skills::check_git_install_conflicts,
             commands::skills::confirm_git_install,
             commands::skills::cancel_git_preview,
+            commands::skills::check_skillssh_install_conflicts,
             commands::skills::install_from_skillssh,
             commands::skills::check_skill_update,
             commands::skills::check_all_skill_updates,
@@ -1043,6 +1050,7 @@ pub fn run() {
             commands::skills::rename_tag,
             commands::skills::delete_tag,
             commands::skills::cancel_install,
+            commands::skills::check_batch_import_conflicts,
             commands::skills::batch_import_folder,
             // Sync
             commands::sync::sync_skill_to_tool,
@@ -1051,7 +1059,9 @@ pub fn run() {
             commands::sync::set_skill_tool_toggle,
             // Scan
             commands::scan::scan_local_skills,
+            commands::scan::check_import_existing_conflicts,
             commands::scan::import_existing_skill,
+            commands::scan::check_import_all_discovered_conflicts,
             commands::scan::import_all_discovered,
             // Browse
             commands::browse::fetch_leaderboard,

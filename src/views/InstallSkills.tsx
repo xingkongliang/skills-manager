@@ -34,7 +34,15 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { listen } from "@tauri-apps/api/event";
 import { StatusBanner } from "../components/StatusBanner";
+import { SkillOverwriteDialog } from "../components/SkillOverwriteDialog";
 import { getErrorMessage, getErrorKind } from "../lib/error";
+
+interface OverwritePromptState {
+  skillNames: string[];
+  onKeepExisting: () => Promise<void>;
+  onOverwrite: () => Promise<void>;
+  onCancel?: () => void;
+}
 
 const MARKET_PAGE_SIZE = 24;
 const MARKET_SEARCH_STEP = 60;
@@ -75,6 +83,8 @@ export function InstallSkills() {
   const [importingPaths, setImportingPaths] = useState<Set<string>>(new Set());
   const [importingAll, setImportingAll] = useState(false);
   const [renameEditing, setRenameEditing] = useState<Record<string, string>>({});
+  const [overwritePrompt, setOverwritePrompt] = useState<OverwritePromptState | null>(null);
+  const pendingArchiveTempDirRef = useRef<string | null>(null);
   const marketListRef = useRef<HTMLDivElement | null>(null);
   const [sourceOverflowOpen, setSourceOverflowOpen] = useState(false);
   const [sourceOverflowSide, setSourceOverflowSide] = useState<"left" | "right">("left");
@@ -299,34 +309,94 @@ export function InstallSkills() {
     }
   }, [activeTab, scanLoading, scanResult, runScan]);
 
+  useEffect(() => {
+    return () => {
+      const tempDir = pendingArchiveTempDirRef.current;
+      if (tempDir) {
+        pendingArchiveTempDirRef.current = null;
+        api.cancelLocalInstallPreview(tempDir).catch(() => {});
+      }
+    };
+  }, []);
+
   const installLocalSource = async (sourcePath: string) => {
     const name = sourcePath.replace(/\\/g, "/").split("/").pop() || sourcePath;
-    const toastId = toast.loading(t("install.toast.installing", { name }));
-    let installed: api.InstallLocalResult;
+    let prepared: api.LocalInstallPrepared;
     try {
-      installed = await api.installLocal(sourcePath);
+      prepared = await api.prepareLocalInstall(sourcePath);
     } catch (e) {
       const message = getErrorMessage(e, t("common.error"));
       setLocalError(message);
-      toast.error(message, { id: toastId });
+      toast.error(message);
       return;
     }
-    // Install succeeded — post-install refresh is best-effort and must not
-    // surface as an install failure.
-    const results = await Promise.allSettled([
-      refreshPresets(),
-      refreshManagedSkills(),
-      runScanSilent(),
-    ]);
-    warnRejected(results, "post-install refresh");
-    toast.success(t("install.toast.success", { name: installed.name }), {
-      id: toastId,
-      action: {
-        label: t("install.toast.view"),
-        onClick: () => {
-          openSkillDetailById(installed.skill_id);
-          navigate("/my-skills");
+
+    let activeTempDir = prepared.temp_dir;
+    pendingArchiveTempDirRef.current = activeTempDir;
+
+    const executeLocalInstall = async (conflictMode: api.InstallConflictMode): Promise<boolean> => {
+      const toastId = toast.loading(t("install.toast.installing", { name }));
+      const tempDirForCall = activeTempDir;
+      activeTempDir = null;
+      pendingArchiveTempDirRef.current = null;
+      let installed: api.InstallLocalResult;
+      try {
+        installed = await api.installLocal(sourcePath, undefined, conflictMode, tempDirForCall);
+      } catch (e) {
+        const message = getErrorMessage(e, t("common.error"));
+        setLocalError(message);
+        toast.error(message, { id: toastId });
+        return false;
+      }
+      // Install succeeded — post-install refresh is best-effort and must not
+      // surface as an install failure.
+      const results = await Promise.allSettled([
+        refreshPresets(),
+        refreshManagedSkills(),
+        runScanSilent(),
+      ]);
+      warnRejected(results, "post-install refresh");
+      const successMessage = installed.overwritten
+        ? t("install.toast.overwriteSuccess", { overwritten: 1 })
+        : t("install.toast.success", { name: installed.name });
+      toast.success(successMessage, {
+        id: toastId,
+        action: {
+          label: t("install.toast.view"),
+          onClick: () => {
+            openSkillDetailById(installed.skill_id);
+            navigate("/my-skills");
+          },
         },
+      });
+      return true;
+    };
+
+    if (prepared.conflicts.length === 0) {
+      await executeLocalInstall("keep_existing");
+      return;
+    }
+
+    setOverwritePrompt({
+      skillNames: prepared.conflicts,
+      onKeepExisting: async () => {
+        if (await executeLocalInstall("keep_existing")) {
+          setOverwritePrompt(null);
+        }
+      },
+      onOverwrite: async () => {
+        if (await executeLocalInstall("overwrite")) {
+          setOverwritePrompt(null);
+        }
+      },
+      onCancel: () => {
+        const tempToClean = activeTempDir;
+        activeTempDir = null;
+        pendingArchiveTempDirRef.current = null;
+        if (tempToClean) {
+          api.cancelLocalInstallPreview(tempToClean).catch(() => {});
+        }
+        setOverwritePrompt(null);
       },
     });
   };
@@ -338,7 +408,7 @@ export function InstallSkills() {
         multiple: false,
       });
       if (!selected) return;
-      installLocalSource(selected as string);
+      await installLocalSource(selected as string);
     } catch (error: unknown) {
       const message = getErrorMessage(error, t("common.error"));
       setLocalError(message);
@@ -353,7 +423,7 @@ export function InstallSkills() {
         filters: [{ name: "Skills", extensions: ["zip", "skill"] }],
       });
       if (!selected) return;
-      installLocalSource(selected as string);
+      await installLocalSource(selected as string);
     } catch (error: unknown) {
       const message = getErrorMessage(error, t("common.error"));
       setLocalError(message);
@@ -362,108 +432,201 @@ export function InstallSkills() {
   };
 
   const handleBatchImportFolder = async () => {
-    let unlisten: (() => void) | null = null;
+    let folderPath: string;
     try {
       const selected = await open({
         directory: true,
         multiple: false,
       });
       if (!selected) return;
-
-      const toastId = toast.loading(t("install.local.batchImporting"));
-
-      unlisten = await listen<{ current: number; total: number; name: string }>(
-        "batch-import-progress",
-        (event) => {
-          const { current, total, name } = event.payload;
-          toast.loading(
-            t("install.local.batchProgress", { current, total, name }),
-            { id: toastId }
-          );
-        }
-      );
-
-      const result: BatchImportResult = await api.batchImportFolder(
-        selected as string
-      );
-
-      if (result.errors.length > 0) {
-        const previewErrors = result.errors.slice(0, 3).join("; ");
-        const remaining = result.errors.length - 3;
-        const detail = remaining > 0 ? `${previewErrors}; +${remaining} more` : previewErrors;
-        toast.error(
-          `${t("install.local.batchErrors", { count: result.errors.length })}: ${detail}`,
-          { id: toastId }
-        );
-      } else if (result.imported === 0) {
-        toast.info(
-          t("install.local.batchAllSkipped", { skipped: result.skipped }),
-          { id: toastId }
-        );
-      } else {
-        toast.success(
-          t("install.local.batchSuccess", {
-            imported: result.imported,
-            skipped: result.skipped,
-          }),
-          { id: toastId }
-        );
-      }
-
-      await Promise.all([refreshPresets(), refreshManagedSkills()]);
-      runScan();
+      folderPath = selected as string;
     } catch (error: unknown) {
       const message = getErrorMessage(error, t("common.error"));
       setLocalError(message);
       toast.error(message);
-    } finally {
-      unlisten?.();
+      return;
     }
+
+    let conflicts: string[];
+    try {
+      conflicts = await api.checkBatchImportConflicts(folderPath);
+    } catch (error: unknown) {
+      const message = getErrorMessage(error, t("common.error"));
+      setLocalError(message);
+      toast.error(message);
+      return;
+    }
+
+    const executeBatchImport = async (conflictMode: api.InstallConflictMode): Promise<boolean> => {
+      let unlisten: (() => void) | null = null;
+      const toastId = toast.loading(t("install.local.batchImporting"));
+      try {
+        unlisten = await listen<{ current: number; total: number; name: string }>(
+          "batch-import-progress",
+          (event) => {
+            const { current, total, name } = event.payload;
+            toast.loading(
+              t("install.local.batchProgress", { current, total, name }),
+              { id: toastId }
+            );
+          }
+        );
+
+        const result: BatchImportResult = await api.batchImportFolder(
+          folderPath,
+          conflictMode,
+        );
+
+        if (result.errors.length > 0) {
+          const previewErrors = result.errors.slice(0, 3).join("; ");
+          const remaining = result.errors.length - 3;
+          const detail = remaining > 0 ? `${previewErrors}; +${remaining} more` : previewErrors;
+          toast.error(
+            `${t("install.local.batchErrors", { count: result.errors.length })}: ${detail}`,
+            { id: toastId }
+          );
+        } else if (result.overwritten > 0) {
+          toast.success(
+            t("install.toast.overwriteSuccess", { overwritten: result.overwritten }),
+            { id: toastId }
+          );
+        } else if (result.imported === 0) {
+          toast.info(
+            t("install.local.batchAllSkipped", { skipped: result.skipped }),
+            { id: toastId }
+          );
+        } else {
+          toast.success(
+            t("install.local.batchSuccess", {
+              imported: result.imported,
+              skipped: result.skipped,
+            }),
+            { id: toastId }
+          );
+        }
+
+        await Promise.all([refreshPresets(), refreshManagedSkills()]);
+        runScan();
+        return true;
+      } catch (error: unknown) {
+        const message = getErrorMessage(error, t("common.error"));
+        setLocalError(message);
+        toast.error(message, { id: toastId });
+        return false;
+      } finally {
+        unlisten?.();
+      }
+    };
+
+    if (conflicts.length === 0) {
+      await executeBatchImport("keep_existing");
+      return;
+    }
+
+    setOverwritePrompt({
+      skillNames: conflicts,
+      onKeepExisting: async () => {
+        if (await executeBatchImport("keep_existing")) {
+          setOverwritePrompt(null);
+        }
+      },
+      onOverwrite: async () => {
+        if (await executeBatchImport("overwrite")) {
+          setOverwritePrompt(null);
+        }
+      },
+      onCancel: () => setOverwritePrompt(null),
+    });
   };
 
   const handleInstallSkillssh = async (skill: SkillsShSkill) => {
     const displayName = skill.name || skill.skill_id;
     const cancelKey = `${skill.source}/${skill.skill_id}`;
-    setInstalling(skill.id);
 
-    const toastId = toast.loading(t("install.toast.cloning"));
-    let unlisten: (() => void) | null = null;
-
+    let conflicts: string[];
     try {
-      unlisten = await listen<{ skill_id: string; phase: string; detail?: string }>(
-        "install-progress",
-        (event) => {
-          if (event.payload.skill_id !== cancelKey) return;
-          if (event.payload.phase === "cloning") {
-            const detail = event.payload.detail?.trim();
-            const msg = detail
-              ? `${t("install.toast.cloning")}\n${detail}`
-              : t("install.toast.cloning");
-            toast.loading(msg, { id: toastId });
-          } else if (event.payload.phase === "installing") {
-            toast.loading(t("install.toast.installing", { name: displayName }), { id: toastId });
-          }
-        }
-      );
-      await api.installFromSkillssh(skill.source, skill.skill_id);
-      await Promise.all([refreshPresets(), refreshManagedSkills()]);
-      toast.success(t("install.toast.success", { name: displayName }), {
-        id: toastId,
-        action: {
-          label: t("install.toast.view"),
-          onClick: () => goToSkill(displayName),
-        },
-      });
+      conflicts = await api.checkSkillsshInstallConflicts(skill.source, skill.skill_id);
     } catch (error: unknown) {
-      if (getErrorKind(error) === "cancelled") {
-        toast.info(t("install.toast.cancelled"), { id: toastId });
-      } else {
-        toast.error(getErrorMessage(error, t("common.error")), { id: toastId });
-      }
-    } finally {
-      setInstalling(null);
-      unlisten?.();
+      toast.error(getErrorMessage(error, t("common.error")));
+      return;
     }
+
+    const executeMarketInstall = async (conflictMode: api.InstallConflictMode): Promise<boolean> => {
+      setInstalling(skill.id);
+
+      const toastId = toast.loading(t("install.toast.cloning"));
+      let unlisten: (() => void) | null = null;
+
+      try {
+        unlisten = await listen<{ skill_id: string; phase: string; detail?: string }>(
+          "install-progress",
+          (event) => {
+            if (event.payload.skill_id !== cancelKey) return;
+            if (event.payload.phase === "cloning") {
+              const detail = event.payload.detail?.trim();
+              const msg = detail
+                ? `${t("install.toast.cloning")}\n${detail}`
+                : t("install.toast.cloning");
+              toast.loading(msg, { id: toastId });
+            } else if (event.payload.phase === "installing") {
+              toast.loading(t("install.toast.installing", { name: displayName }), { id: toastId });
+            }
+          }
+        );
+        const outcome = await api.installFromSkillssh(skill.source, skill.skill_id, conflictMode);
+        await Promise.all([refreshPresets(), refreshManagedSkills()]);
+        if (outcome.overwritten > 0) {
+          toast.success(t("install.toast.overwriteSuccess", { overwritten: outcome.overwritten }), {
+            id: toastId,
+            action: {
+              label: t("install.toast.view"),
+              onClick: () => goToSkill(displayName),
+            },
+          });
+        } else if (outcome.skipped > 0 && outcome.installed === 0) {
+          toast.info(t("install.toast.keptExisting"), { id: toastId });
+        } else {
+          toast.success(t("install.toast.success", { name: displayName }), {
+            id: toastId,
+            action: {
+              label: t("install.toast.view"),
+              onClick: () => goToSkill(displayName),
+            },
+          });
+        }
+        return true;
+      } catch (error: unknown) {
+        if (getErrorKind(error) === "cancelled") {
+          toast.info(t("install.toast.cancelled"), { id: toastId });
+        } else {
+          toast.error(getErrorMessage(error, t("common.error")), { id: toastId });
+        }
+        return false;
+      } finally {
+        setInstalling(null);
+        unlisten?.();
+      }
+    };
+
+    if (conflicts.length === 0) {
+      await executeMarketInstall("keep_existing");
+      return;
+    }
+
+    setOverwritePrompt({
+      skillNames: conflicts,
+      onKeepExisting: async () => {
+        if (await executeMarketInstall("keep_existing")) {
+          setOverwritePrompt(null);
+        }
+      },
+      onOverwrite: async () => {
+        if (await executeMarketInstall("overwrite")) {
+          setOverwritePrompt(null);
+        }
+      },
+      onCancel: () => setOverwritePrompt(null),
+    });
   };
 
   const handleCancelInstall = (cancelKey: string) => {
@@ -534,70 +697,183 @@ export function InstallSkills() {
     if (!repoUrl) return;
     const selected = gitSelections.filter((s) => s.selected);
     if (selected.length === 0) return;
+    const items = selected.map((s) => ({ rel_path: s.rel_path, name: s.name }));
+    const tempDir = gitPreview.temp_dir;
+
     setGitConfirmLoading(true);
+    let conflicts: string[];
     try {
-      await api.confirmGitInstall(
-        repoUrl,
-        gitPreview.temp_dir,
-        selected.map((s) => ({ rel_path: s.rel_path, name: s.name }))
-      );
-      await Promise.all([refreshPresets(), refreshManagedSkills()]);
-      toast.success(t("install.toast.success", { name: selected.map((s) => s.name).join(", ") }));
-      setGitUrl("");
-      setGitPreview(null);
-      setGitPreviewRepoUrl(null);
-      setGitSelections([]);
+      conflicts = await api.checkGitInstallConflicts(repoUrl, tempDir, items);
     } catch (error: unknown) {
       toast.error(getErrorMessage(error, t("common.error")));
-    } finally {
       setGitConfirmLoading(false);
+      return;
     }
+
+    const executeGitConfirm = async (conflictMode: api.InstallConflictMode): Promise<boolean> => {
+      setGitConfirmLoading(true);
+      try {
+        const outcome = await api.confirmGitInstall(repoUrl, tempDir, items, conflictMode);
+        await Promise.all([refreshPresets(), refreshManagedSkills()]);
+        if (outcome.overwritten > 0) {
+          toast.success(t("install.toast.overwriteSuccess", { overwritten: outcome.overwritten }));
+        } else if (outcome.skipped > 0 && outcome.installed === 0) {
+          toast.info(t("install.toast.keptExisting"));
+        } else {
+          toast.success(t("install.toast.success", { name: selected.map((s) => s.name).join(", ") }));
+        }
+        setGitUrl("");
+        setGitPreview(null);
+        setGitPreviewRepoUrl(null);
+        setGitSelections([]);
+        return true;
+      } catch (error: unknown) {
+        toast.error(getErrorMessage(error, t("common.error")));
+        return false;
+      } finally {
+        setGitConfirmLoading(false);
+      }
+    };
+
+    if (conflicts.length === 0) {
+      await executeGitConfirm("keep_existing");
+      return;
+    }
+
+    setGitConfirmLoading(false);
+    setOverwritePrompt({
+      skillNames: conflicts,
+      onKeepExisting: async () => {
+        if (await executeGitConfirm("keep_existing")) {
+          setOverwritePrompt(null);
+        }
+      },
+      onOverwrite: async () => {
+        if (await executeGitConfirm("overwrite")) {
+          setOverwritePrompt(null);
+        }
+      },
+      // Canceling returns to the Git preview dialog with its list & temp_dir intact.
+      onCancel: () => setOverwritePrompt(null),
+    });
   };
 
   const handleImportDiscovered = async (sourcePath: string, name: string) => {
-    setImportingPaths((prev) => new Set(prev).add(sourcePath));
+    let conflicts: string[];
     try {
-      try {
-        await api.importExistingSkill(sourcePath, name);
-      } catch (error: unknown) {
-        toast.error(getErrorMessage(error, t("common.error")));
-        return;
-      }
-      toast.success(t("install.scan.importedOne", { name }));
-      const results = await Promise.allSettled([
-        refreshPresets(),
-        refreshManagedSkills(),
-        runScanSilent(),
-      ]);
-      warnRejected(results, "post-import refresh");
-    } finally {
-      setImportingPaths((prev) => {
-        const next = new Set(prev);
-        next.delete(sourcePath);
-        return next;
-      });
+      conflicts = await api.checkImportExistingConflicts(sourcePath, name);
+    } catch (error: unknown) {
+      toast.error(getErrorMessage(error, t("common.error")));
+      return;
     }
+
+    const executeImportOne = async (conflictMode: api.InstallConflictMode): Promise<boolean> => {
+      setImportingPaths((prev) => new Set(prev).add(sourcePath));
+      try {
+        let outcome: api.InstallBatchOutcome;
+        try {
+          outcome = await api.importExistingSkill(sourcePath, name, conflictMode);
+        } catch (error: unknown) {
+          toast.error(getErrorMessage(error, t("common.error")));
+          return false;
+        }
+        if (outcome.overwritten > 0) {
+          toast.success(t("install.toast.overwriteSuccess", { overwritten: outcome.overwritten }));
+        } else {
+          toast.success(t("install.scan.importedOne", { name }));
+        }
+        const results = await Promise.allSettled([
+          refreshPresets(),
+          refreshManagedSkills(),
+          runScanSilent(),
+        ]);
+        warnRejected(results, "post-import refresh");
+        return true;
+      } finally {
+        setImportingPaths((prev) => {
+          const next = new Set(prev);
+          next.delete(sourcePath);
+          return next;
+        });
+      }
+    };
+
+    if (conflicts.length === 0) {
+      await executeImportOne("keep_existing");
+      return;
+    }
+
+    setOverwritePrompt({
+      skillNames: conflicts,
+      onKeepExisting: async () => {
+        if (await executeImportOne("keep_existing")) {
+          setOverwritePrompt(null);
+        }
+      },
+      onOverwrite: async () => {
+        if (await executeImportOne("overwrite")) {
+          setOverwritePrompt(null);
+        }
+      },
+      onCancel: () => setOverwritePrompt(null),
+    });
   };
 
   const handleImportAllDiscovered = async () => {
-    setImportingAll(true);
+    let conflicts: string[];
     try {
-      try {
-        await api.importAllDiscovered();
-      } catch (error: unknown) {
-        toast.error(getErrorMessage(error, t("common.error")));
-        return;
-      }
-      toast.success(t("install.scan.importedAll"));
-      const results = await Promise.allSettled([
-        refreshPresets(),
-        refreshManagedSkills(),
-        runScanSilent(),
-      ]);
-      warnRejected(results, "post-import refresh");
-    } finally {
-      setImportingAll(false);
+      conflicts = await api.checkImportAllDiscoveredConflicts();
+    } catch (error: unknown) {
+      toast.error(getErrorMessage(error, t("common.error")));
+      return;
     }
+
+    const executeImportAll = async (conflictMode: api.InstallConflictMode): Promise<boolean> => {
+      setImportingAll(true);
+      try {
+        let outcome: api.InstallBatchOutcome;
+        try {
+          outcome = await api.importAllDiscovered(conflictMode);
+        } catch (error: unknown) {
+          toast.error(getErrorMessage(error, t("common.error")));
+          return false;
+        }
+        if (outcome.overwritten > 0) {
+          toast.success(t("install.toast.overwriteSuccess", { overwritten: outcome.overwritten }));
+        } else {
+          toast.success(t("install.scan.importedAll"));
+        }
+        const results = await Promise.allSettled([
+          refreshPresets(),
+          refreshManagedSkills(),
+          runScanSilent(),
+        ]);
+        warnRejected(results, "post-import refresh");
+        return true;
+      } finally {
+        setImportingAll(false);
+      }
+    };
+
+    if (conflicts.length === 0) {
+      await executeImportAll("keep_existing");
+      return;
+    }
+
+    setOverwritePrompt({
+      skillNames: conflicts,
+      onKeepExisting: async () => {
+        if (await executeImportAll("keep_existing")) {
+          setOverwritePrompt(null);
+        }
+      },
+      onOverwrite: async () => {
+        if (await executeImportAll("overwrite")) {
+          setOverwritePrompt(null);
+        }
+      },
+      onCancel: () => setOverwritePrompt(null),
+    });
   };
 
   const scrollMarketListToTop = () => {
@@ -1638,6 +1914,20 @@ export function InstallSkills() {
           </div>
         </div>
       )}
+      <SkillOverwriteDialog
+        open={overwritePrompt !== null}
+        skillNames={overwritePrompt?.skillNames ?? []}
+        onCancel={() => {
+          if (overwritePrompt?.onCancel) overwritePrompt.onCancel();
+          else setOverwritePrompt(null);
+        }}
+        onKeepExisting={async () => {
+          if (overwritePrompt) await overwritePrompt.onKeepExisting();
+        }}
+        onOverwrite={async () => {
+          if (overwritePrompt) await overwritePrompt.onOverwrite();
+        }}
+      />
     </div>
   );
 }

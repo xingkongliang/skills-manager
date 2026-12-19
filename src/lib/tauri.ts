@@ -295,16 +295,58 @@ export interface BatchDeleteSkillsResult {
   failed: string[];
 }
 
+export type InstallConflictMode = "keep_existing" | "overwrite";
+
 export interface InstallLocalResult {
   skill_id: string;
   name: string;
+  overwritten: boolean;
+}
+
+export interface InstallBatchOutcome {
+  installed: number;
+  overwritten: number;
+  skipped: number;
+}
+
+export interface LocalInstallPrepared {
+  target_name: string;
+  temp_dir: string | null;
+  conflicts: string[];
+}
+
+export interface SyncSkillOutcome {
+  overwritten: boolean;
+}
+
+export interface ExportSkillOutcome {
+  overwritten: boolean;
 }
 
 export const deleteManagedSkills = (skillIds: string[]) =>
   invoke<BatchDeleteSkillsResult>("delete_managed_skills", { skillIds });
 
-export const installLocal = (sourcePath: string, name?: string) =>
-  invoke<InstallLocalResult>("install_local", { sourcePath, name: name || null });
+export const prepareLocalInstall = (sourcePath: string, name?: string) =>
+  invoke<LocalInstallPrepared>("prepare_local_install", {
+    sourcePath,
+    name: name || null,
+  });
+
+export const cancelLocalInstallPreview = (tempDir: string) =>
+  invoke<void>("cancel_local_install_preview", { tempDir });
+
+export const installLocal = (
+  sourcePath: string,
+  name?: string,
+  conflictMode?: InstallConflictMode,
+  preparedTempDir?: string | null,
+) =>
+  invoke<InstallLocalResult>("install_local", {
+    sourcePath,
+    name: name || null,
+    conflictMode: conflictMode ?? null,
+    preparedTempDir: preparedTempDir ?? null,
+  });
 
 export const installGit = (repoUrl: string, name?: string) =>
   invoke<void>("install_git", { repoUrl, name: name || null });
@@ -329,14 +371,42 @@ export interface SkillInstallItem {
 export const previewGitInstall = (repoUrl: string) =>
   invoke<GitPreviewResult>("preview_git_install", { repoUrl });
 
-export const confirmGitInstall = (repoUrl: string, tempDir: string, items: SkillInstallItem[]) =>
-  invoke<void>("confirm_git_install", { repoUrl, tempDir, items });
+export const checkGitInstallConflicts = (
+  repoUrl: string,
+  tempDir: string,
+  items: SkillInstallItem[],
+) =>
+  invoke<string[]>("check_git_install_conflicts", { repoUrl, tempDir, items });
+
+export const confirmGitInstall = (
+  repoUrl: string,
+  tempDir: string,
+  items: SkillInstallItem[],
+  conflictMode?: InstallConflictMode,
+) =>
+  invoke<InstallBatchOutcome>("confirm_git_install", {
+    repoUrl,
+    tempDir,
+    items,
+    conflictMode: conflictMode ?? null,
+  });
 
 export const cancelGitPreview = (tempDir: string) =>
   invoke<void>("cancel_git_preview", { tempDir });
 
-export const installFromSkillssh = (source: string, skillId: string) =>
-  invoke<void>("install_from_skillssh", { source, skillId });
+export const checkSkillsshInstallConflicts = (source: string, skillId: string) =>
+  invoke<string[]>("check_skillssh_install_conflicts", { source, skillId });
+
+export const installFromSkillssh = (
+  source: string,
+  skillId: string,
+  conflictMode?: InstallConflictMode,
+) =>
+  invoke<InstallBatchOutcome>("install_from_skillssh", {
+    source,
+    skillId,
+    conflictMode: conflictMode ?? null,
+  });
 
 export const cancelInstall = (key: string) =>
   invoke<boolean>("cancel_install", { key });
@@ -423,12 +493,22 @@ export const detachLocalSkillSource = (skillId: string) =>
 
 export interface BatchImportResult {
   imported: number;
+  overwritten: number;
   skipped: number;
   errors: string[];
 }
 
-export const batchImportFolder = (folderPath: string) =>
-  invoke<BatchImportResult>("batch_import_folder", { folderPath });
+export const checkBatchImportConflicts = (folderPath: string) =>
+  invoke<string[]>("check_batch_import_conflicts", { folderPath });
+
+export const batchImportFolder = (
+  folderPath: string,
+  conflictMode?: InstallConflictMode,
+) =>
+  invoke<BatchImportResult>("batch_import_folder", {
+    folderPath,
+    conflictMode: conflictMode ?? null,
+  });
 
 export const getAllTags = () => invoke<string[]>("get_all_tags");
 
@@ -446,8 +526,16 @@ export const deleteTag = (name: string) =>
 
 // ── Sync ──
 
-export const syncSkillToTool = (skillId: string, tool: string) =>
-  invoke<void>("sync_skill_to_tool", { skillId, tool });
+export const syncSkillToTool = (
+  skillId: string,
+  tool: string,
+  fromPreset?: boolean,
+) =>
+  invoke<SyncSkillOutcome>("sync_skill_to_tool", {
+    skillId,
+    tool,
+    fromPreset: fromPreset ?? false,
+  });
 
 export const unsyncSkillFromTool = (skillId: string, tool: string) =>
   invoke<void>("unsync_skill_from_tool", { skillId, tool });
@@ -467,11 +555,30 @@ export const setSkillToolToggle = (
 
 export const scanLocalSkills = () => invoke<ScanResult>("scan_local_skills");
 
-export const importExistingSkill = (sourcePath: string, name?: string) =>
-  invoke<void>("import_existing_skill", { sourcePath, name: name || null });
+export const checkImportExistingConflicts = (sourcePath: string, name?: string) =>
+  invoke<string[]>("check_import_existing_conflicts", {
+    sourcePath,
+    name: name || null,
+  });
 
-export const importAllDiscovered = () =>
-  invoke<void>("import_all_discovered");
+export const importExistingSkill = (
+  sourcePath: string,
+  name?: string,
+  conflictMode?: InstallConflictMode,
+) =>
+  invoke<InstallBatchOutcome>("import_existing_skill", {
+    sourcePath,
+    name: name || null,
+    conflictMode: conflictMode ?? null,
+  });
+
+export const checkImportAllDiscoveredConflicts = () =>
+  invoke<string[]>("check_import_all_discovered_conflicts");
+
+export const importAllDiscovered = (conflictMode?: InstallConflictMode) =>
+  invoke<InstallBatchOutcome>("import_all_discovered", {
+    conflictMode: conflictMode ?? null,
+  });
 
 // ── Browse ──
 
@@ -868,8 +975,18 @@ export const getProjectSkillDocument = (projectId: string, skillRelativePath: st
 export const importProjectSkillToCenter = (projectId: string, skillRelativePath: string, agent: string) =>
   invoke<void>("import_project_skill_to_center", { projectId, skillRelativePath, agent });
 
-export const exportSkillToProject = (skillId: string, projectId: string, agents?: string[]) =>
-  invoke<void>("export_skill_to_project", { skillId, projectId, agents: agents ?? null });
+export const exportSkillToProject = (
+  skillId: string,
+  projectId: string,
+  agents?: string[],
+  fromPreset?: boolean,
+) =>
+  invoke<ExportSkillOutcome>("export_skill_to_project", {
+    skillId,
+    projectId,
+    agents: agents ?? null,
+    fromPreset: fromPreset ?? false,
+  });
 
 export const updateProjectSkillToCenter = (projectId: string, skillRelativePath: string, agent: string) =>
   invoke<void>("update_project_skill_to_center", { projectId, skillRelativePath, agent });

@@ -1234,16 +1234,23 @@ pub fn slugify_skill_names(names: Vec<String>) -> Vec<String> {
     names.iter().map(|n| slugify_skill_dir_name(n)).collect()
 }
 
+#[derive(Serialize, Clone, Copy, Debug, Default)]
+pub struct ExportSkillOutcome {
+    pub overwritten: bool,
+}
+
 #[tauri::command]
 pub async fn export_skill_to_project(
     store: State<'_, Arc<SkillStore>>,
     skill_id: String,
     project_id: String,
     agents: Option<Vec<String>>,
-) -> Result<(), AppError> {
+    from_preset: Option<bool>,
+) -> Result<ExportSkillOutcome, AppError> {
     let store = store.inner().clone();
+    let from_preset = from_preset.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
-        export_skill_to_project_internal(&store, skill_id, project_id, agents)
+        export_skill_to_project_with_preset_intent(&store, skill_id, project_id, agents, from_preset)
     })
     .await?
 }
@@ -1254,6 +1261,17 @@ pub fn export_skill_to_project_internal(
     project_id: String,
     agents: Option<Vec<String>>,
 ) -> Result<(), AppError> {
+    export_skill_to_project_with_preset_intent(store, skill_id, project_id, agents, false)
+        .map(|_| ())
+}
+
+pub fn export_skill_to_project_with_preset_intent(
+    store: &SkillStore,
+    skill_id: String,
+    project_id: String,
+    agents: Option<Vec<String>>,
+    from_preset: bool,
+) -> Result<ExportSkillOutcome, AppError> {
     let project = get_project_record(store, &project_id)?;
 
     let skill = store
@@ -1298,18 +1316,128 @@ pub fn export_skill_to_project_internal(
     };
 
     let plan = plan_project_deploy(store, &project_id, &[skill_id], &agent_keys)?;
-    // The GUI only offers "add" where nothing is there yet, so anything in the
-    // way, even this same skill, is refused as before.
-    if let Some(occupied) = plan
-        .iter()
-        .find(|target| target.state != ProjectDeployState::Create)
-    {
-        return Err(AppError::invalid_input(format!(
-            "Skill \"{}\" already exists in this workspace for agent {}",
-            skill.name, occupied.agent
-        )));
+    let overwrite_existing = from_preset
+        && crate::core::scenario_service::preset_overwrite_existing_enabled(store);
+    if !overwrite_existing {
+        // The GUI only offers "add" where nothing is there yet, so anything in the
+        // way, even this same skill, is refused as before.
+        if let Some(occupied) = plan
+            .iter()
+            .find(|target| target.state != ProjectDeployState::Create)
+        {
+            return Err(AppError::invalid_input(format!(
+                "Skill \"{}\" already exists in this workspace for agent {}",
+                skill.name, occupied.agent
+            )));
+        }
+        apply_project_deploy(store, &plan)?;
+        return Ok(ExportSkillOutcome { overwritten: false });
     }
-    apply_project_deploy(store, &plan)
+
+    apply_project_deploy_with_overwrite(store, &project, &dir_name, &plan)
+}
+
+fn apply_project_deploy_with_overwrite(
+    store: &SkillStore,
+    project: &ProjectRecord,
+    dir_name: &str,
+    plan: &[ProjectDeployTarget],
+) -> Result<ExportSkillOutcome, AppError> {
+    let configured_mode = store.get_setting("sync_mode").map_err(AppError::db)?;
+    let mut written: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    let mut overwritten = false;
+
+    for target in plan {
+        let (skills_root, disabled_root) =
+            resolve_agent_skills_roots(store, project, &target.agent)
+                .ok_or_else(|| AppError::not_found(format!("Unknown agent: {}", target.agent)))?;
+        let enabled_path = skills_root.join(dir_name);
+        ensure_dir_within_root(&enabled_path, &skills_root)?;
+        if !written.insert(enabled_path.clone()) {
+            continue;
+        }
+        let mode = project_sync_mode(store, &target.agent, configured_mode.as_deref());
+
+        match target.state {
+            ProjectDeployState::Create => {
+                if let Some(parent) = enabled_path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                sync_engine::sync_skill(
+                    &target.source,
+                    &enabled_path,
+                    mode,
+                    sync_engine::ReplacePolicy::NoClobber,
+                )
+                .map_err(AppError::io)?;
+            }
+            ProjectDeployState::AlreadyDeployed => {
+                let existing_path = PathBuf::from(&target.path);
+                if target.sync_status.as_deref() == Some("in_sync") && existing_path == enabled_path
+                {
+                    continue;
+                }
+                if existing_path != enabled_path {
+                    if let Some(disabled_root) = disabled_root.as_ref() {
+                        ensure_dir_within_root(&existing_path, disabled_root)?;
+                    }
+                    crate::core::file_watcher::mute_self_writes(&existing_path);
+                    sync_engine::remove_target(&existing_path).map_err(AppError::io)?;
+                }
+                if let Some(parent) = enabled_path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                crate::core::file_watcher::mute_self_writes(&enabled_path);
+                sync_engine::sync_skill(
+                    &target.source,
+                    &enabled_path,
+                    mode,
+                    sync_engine::ReplacePolicy::UserConfirmed,
+                )
+                .map_err(AppError::io)?;
+                crate::core::file_watcher::mute_self_writes(&enabled_path);
+                overwritten = true;
+            }
+            ProjectDeployState::Conflict => {
+                let existing_path = PathBuf::from(&target.path);
+                let state_before = sync_engine::classify_target(&enabled_path, Some(&target.source))
+                    .map_err(AppError::io)?;
+                let mut removed_disabled = false;
+                if existing_path != enabled_path {
+                    if let Some(disabled_root) = disabled_root.as_ref() {
+                        ensure_dir_within_root(&existing_path, disabled_root)?;
+                    }
+                    crate::core::file_watcher::mute_self_writes(&existing_path);
+                    sync_engine::remove_target(&existing_path).map_err(AppError::io)?;
+                    removed_disabled = true;
+                }
+                if let Some(parent) = enabled_path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                crate::core::file_watcher::mute_self_writes(&enabled_path);
+                sync_engine::sync_skill(
+                    &target.source,
+                    &enabled_path,
+                    mode,
+                    sync_engine::ReplacePolicy::UserConfirmed,
+                )
+                .map_err(AppError::io)?;
+                crate::core::file_watcher::mute_self_writes(&enabled_path);
+                if removed_disabled
+                    || matches!(
+                        state_before,
+                        sync_engine::TargetState::ForeignLink
+                            | sync_engine::TargetState::RealDir
+                            | sync_engine::TargetState::RealFile
+                    )
+                {
+                    overwritten = true;
+                }
+            }
+        }
+    }
+
+    Ok(ExportSkillOutcome { overwritten })
 }
 
 #[tauri::command]
@@ -3530,5 +3658,67 @@ mod project_plan_tests {
         apply_project_deploy(&fx.store, &plan).unwrap();
         let target = fx.repo.join(".agents/skills/demo");
         assert!(fs::symlink_metadata(&target).unwrap().file_type().is_symlink());
+    }
+
+    #[test]
+    fn project_preset_overwrite_replaces_conflict_when_enabled_and_isolates_non_preset() {
+        let fx = fixture(&["claude_code"]);
+        fx.store.set_setting("sync_mode", "copy").unwrap();
+        let demo = library_skill(&fx, "s-demo", "demo", "# Central Demo");
+
+        // Place a conflicting real directory in the project workspace.
+        let target = fx.repo.join(".claude/skills/demo");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("SKILL.md"), "# Conflicting Project Copy\n").unwrap();
+
+        // Setting disabled: Preset export refuses and preserves existing content.
+        assert!(export_skill_to_project_with_preset_intent(
+            &fx.store,
+            demo.id.clone(),
+            fx.project_id.clone(),
+            Some(vec!["claude_code".into()]),
+            true,
+        )
+        .is_err());
+        assert_eq!(
+            fs::read_to_string(target.join("SKILL.md")).unwrap(),
+            "# Conflicting Project Copy\n"
+        );
+
+        // Enable preset_overwrite_existing.
+        fx.store
+            .set_setting(
+                crate::core::scenario_service::PRESET_OVERWRITE_EXISTING_KEY,
+                "true",
+            )
+            .unwrap();
+
+        // Non-preset export (from_preset = false) MUST remain isolated and refuse!
+        assert!(export_skill_to_project_with_preset_intent(
+            &fx.store,
+            demo.id.clone(),
+            fx.project_id.clone(),
+            Some(vec!["claude_code".into()]),
+            false,
+        )
+        .is_err());
+        assert_eq!(
+            fs::read_to_string(target.join("SKILL.md")).unwrap(),
+            "# Conflicting Project Copy\n"
+        );
+
+        // Preset export (from_preset = true) overwrites and reports overwritten = true.
+        let outcome = export_skill_to_project_with_preset_intent(
+            &fx.store,
+            demo.id.clone(),
+            fx.project_id.clone(),
+            Some(vec!["claude_code".into()]),
+            true,
+        )
+        .unwrap();
+        assert!(outcome.overwritten);
+        assert!(fs::read_to_string(target.join("SKILL.md"))
+            .unwrap()
+            .contains("# Central Demo"));
     }
 }

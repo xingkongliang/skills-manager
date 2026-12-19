@@ -548,7 +548,19 @@
       "done": "Done",
       "cancelled": "Installation cancelled",
       "timeout": "Installation timed out — check your network",
-      "view": "View"
+      "view": "View",
+      "overwriteSuccess": "Installation complete. Overwritten skills: {{overwritten}}.",
+      "keptExisting": "Existing skill kept without overwriting."
+    },
+    "overwriteDialog": {
+      "title": "Overwrite existing skills?",
+      "singleMessage": "A skill named \"{{name}}\" already exists. Overwriting will replace its contents.",
+      "multipleMessage": "The following {{count}} skills already exist. Overwriting all will replace their contents.",
+      "keepExisting": "Don’t Overwrite",
+      "overwrite": "Overwrite",
+      "overwriteAll": "Overwrite All",
+      "overwriting": "Overwriting…",
+      "installing": "Installing…"
     },
     "local": {
       "title": "Import a local skill source",
@@ -834,7 +846,9 @@
     "trayIconDesc": "Show an icon in the system tray for quick Show and Quit actions.",
     "trayIcon_on": "Show",
     "trayIcon_off": "Hide",
-    "trayIconOffHint": "Tray icon is hidden, so closing the window will quit the app."
+    "trayIconOffHint": "Tray icon is hidden, so closing the window will quit the app.",
+    "presetOverwriteExisting": "Overwrite on Preset Enable",
+    "presetOverwriteExistingDesc": "When enabled, enabling a Preset overwrites existing skills with the same name in target Agents. When disabled, conflicting files or directories are preserved."
   },
   "closeAction": {
     "title": "Close behavior",
@@ -857,6 +871,7 @@
     "agents": "agent status",
     "skills": "skill list",
     "success": "Operation successful",
+    "close": "Close",
     "cancel": "Cancel",
     "confirm": "Confirm",
     "delete": "Delete",
@@ -1095,6 +1110,9 @@
     "addButton": "Add missing ({{count}})",
     "removeButton": "Remove selected ({{count}})",
     "addedToast": "Added {{added}} skill-agent item(s), skipped {{skipped}} existing.",
+    "enabledWithOverwriteToast": "Preset enabled: {{added}} added, {{overwritten}} overwritten.",
+    "enabledOverwriteOnlyToast": "Preset enabled: {{overwritten}} overwritten.",
+    "duplicateTargetError": "Duplicate skill target names in this preset: {{names}}",
     "removedToast": "Removed {{removed}} skill-agent item(s).",
     "partialFailedToast": "{{count}} operation(s) failed",
     "nothingToAdd": "No missing skills to add",

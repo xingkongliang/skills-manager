@@ -159,6 +159,8 @@ export function Settings() {
   const { theme, setTheme } = useThemeContext();
   const [syncMode, setSyncMode] = useState("symlink");
   const [savingSyncMode, setSavingSyncMode] = useState(false);
+  const [presetOverwriteExisting, setPresetOverwriteExisting] = useState(false);
+  const [savingPresetOverwrite, setSavingPresetOverwrite] = useState(false);
   const [closeAction, setCloseAction] = useState("");
   const [showTrayIcon, setShowTrayIcon] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -369,6 +371,10 @@ export function Settings() {
 
   useEffect(() => {
     api.getSettings("sync_mode").then((v) => { if (v) setSyncMode(v); });
+    api.getSettings("preset_overwrite_existing").then((v) => {
+      const normalized = (v ?? "false").trim().toLowerCase();
+      setPresetOverwriteExisting(normalized === "true" || normalized === "1" || normalized === "yes" || normalized === "on");
+    });
     api.getSettings("proxy_url").then((v) => { setProxyInput(v ?? ""); });
     api.getSettings("close_action").then((v) => { setCloseAction(v ?? ""); });
     api.getSettings("show_tray_icon").then((v) => {
@@ -452,6 +458,21 @@ export function Settings() {
     } finally {
       setSavingSyncMode(false);
       await refreshManagedSkills();
+    }
+  };
+
+  const handlePresetOverwriteExistingChange = async (enabled: boolean) => {
+    if (savingPresetOverwrite) return;
+    const previous = presetOverwriteExisting;
+    setPresetOverwriteExisting(enabled);
+    setSavingPresetOverwrite(true);
+    try {
+      await api.setSettings("preset_overwrite_existing", enabled ? "true" : "false");
+    } catch (e) {
+      setPresetOverwriteExisting(previous);
+      toast.error(getErrorMessage(e, t("common.error")));
+    } finally {
+      setSavingPresetOverwrite(false);
     }
   };
 
@@ -1502,6 +1523,27 @@ export function Settings() {
                   <Copy className="w-3 h-3" /> {t("settings.copy")}
                 </button>
               </div>
+            </div>
+
+            {/* Preset overwrite existing */}
+            <div className="flex flex-wrap items-start justify-between gap-3 px-5 py-4">
+              <div className="min-w-0 flex-1">
+                <h3 id="setting-preset-overwrite-title" className="text-[14px] font-semibold text-primary">
+                  {t("settings.presetOverwriteExisting")}
+                </h3>
+                <p id="setting-preset-overwrite-desc" className="mt-0.5 text-[12px] text-muted">
+                  {t("settings.presetOverwriteExistingDesc")}
+                </p>
+              </div>
+              <ToggleSwitch
+                className="mt-1"
+                checked={presetOverwriteExisting}
+                loading={savingPresetOverwrite}
+                onChange={() => void handlePresetOverwriteExistingChange(!presetOverwriteExisting)}
+                title={t("settings.presetOverwriteExisting")}
+                ariaLabelledBy="setting-preset-overwrite-title"
+                ariaDescribedBy="setting-preset-overwrite-desc"
+              />
             </div>
 
             {/* Theme */}
