@@ -136,12 +136,12 @@ enum SkillsCommand {
         skillssh: bool,
         #[arg(long)]
         name: Option<String>,
-        /// Legacy: add to the legacy active preset and deploy to its agents.
-        /// Prefer `presets deploy` or `skills deploy` after installing.
+        /// Legacy: add to the legacy active preset (an error when there is
+        /// none) and deploy to every enabled agent. Prefer `skills deploy`.
         #[arg(long, conflicts_with = "sync_preset")]
         sync: bool,
-        /// Add to the given preset (by id or name) and deploy it to that
-        /// preset's agents, active or not
+        /// Add to the given preset (by id or name), active or not, and deploy
+        /// to every enabled agent
         #[arg(long, alias = "sync-scenario", value_name = "REF")]
         sync_preset: Option<String>,
     },
@@ -656,8 +656,12 @@ struct InstallReport {
     name: String,
     central_path: String,
     source_type: String,
+    /// True only when the skill landed on every enabled agent.
     synced: bool,
     preset_id: Option<String>,
+    /// With `--sync`: enabled agents the skill could not be deployed to.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    not_deployed_to: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1813,7 +1817,14 @@ fn is_skillssh_shorthand(s: &str) -> bool {
 fn resolve_sync_target(store: &SkillStore, target: &SyncTarget) -> anyhow::Result<Option<String>> {
     match target {
         SyncTarget::None => Ok(None),
-        SyncTarget::Active => Ok(store.get_active_scenario_id()?),
+        // Before any install: `--sync` with nothing to sync to is an error,
+        // as for `skills sync`, not a quiet library-only install.
+        SyncTarget::Active => match store.get_active_scenario_id()? {
+            Some(id) => Ok(Some(id)),
+            None => {
+                bail!("no active preset; pass --sync-preset <PRESET> or deploy after installing")
+            }
+        },
         SyncTarget::Specific(ref_) => {
             let scenario = resolve_scenario(store, ref_)?;
             Ok(Some(scenario.id))
@@ -1829,7 +1840,6 @@ fn run_install(
     sync: SyncTarget,
 ) -> anyhow::Result<InstallReport> {
     let preset_id = resolve_sync_target(store, &sync)?;
-    let synced = preset_id.is_some();
 
     let (skill_id, install_name, central_path, source_type) = match kind {
         InstallKind::Local => install_local_action(store, reference, name, preset_id.as_deref())?,
@@ -1840,6 +1850,12 @@ fn run_install(
         }
     };
 
+    let (synced, not_deployed_to) = if preset_id.is_some() {
+        deployment_after_install(store, &skill_id)?
+    } else {
+        (false, Vec::new())
+    };
+
     Ok(InstallReport {
         ok: true,
         skill_id,
@@ -1848,7 +1864,29 @@ fn run_install(
         source_type,
         synced,
         preset_id,
+        not_deployed_to,
     })
+}
+
+/// What `install --sync` actually deployed, read back rather than assumed: a
+/// target can be refused (`TARGET_CONFLICT`) or fail while the install
+/// stands. Synced means every enabled agent has the skill, and there is one.
+fn deployment_after_install(
+    store: &SkillStore,
+    skill_id: &str,
+) -> anyhow::Result<(bool, Vec<String>)> {
+    let deployed: std::collections::HashSet<String> = store
+        .get_targets_for_skill(skill_id)?
+        .into_iter()
+        .map(|target| target.tool)
+        .collect();
+    let agents = tool_adapters::enabled_installed_adapters(store);
+    let missing: Vec<String> = agents
+        .iter()
+        .filter(|adapter| !deployed.contains(&adapter.key))
+        .map(|adapter| adapter.key.clone())
+        .collect();
+    Ok((!agents.is_empty() && missing.is_empty(), missing))
 }
 
 /// A source with no skill, or several, where `skills install` takes exactly
@@ -2683,6 +2721,7 @@ fn run_adopt(
             source_type,
             synced: false,
             preset_id: None,
+            not_deployed_to: Vec::new(),
         });
     }
 
@@ -4450,6 +4489,15 @@ mod tests {
             }],
         )
         .unwrap();
+        // Built-in agents resolve under the real `$HOME`: a command run without
+        // `--agent` would deploy the fixture into the developer's own agents.
+        let builtins: Vec<String> = app_lib::core::tool_adapters::default_tool_adapters()
+            .into_iter()
+            .map(|adapter| adapter.key)
+            .collect();
+        store
+            .set_setting("disabled_tools", &serde_json::to_string(&builtins).unwrap())
+            .unwrap();
     }
 
     /// `skills undeploy` and `presets undeploy` deleted a copy the user had
@@ -4693,6 +4741,50 @@ mod tests {
         );
     }
 
+    /// `install --sync` reported `synced: true` from the request alone, even
+    /// when the deploy was refused. It reads back what landed now.
+    #[test]
+    fn install_sync_reports_what_was_actually_deployed() {
+        let tmp = tempdir().unwrap();
+        let (store, root) = sync_mode_fixture(tmp.path(), "copy");
+        // An unmanaged folder where the deploy would go: refused.
+        fs::create_dir_all(root.join("demo")).unwrap();
+        let _ =
+            app_lib::core::scenario_service::deploy_skill_to_enabled_agents(&store, "skill-demo");
+        assert_eq!(
+            deployment_after_install(&store, "skill-demo").unwrap(),
+            (false, vec!["test_agent".to_string()])
+        );
+
+        fs::remove_dir_all(root.join("demo")).unwrap();
+        app_lib::core::scenario_service::deploy_skill_to_enabled_agents(&store, "skill-demo")
+            .unwrap();
+        assert_eq!(
+            deployment_after_install(&store, "skill-demo").unwrap(),
+            (true, Vec::new())
+        );
+    }
+
+    /// With no active preset (launches no longer pick one), `install --sync`
+    /// installed library-only and exited 0. It fails before installing now.
+    #[test]
+    fn install_sync_without_an_active_preset_fails_before_installing() {
+        let tmp = tempdir().unwrap();
+        let (store, _root) = sync_mode_fixture(tmp.path(), "copy");
+        let missing = tmp.path().join("not-installed");
+
+        let err = run_install(
+            &store,
+            &missing.to_string_lossy(),
+            None,
+            InstallKind::Local,
+            SyncTarget::Active,
+        )
+        .unwrap_err();
+
+        assert!(err.to_string().contains("no active preset"), "{err:#}");
+    }
+
     /// `--force` that fails to delete the copy is a failure, not a copy kept
     /// on purpose: the user asked for it gone.
     #[cfg(unix)]
@@ -4839,18 +4931,7 @@ mod tests {
             "---\nname: demo\ndescription: test skill\n---\n",
         )
         .unwrap();
-        tool_service::set_custom_tools(
-            &store,
-            &[CustomToolDef {
-                key: "test_agent".to_string(),
-                display_name: "Test Agent".to_string(),
-                skills_dir: target_root.to_string_lossy().to_string(),
-                project_relative_skills_dir: None,
-                category: ToolCategory::Coding,
-                icon: None,
-            }],
-        )
-        .unwrap();
+        point_test_agent_at(&store, &target_root);
         store.set_setting("sync_mode", mode).unwrap();
         store
             .insert_skill(&SkillRecord {

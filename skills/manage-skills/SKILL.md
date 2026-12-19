@@ -129,7 +129,7 @@ chosen ones one at a time: on GitHub, `<repo>/tree/<branch>/<path>`; locally,
 "$SM" skills deploy <skill> --agent claude_code --agent codex
 ```
 
-`--sync-preset <preset>` adds the skill to that preset and deploys it to the preset's agents, whether or not the preset is the legacy active one. `--sync` does the same for the legacy active preset. Both are legacy shortcuts; prefer the explicit deploy above.
+`--sync-preset <preset>` adds the skill to that preset and deploys it to every enabled agent, whether or not the preset is the legacy active one. `--sync` does the same for the legacy active preset and fails before installing when there is none. Both are legacy shortcuts; prefer the explicit deploy above. Their JSON reads back what landed: `synced` is true only when every enabled agent has the skill, and `not_deployed_to` lists the agents it could not be deployed to (for example an unmanaged folder of the same name was in the way).
 
 **Ref resolution** is deterministic, no path-existence guessing:
 1. Starts with `./`, `../`, `/`, or `~/` → local path
@@ -446,7 +446,7 @@ Report which skills actually refreshed (`refreshed: true` in the JSON) vs which 
 
 - **Install succeeded but skill doesn't appear in the agent** → install defaults to library-only. Use `skills deploy <skill> --agent <key>`.
 - **Preset membership changed but agent files did not** → membership is organization only. Follow with `presets deploy` or `skills deploy` when the user also asked to make it visible.
-- **No active preset** only affects legacy `skills sync` / `presets apply`; additive deploy commands do not require one.
+- **No active preset** (launches no longer pick one) makes `skills sync` without `--preset` and `skills install --sync` fail with "no active preset"; pass a preset explicitly, or use the additive deploy commands, which never need one.
 - **Adopted skills can't be `update`d from git** → `npx skills add` and manual `git clone` don't leave source metadata, so adopt has to treat them as `local`. Re-point them with `skills set-source`. Do **not** reach for `adopt --git-url` here: adopt only ever creates new library entries, so on an already-adopted skill it refuses with `--git-url requires exactly one adoptable skill, found 0` (the `--dry-run` refuses the same way). Do **not** remove-then-reinstall either — that drops the skill id, and with it the tags, preset membership and every per-agent deployment.
 - **Deployed into a project but `skills status` does not show it** → expected. Project deployments are read with `projects show`.
 - **`projects ...` says "project not registered"** → run `projects add <path>` only if the user wants that folder managed.

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useApp } from "../context/AppContext";
 import { deployMissing } from "../lib/deployMissing";
@@ -19,6 +19,13 @@ export function RestoreDeployDialog({ onClose }: Props) {
   const { t } = useTranslation();
   const { managedSkills, presets, tools, refreshManagedSkills, refreshTools } = useApp();
   const [presetId, setPresetId] = useState(ALL_SKILLS);
+  const nothingToDeploy = managedSkills.length === 0;
+
+  // An empty restore (or a failed refresh) has nothing to offer. Close rather
+  // than wait unseen and open over an unrelated install later.
+  useEffect(() => {
+    if (nothingToDeploy) onClose();
+  }, [nothingToDeploy, onClose]);
 
   const skills =
     presetId === ALL_SKILLS
@@ -27,7 +34,7 @@ export function RestoreDeployDialog({ onClose }: Props) {
 
   return (
     <BatchSyncAgentDialog
-      open={managedSkills.length > 0}
+      open={!nothingToDeploy}
       skills={skills}
       tools={tools}
       title={t("restoreDeploy.title")}

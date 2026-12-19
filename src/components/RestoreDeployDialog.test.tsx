@@ -109,6 +109,13 @@ describe("RestoreDeployDialog", () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
+  it("closes at once when the restored library is empty", async () => {
+    app.current = { ...app.current, managedSkills: [] };
+    await render();
+    expect(onClose).toHaveBeenCalled();
+    expect(container.textContent).toBe("");
+  });
+
   it("offers the whole library by default", async () => {
     await render();
     await act(async () => button("claude_code").click());

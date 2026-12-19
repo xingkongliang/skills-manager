@@ -19,16 +19,6 @@ fn refresh_tray_menu_best_effort(app: &tauri::AppHandle) {
     }
 }
 
-/// Deploy a skill to the agents the given preset enables it for, whether or
-/// not that preset is the legacy active one. Only on an explicit request.
-pub(crate) fn sync_skill_to_preset_agents(
-    store: &SkillStore,
-    scenario_id: &str,
-    skill_id: &str,
-) -> Result<(), AppError> {
-    scenario_service::sync_skill_to_scenario_agents(store, scenario_id, skill_id)
-}
-
 #[derive(Debug, Serialize)]
 pub struct PresetDto {
     pub id: String,

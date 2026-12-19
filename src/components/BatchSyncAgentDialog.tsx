@@ -123,8 +123,10 @@ export function BatchSyncAgentDialog({
         ) : (
           <div className="grid gap-1.5 md:grid-cols-2">
             {rows.map((row) => {
-              const checked = selected.has(row.key);
               const allSynced = row.missing === 0;
+              // A row that has everything is disabled, so it must not show as
+              // checked (switching the restore dialog's preset can do that).
+              const checked = selected.has(row.key) && !allSynced;
               return (
                 <button
                   key={row.key}

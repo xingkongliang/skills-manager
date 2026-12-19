@@ -632,7 +632,7 @@
     "customAgent": "Custom",
     "addCustomAgent": "New Agent",
     "removeCustomAgent": "Remove custom agent",
-    "removeCustomAgentConfirm": "Remove custom agent \"{{name}}\"? Synced skills will be unlinked.",
+    "removeCustomAgentConfirm": "Remove custom agent \"{{name}}\"? Skills already in its folder stay there.",
     "agentName": "Agent Name",
     "agentKey": "Agent Key",
     "skillsPath": "Skills Path",

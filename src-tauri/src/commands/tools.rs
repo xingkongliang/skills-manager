@@ -641,7 +641,7 @@ mod tests {
     /// a time, as `install --sync` does.
     fn deploy_active_preset(store: &SkillStore) {
         for id in store.get_skill_ids_for_scenario("active").unwrap() {
-            scenario_service::sync_skill_to_scenario_agents(store, "active", &id).unwrap();
+            scenario_service::deploy_skill_to_enabled_agents(store, &id).unwrap();
         }
     }
 
@@ -770,6 +770,30 @@ mod tests {
         );
     }
 
+    /// Adding a custom agent deployed the active preset into its folder.
+    #[test]
+    fn adding_a_custom_agent_deploys_nothing() {
+        let deployed = deploy_before_the_move("copy");
+
+        add_custom_tool_internal(
+            &deployed.store,
+            "second_agent",
+            "Second Agent",
+            &deployed.new_base.to_string_lossy(),
+            None,
+            None,
+        )
+        .unwrap();
+
+        assert!(!deployed.new_base.join("skill-a").exists());
+        assert!(deployed
+            .store
+            .get_targets_for_skill("a")
+            .unwrap()
+            .iter()
+            .all(|target| target.tool == "test_agent"));
+    }
+
     /// Changing an agent's path in Settings released its old deployments
     /// (copies moved into the library, links removed) and deployed the active
     /// preset at the new path. It writes nothing now: both folders and the
@@ -815,13 +839,13 @@ mod tests {
     }
 
     /// Re-syncing one skill after the adapter moved
-    /// (`sync_skill_to_scenario_agents`).
+    /// (`deploy_skill_to_enabled_agents`).
     #[test]
     fn a_single_skill_sync_after_the_tool_moved_keeps_the_old_copy() {
         let moved = deploy_before_the_move("copy");
         move_tool_without_reconcile(&moved, "copy");
 
-        scenario_service::sync_skill_to_scenario_agents(&moved.store, "active", "a").unwrap();
+        scenario_service::deploy_skill_to_enabled_agents(&moved.store, "a").unwrap();
 
         assert_kept_and_redeployed(&moved);
     }
@@ -919,7 +943,7 @@ mod tests {
             scenario_service::sync_scenario_skills(store, "active").map(drop)
         }),
         ("single skill to the active preset", |store| {
-            scenario_service::sync_skill_to_scenario_agents(store, "active", "a")
+            scenario_service::deploy_skill_to_enabled_agents(store, "a")
         }),
         ("single skill to one agent", |store| {
             scenario_service::sync_single_skill_to_tool(

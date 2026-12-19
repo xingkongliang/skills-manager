@@ -734,7 +734,6 @@
     "proxyUrlSaved": "Configuración del proxy guardada",
     "refresh": "Actualizar",
     "removeCustomAgent": "Eliminar agente personalizado",
-    "removeCustomAgentConfirm": "¿Eliminar el agente personalizado \"{{name}}\"? Los skills sincronizados se desvincularán.",
     "repoPath": "Ruta de la biblioteca central",
     "repoPathCustomHint": "Usando una ruta personalizada de la biblioteca central",
     "repoPathPendingHint": "Reinicia la aplicación para mover la biblioteca a {{path}}. Hasta entonces, esta sesión sigue usando la ubicación actual.",

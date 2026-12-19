@@ -500,9 +500,13 @@ mod tests {
     }
 
     /// What the next launch does with presets before the window opens.
+    /// What a launch does once the database is open, the app's and then the
+    /// CLI's (`app_state::prepare_store`).
     fn restart(store: &SkillStore) {
-        sync_metadata::reindex_from_metadata(store).unwrap();
-        scenario_service::ensure_default_scenario(store).unwrap();
+        for app in [true, false] {
+            crate::core::app_state::prepare_store(store, app, false, &mut Default::default())
+                .unwrap();
+        }
     }
 
     /// Launches used to deploy the active preset, so a skill only added to it
@@ -609,12 +613,42 @@ mod tests {
             .unwrap();
         repo.store.add_skill_to_scenario("other", "s2").unwrap();
 
-        crate::commands::presets::sync_skill_to_preset_agents(&repo.store, "other", "s2").unwrap();
+        scenario_service::deploy_skill_to_enabled_agents(&repo.store, "s2").unwrap();
 
         assert!(repo.deployed.parent().unwrap().join("new-skill").exists());
         assert_eq!(
             recorded_tools(&repo.store, "s2"),
             vec!["test_agent".to_string()]
+        );
+    }
+
+    /// The detail sheet's per-preset agent toggles are gone, so a toggle an
+    /// older version turned off could never be turned back on, yet `presets
+    /// apply` and `skills sync` still skipped that agent. They no longer read
+    /// the toggles, and working out the targets no longer writes them.
+    #[test]
+    fn an_old_preset_toggle_no_longer_hides_an_agent() {
+        let repo = deployed_active_preset_repo();
+        repo.store
+            .set_scenario_skill_tool_enabled("active", "s1", "test_agent", false)
+            .unwrap();
+        unsync_skill_from_tool_internal(&repo.store, "s1", "test_agent", false).unwrap();
+
+        scenario_service::sync_scenario_skills(&repo.store, "active").unwrap();
+
+        assert!(repo.deployed.exists(), "the old toggle still hid the agent");
+        let dir = write_skill_dir(&central_repo::skills_dir(), "fresh", "fresh");
+        repo.store
+            .insert_skill(&sample_skill("s2", "fresh", &dir))
+            .unwrap();
+        repo.store.add_skill_to_scenario("active", "s2").unwrap();
+        scenario_service::collect_scenario_sync_targets(&repo.store, "active").unwrap();
+        assert!(
+            repo.store
+                .get_enabled_tools_for_scenario_skill("active", "s2")
+                .unwrap()
+                .is_empty(),
+            "a preview wrote toggle rows"
         );
     }
 
@@ -833,6 +867,42 @@ mod tests {
         store.set_active_scenario("p").unwrap();
     }
 
+    /// A disabled agent keeps its records now. Removing another preset's
+    /// skills (`presets deactivate`, `presets apply`) found the disabled
+    /// agent's row on a directory it shares with an enabled one, and deleted
+    /// the directory the enabled agent still deploys from.
+    #[test]
+    fn removing_a_preset_keeps_a_directory_a_kept_agent_shares() {
+        let (_tmp, store, target) = shared_dir_with_one_skill();
+        add_active_preset(&store, &["s1"]);
+        scenario_service::sync_scenario_skills(&store, "p").unwrap();
+        assert_eq!(recorded_tools(&store, "s1"), ["agent_a", "agent_b"]);
+        let mut disabled = crate::core::tool_service::get_disabled_tools(&store);
+        disabled.push("agent_b".to_string());
+        crate::core::tool_service::set_disabled_tools(&store, &disabled).unwrap();
+        store
+            .insert_scenario(&ScenarioRecord {
+                id: "other".to_string(),
+                name: "Other".to_string(),
+                description: None,
+                icon: None,
+                sort_order: 1,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .unwrap();
+        store.add_skill_to_scenario("other", "s1").unwrap();
+
+        let kept = scenario_service::collect_scenario_sync_targets(&store, "p").unwrap();
+        scenario_service::unsync_obsolete_scenario_targets(&store, "other", &kept).unwrap();
+
+        assert!(
+            target.join("unique.txt").exists(),
+            "agent_a's directory was deleted"
+        );
+        assert_eq!(recorded_tools(&store, "s1"), ["agent_a"]);
+    }
+
     /// The preset paths deploy pair by pair too: a whole preset (`presets
     /// apply`, `skills sync`) and one skill to its preset's agents
     /// (`install --sync-preset`).
@@ -843,7 +913,7 @@ mod tests {
             add_active_preset(&store, &["s1"]);
 
             if active_only {
-                scenario_service::sync_skill_to_scenario_agents(&store, "p", "s1").unwrap();
+                scenario_service::deploy_skill_to_enabled_agents(&store, "s1").unwrap();
             } else {
                 let refusals = scenario_service::sync_scenario_skills(&store, "p").unwrap();
                 assert!(refusals.is_empty(), "{refusals:?}");
@@ -1086,7 +1156,7 @@ mod tests {
                 Ok(())
             }),
             ("active preset add", |store| {
-                scenario_service::sync_skill_to_scenario_agents(store, "p", "s1")
+                scenario_service::deploy_skill_to_enabled_agents(store, "s1")
             }),
         ];
         for (name, deploy) in deploys {

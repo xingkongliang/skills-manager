@@ -47,29 +47,6 @@ pub fn ensure_scenario_exists(store: &SkillStore, scenario_id: &str) -> Result<(
     Ok(())
 }
 
-pub fn enabled_installed_adapters_for_scenario_skill(
-    store: &SkillStore,
-    scenario_id: &str,
-    skill_id: &str,
-) -> Result<Vec<tool_adapters::ToolAdapter>, AppError> {
-    let adapters = tool_adapters::enabled_installed_adapters(store);
-    let adapter_keys: Vec<String> = adapters.iter().map(|a| a.key.clone()).collect();
-
-    store
-        .ensure_scenario_skill_tool_defaults(scenario_id, skill_id, &adapter_keys)
-        .map_err(AppError::db)?;
-
-    let enabled = store
-        .get_enabled_tools_for_scenario_skill(scenario_id, skill_id)
-        .map_err(AppError::db)?;
-    let enabled_set: HashSet<String> = enabled.into_iter().collect();
-
-    Ok(adapters
-        .into_iter()
-        .filter(|adapter| enabled_set.contains(&adapter.key))
-        .collect())
-}
-
 pub fn collect_scenario_sync_targets(
     store: &SkillStore,
     scenario_id: &str,
@@ -79,12 +56,15 @@ pub fn collect_scenario_sync_targets(
         .map_err(AppError::db)?;
     let configured_mode = store.get_setting("sync_mode").map_err(AppError::db)?;
     let existing_targets = store.get_all_targets().map_err(AppError::db)?;
+    let adapters = tool_adapters::enabled_installed_adapters(store);
     let mut targets = Vec::new();
 
     for skill in &skills {
         let source = PathBuf::from(&skill.central_path);
         let target_name = sync_engine::target_dir_name(&source, &skill.name);
-        let adapters = enabled_installed_adapters_for_scenario_skill(store, scenario_id, &skill.id)?;
+        // Every enabled, installed agent. The legacy per-preset agent toggles
+        // (`scenario_skill_tools`) are kept for the metadata round trip but no
+        // longer read: nothing can turn one back on.
         for adapter in &adapters {
             let target = deployment_target(adapter, &target_name, &skill.id, &existing_targets);
             let mode = sync_engine::sync_mode_for_tool(&adapter.key, configured_mode.as_deref());
@@ -1057,6 +1037,13 @@ pub fn unsync_obsolete_scenario_targets(
             )
         })
         .collect();
+    // Directories a kept target uses, compared as `ownership_key`s: agents can
+    // share a skills directory, and a disabled agent keeps its records.
+    let mut memo = HashMap::new();
+    let kept_dirs: HashSet<PathBuf> = desired_targets
+        .iter()
+        .map(|target| ownership_key(&target.target, &mut memo))
+        .collect();
 
     let old_skill_ids = store
         .get_skill_ids_for_scenario(old_scenario_id)
@@ -1068,6 +1055,11 @@ pub fn unsync_obsolete_scenario_targets(
             let key = (skill_id.clone(), target.tool.clone());
             match desired_paths.get(&key) {
                 Some(desired) if desired == &path => continue,
+                _ if kept_dirs.contains(&ownership_key(&path, &mut memo)) => log::info!(
+                    "Keeping {}: another agent still deploys it; dropping {}'s record only",
+                    path.display(),
+                    target.tool
+                ),
                 // Still deployed to this tool under the new preset, only
                 // somewhere else: the old path is abandoned, not removed by
                 // the user.
@@ -1143,15 +1135,11 @@ pub fn apply_scenario_to_default(
     sync_desired_targets(store, &desired_targets)
 }
 
-/// Deploy one skill to the agents `scenario_id` enables it for. Only on an
-/// explicit request (the CLI's `install --sync`), whether or not that preset
-/// is the legacy active one.
-pub fn sync_skill_to_scenario_agents(
-    store: &SkillStore,
-    scenario_id: &str,
-    skill_id: &str,
-) -> Result<(), AppError> {
-    let adapters = enabled_installed_adapters_for_scenario_skill(store, scenario_id, skill_id)?;
+/// Deploy one skill to every enabled, installed agent. Only on an explicit
+/// request: the CLI's `install --sync` / `--sync-preset`. A target that fails
+/// is logged and skipped; the caller reads the records to see what landed.
+pub fn deploy_skill_to_enabled_agents(store: &SkillStore, skill_id: &str) -> Result<(), AppError> {
+    let adapters = tool_adapters::enabled_installed_adapters(store);
     let configured_mode = store.get_setting("sync_mode").map_err(AppError::db)?;
     let Ok(Some(skill)) = store.get_skill_by_id(skill_id) else {
         return Ok(());

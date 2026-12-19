@@ -583,7 +583,6 @@
     "customAgent": "사용자 지정",
     "addCustomAgent": "새 에이전트",
     "removeCustomAgent": "사용자 지정 에이전트 제거",
-    "removeCustomAgentConfirm": "\"{{name}}\" 사용자 지정 에이전트를 제거할까요? 동기화된 스킬의 연결이 끊어집니다.",
     "agentName": "에이전트 이름",
     "agentKey": "에이전트 키",
     "skillsPath": "스킬 경로",

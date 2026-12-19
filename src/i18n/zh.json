@@ -632,7 +632,7 @@
     "customAgent": "自定义",
     "addCustomAgent": "新增 Agent",
     "removeCustomAgent": "移除自定义 Agent",
-    "removeCustomAgentConfirm": "确定移除自定义 Agent \"{{name}}\" 吗？已同步的 Skills 将被解除关联。",
+    "removeCustomAgentConfirm": "确定移除自定义 Agent \"{{name}}\" 吗？它目录里已有的 Skill 会保留。",
     "agentName": "Agent 名称",
     "agentKey": "Agent 标识",
     "skillsPath": "Skills 路径",

@@ -766,18 +766,19 @@ mod tests {
             })
             .unwrap();
         store.add_skill_to_scenario("active", &skill_id).unwrap();
-        for adapter in tool_adapters::enabled_installed_adapters(&store) {
-            if adapter.key != "hermes" {
-                store
-                    .set_scenario_skill_tool_enabled("active", &skill_id, &adapter.key, false)
-                    .unwrap();
-            }
-        }
+        // Hermes is the only agent the deploy below may reach; the others
+        // resolve under the real `$HOME`.
+        let others: Vec<String> = tool_adapters::all_tool_adapters(&store)
+            .into_iter()
+            .map(|adapter| adapter.key)
+            .filter(|key| key != "hermes")
+            .collect();
+        crate::core::tool_service::set_disabled_tools(&store, &others).unwrap();
         store.set_active_scenario("active").unwrap();
         let desired = scenario_service::collect_scenario_sync_targets(&store, "active").unwrap();
         assert_eq!(desired.len(), 1);
         assert_eq!(desired[0].target, nested_skill);
-        scenario_service::sync_skill_to_scenario_agents(&store, "active", &skill_id).unwrap();
+        scenario_service::deploy_skill_to_enabled_agents(&store, &skill_id).unwrap();
         assert!(!skills_root.join("github").join("SKILL.md").exists());
         assert_eq!(
             std::fs::read_to_string(other_skill.join("mine.txt")).unwrap(),
