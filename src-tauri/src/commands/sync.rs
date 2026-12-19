@@ -499,7 +499,6 @@ mod tests {
         }
     }
 
-    /// What the next launch does with presets before the window opens.
     /// What a launch does once the database is open, the app's and then the
     /// CLI's (`app_state::prepare_store`).
     fn restart(store: &SkillStore) {
@@ -867,19 +866,7 @@ mod tests {
         store.set_active_scenario("p").unwrap();
     }
 
-    /// A disabled agent keeps its records now. Removing another preset's
-    /// skills (`presets deactivate`, `presets apply`) found the disabled
-    /// agent's row on a directory it shares with an enabled one, and deleted
-    /// the directory the enabled agent still deploys from.
-    #[test]
-    fn removing_a_preset_keeps_a_directory_a_kept_agent_shares() {
-        let (_tmp, store, target) = shared_dir_with_one_skill();
-        add_active_preset(&store, &["s1"]);
-        scenario_service::sync_scenario_skills(&store, "p").unwrap();
-        assert_eq!(recorded_tools(&store, "s1"), ["agent_a", "agent_b"]);
-        let mut disabled = crate::core::tool_service::get_disabled_tools(&store);
-        disabled.push("agent_b".to_string());
-        crate::core::tool_service::set_disabled_tools(&store, &disabled).unwrap();
+    fn add_other_preset(store: &SkillStore, skill_ids: &[&str]) {
         store
             .insert_scenario(&ScenarioRecord {
                 id: "other".to_string(),
@@ -891,7 +878,29 @@ mod tests {
                 updated_at: 1,
             })
             .unwrap();
-        store.add_skill_to_scenario("other", "s1").unwrap();
+        for skill_id in skill_ids {
+            store.add_skill_to_scenario("other", skill_id).unwrap();
+        }
+    }
+
+    fn disable_agent(store: &SkillStore, key: &str) {
+        let mut disabled = crate::core::tool_service::get_disabled_tools(store);
+        disabled.push(key.to_string());
+        crate::core::tool_service::set_disabled_tools(store, &disabled).unwrap();
+    }
+
+    /// A disabled agent keeps its records now. Removing another preset's
+    /// skills (`presets deactivate`, `presets apply`) found the disabled
+    /// agent's row on a directory it shares with an enabled one, and deleted
+    /// the directory the enabled agent still deploys from.
+    #[test]
+    fn removing_a_preset_keeps_a_directory_a_kept_agent_shares() {
+        let (_tmp, store, target) = shared_dir_with_one_skill();
+        add_active_preset(&store, &["s1"]);
+        scenario_service::sync_scenario_skills(&store, "p").unwrap();
+        assert_eq!(recorded_tools(&store, "s1"), ["agent_a", "agent_b"]);
+        disable_agent(&store, "agent_b");
+        add_other_preset(&store, &["s1"]);
 
         let kept = scenario_service::collect_scenario_sync_targets(&store, "p").unwrap();
         scenario_service::unsync_obsolete_scenario_targets(&store, "other", &kept).unwrap();
@@ -901,6 +910,34 @@ mod tests {
             "agent_a's directory was deleted"
         );
         assert_eq!(recorded_tools(&store, "s1"), ["agent_a"]);
+    }
+
+    /// The same directory spelled through a symlinked parent is the kept
+    /// deployment, not a leaving one: its record must survive.
+    #[cfg(unix)]
+    #[test]
+    fn removing_a_preset_keeps_a_record_spelled_through_a_symlink() {
+        let tmp = tempdir().unwrap();
+        let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
+        let real = tmp.path().join("real/skills");
+        fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("real"), tmp.path().join("link")).unwrap();
+        configure_custom_tools(&store, &[("agent_a", &tmp.path().join("link/skills"))]);
+        let dir = write_skill_dir(&tmp.path().join("central"), "demo", "library");
+        store
+            .insert_skill(&sample_skill("s1", "demo", &dir))
+            .unwrap();
+        add_active_preset(&store, &["s1"]);
+        scenario_service::sync_scenario_skills(&store, "p").unwrap();
+        // The agent's path is now spelled without the link.
+        configure_custom_tools(&store, &[("agent_a", &real)]);
+        add_other_preset(&store, &["s1"]);
+
+        let kept = scenario_service::collect_scenario_sync_targets(&store, "p").unwrap();
+        scenario_service::unsync_obsolete_scenario_targets(&store, "other", &kept).unwrap();
+
+        assert_eq!(recorded_tools(&store, "s1"), ["agent_a"]);
+        assert!(real.join("demo/unique.txt").exists());
     }
 
     /// The preset paths deploy pair by pair too: a whole preset (`presets

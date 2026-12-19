@@ -437,6 +437,30 @@ mod tests {
         }
     }
 
+    /// A first launch gives the library a preset to add skills to and makes
+    /// none active, in the app and the CLI alike.
+    #[test]
+    fn a_first_launch_creates_default_without_activating_it() {
+        let _lock = central_repo::test_base_dir_lock();
+        let tmp = tempfile::tempdir().unwrap();
+        central_repo::set_test_base_dir_override(Some(tmp.path().join("repo")));
+        let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
+
+        for app in [true, false] {
+            prepare_store(&store, app, false, &mut StartupTimings::default()).unwrap();
+        }
+        central_repo::set_test_base_dir_override(None);
+
+        let names: Vec<String> = store
+            .get_all_scenarios()
+            .unwrap()
+            .into_iter()
+            .map(|preset| preset.name)
+            .collect();
+        assert_eq!(names, ["Default"]);
+        assert_eq!(store.get_active_scenario_id().unwrap(), None);
+    }
+
     /// Central repo with one skill dir and metadata whose skills/ is empty (#421).
     fn library_with_empty_metadata() -> (
         std::sync::MutexGuard<'static, ()>,

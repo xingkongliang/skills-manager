@@ -209,7 +209,7 @@ In copy mode, `skills undeploy` and `presets undeploy` remove a copy only while 
 
 ## Legacy sync
 
-`skills sync` deploys a preset's skills to its agents and only adds: it removes nothing and does not change the legacy active preset. Prefer `presets deploy`.
+`skills sync` deploys a preset's skills to every enabled agent and only adds: it removes nothing and does not change the legacy active preset. Prefer `presets deploy`.
 
 ```bash
 # Deploy the legacy active preset to all enabled agents

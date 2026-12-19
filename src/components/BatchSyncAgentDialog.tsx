@@ -85,11 +85,16 @@ export function BatchSyncAgentDialog({
     });
   };
 
+  // Only what is shown checked: a row that already has everything is not.
+  const chosen = rows
+    .filter((row) => selected.has(row.key) && row.missing > 0)
+    .map((row) => row.key);
+
   const handleApply = async () => {
-    if (selected.size === 0) return;
+    if (chosen.length === 0) return;
     setLoading(true);
     try {
-      await onApply(Array.from(selected));
+      await onApply(chosen);
       onClose();
     } finally {
       setLoading(false);

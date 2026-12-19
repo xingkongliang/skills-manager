@@ -1037,47 +1037,60 @@ pub fn unsync_obsolete_scenario_targets(
             )
         })
         .collect();
-    // Directories a kept target uses, compared as `ownership_key`s: agents can
-    // share a skills directory, and a disabled agent keeps its records.
-    let mut memo = HashMap::new();
-    let kept_dirs: HashSet<PathBuf> = desired_targets
-        .iter()
-        .map(|target| ownership_key(&target.target, &mut memo))
+    let old_skill_ids: HashSet<String> = store
+        .get_skill_ids_for_scenario(old_scenario_id)
+        .map_err(AppError::db)?
+        .into_iter()
         .collect();
 
-    let old_skill_ids = store
-        .get_skill_ids_for_scenario(old_scenario_id)
-        .map_err(AppError::db)?;
-    for skill_id in &old_skill_ids {
-        let targets = store.get_targets_for_skill(skill_id).unwrap_or_default();
-        for target in &targets {
-            let path = PathBuf::from(&target.target_path);
-            let key = (skill_id.clone(), target.tool.clone());
-            match desired_paths.get(&key) {
-                Some(desired) if desired == &path => continue,
-                _ if kept_dirs.contains(&ownership_key(&path, &mut memo)) => log::info!(
-                    "Keeping {}: another agent still deploys it; dropping {}'s record only",
-                    path.display(),
-                    target.tool
-                ),
-                // Still deployed to this tool under the new preset, only
-                // somewhere else: the old path is abandoned, not removed by
-                // the user.
-                Some(_) => release_abandoned_target(&path, &target.mode, &target.tool),
-                None => {
-                    sync_engine::remove_recorded_deployment_or_warn(
-                        &path,
-                        &target.mode,
-                        library_source(store, skill_id).as_deref(),
-                    );
-                }
-            }
-            if let Err(e) = store.delete_target(skill_id, &target.tool) {
-                log::warn!(
-                    "Failed to delete target record for skill {skill_id}, tool {}: {e}",
-                    target.tool
-                );
-            }
+    // Split the records into those that stay and those that go. Paths are
+    // compared as `ownership_key`s, since agents can share a skills directory
+    // under different spellings. A directory a staying record names is still
+    // deployed (a disabled agent keeps its records, and its neighbour may
+    // share them), so a leaving record there drops only itself. Only records
+    // count: where the new targets will deploy is no reason to leave the old
+    // content in place, and the deploy that follows would refuse it.
+    let mut memo = HashMap::new();
+    let mut kept_dirs = HashSet::new();
+    let mut leaving = Vec::new();
+    for target in store.get_all_targets().map_err(AppError::db)? {
+        let path = PathBuf::from(&target.target_path);
+        let dir = ownership_key(&path, &mut memo);
+        let desired = desired_paths.get(&(target.skill_id.clone(), target.tool.clone()));
+        let stays = !old_skill_ids.contains(&target.skill_id)
+            || desired.is_some_and(|desired| ownership_key(desired, &mut memo) == dir);
+        if stays {
+            kept_dirs.insert(dir);
+        } else {
+            leaving.push((target, path, dir, desired.is_some()));
+        }
+    }
+
+    for (target, path, dir, still_deployed_elsewhere) in leaving {
+        let skill_id = &target.skill_id;
+        if kept_dirs.contains(&dir) {
+            log::info!(
+                "Keeping {}: another record still deploys it; dropping {}'s record only",
+                path.display(),
+                target.tool
+            );
+        } else if still_deployed_elsewhere {
+            // Still deployed to this tool under the new preset, only
+            // somewhere else: the old path is abandoned, not removed by the
+            // user.
+            release_abandoned_target(&path, &target.mode, &target.tool);
+        } else {
+            sync_engine::remove_recorded_deployment_or_warn(
+                &path,
+                &target.mode,
+                library_source(store, skill_id).as_deref(),
+            );
+        }
+        if let Err(e) = store.delete_target(skill_id, &target.tool) {
+            log::warn!(
+                "Failed to delete target record for skill {skill_id}, tool {}: {e}",
+                target.tool
+            );
         }
     }
 
@@ -1240,6 +1253,44 @@ pub fn deploy_skill_to_enabled_agents(store: &SkillStore, skill_id: &str) -> Res
         }
     }
     Ok(())
+}
+
+/// The enabled, installed agents that do not have the skill's current content,
+/// judged the way `deploy_skill_to_enabled_agents` decides what to skip. A
+/// redeploy that failed leaves the old record behind; its hash no longer
+/// matches the library, so that agent is counted here.
+pub fn agents_without_current_deployment(
+    store: &SkillStore,
+    skill_id: &str,
+) -> Result<Vec<String>, AppError> {
+    let adapters = tool_adapters::enabled_installed_adapters(store);
+    let Some(skill) = store.get_skill_by_id(skill_id).map_err(AppError::db)? else {
+        return Ok(adapters.into_iter().map(|adapter| adapter.key).collect());
+    };
+    let configured_mode = store.get_setting("sync_mode").map_err(AppError::db)?;
+    let source = PathBuf::from(&skill.central_path);
+    let target_name = sync_engine::target_dir_name(&source, &skill.name);
+    let targets = store
+        .get_targets_for_skill(skill_id)
+        .map_err(AppError::db)?;
+    Ok(adapters
+        .into_iter()
+        .filter(|adapter| {
+            let target = deployment_target(adapter, &target_name, skill_id, &targets);
+            let record = targets
+                .iter()
+                .find(|row| row.tool == adapter.key && PathBuf::from(&row.target_path) == target);
+            let mode = sync_engine::sync_mode_for_tool(&adapter.key, configured_mode.as_deref());
+            !recorded_target_is_current(
+                record,
+                &source,
+                &target,
+                mode,
+                skill.content_hash.as_deref(),
+            )
+        })
+        .map(|adapter| adapter.key)
+        .collect())
 }
 
 /// Give an empty library a preset to add skills to ("Default"). This is all a

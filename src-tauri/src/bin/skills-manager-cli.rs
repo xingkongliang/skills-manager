@@ -1870,23 +1870,16 @@ fn run_install(
 
 /// What `install --sync` actually deployed, read back rather than assumed: a
 /// target can be refused (`TARGET_CONFLICT`) or fail while the install
-/// stands. Synced means every enabled agent has the skill, and there is one.
+/// stands, and a reinstall's failed redeploy leaves the old record behind.
+/// Synced means every enabled agent has the current content, and there is one.
 fn deployment_after_install(
     store: &SkillStore,
     skill_id: &str,
 ) -> anyhow::Result<(bool, Vec<String>)> {
-    let deployed: std::collections::HashSet<String> = store
-        .get_targets_for_skill(skill_id)?
-        .into_iter()
-        .map(|target| target.tool)
-        .collect();
-    let agents = tool_adapters::enabled_installed_adapters(store);
-    let missing: Vec<String> = agents
-        .iter()
-        .filter(|adapter| !deployed.contains(&adapter.key))
-        .map(|adapter| adapter.key.clone())
-        .collect();
-    Ok((!agents.is_empty() && missing.is_empty(), missing))
+    let missing = scenario_service::agents_without_current_deployment(store, skill_id)
+        .map_err(map_app_err)?;
+    let any_agent = !tool_adapters::enabled_installed_adapters(store).is_empty();
+    Ok((any_agent && missing.is_empty(), missing))
 }
 
 /// A source with no skill, or several, where `skills install` takes exactly
@@ -4747,6 +4740,26 @@ mod tests {
     fn install_sync_reports_what_was_actually_deployed() {
         let tmp = tempdir().unwrap();
         let (store, root) = sync_mode_fixture(tmp.path(), "copy");
+        let set_library_hash = |hash: &str| {
+            let skill = store.get_skill_by_id("skill-demo").unwrap().unwrap();
+            store
+                .update_skill_after_reinstall(
+                    &skill.id,
+                    &skill.name,
+                    skill.description.as_deref(),
+                    &skill.source_type,
+                    skill.source_ref.as_deref(),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(hash),
+                    &skill.update_status,
+                )
+                .unwrap();
+        };
+        set_library_hash("v1");
         // An unmanaged folder where the deploy would go: refused.
         fs::create_dir_all(root.join("demo")).unwrap();
         let _ =
@@ -4762,6 +4775,14 @@ mod tests {
         assert_eq!(
             deployment_after_install(&store, "skill-demo").unwrap(),
             (true, Vec::new())
+        );
+
+        // A reinstall with new content whose redeploy did not land keeps the
+        // old record, which still names the agent.
+        set_library_hash("v2");
+        assert_eq!(
+            deployment_after_install(&store, "skill-demo").unwrap(),
+            (false, vec!["test_agent".to_string()])
         );
     }
 
