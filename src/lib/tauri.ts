@@ -449,19 +449,24 @@ export const deleteTag = (name: string) =>
 export const syncSkillToTool = (skillId: string, tool: string) =>
   invoke<void>("sync_skill_to_tool", { skillId, tool });
 
-export const unsyncSkillFromTool = (skillId: string, tool: string) =>
-  invoke<void>("unsync_skill_from_tool", { skillId, tool });
+/** Refused with a `target_conflict` when the agent's copy holds content the
+ *  library lacks; `force` deletes it anyway (see `useEditedCopyOffer`). */
+export const unsyncSkillFromTool = (skillId: string, tool: string, force = false) =>
+  invoke<void>("unsync_skill_from_tool", { skillId, tool, force });
 
 export const getSkillToolToggles = (skillId: string, presetId: string) =>
   invoke<SkillToolToggle[]>("get_skill_tool_toggles", { skillId, presetId });
 
+/** Turning a toggle off is refused like `unsyncSkillFromTool`; `force` is its
+ *  "delete anyway". */
 export const setSkillToolToggle = (
   skillId: string,
   presetId: string,
   tool: string,
-  enabled: boolean
+  enabled: boolean,
+  force = false
 ) =>
-  invoke<void>("set_skill_tool_toggle", { skillId, presetId, tool, enabled });
+  invoke<void>("set_skill_tool_toggle", { skillId, presetId, tool, enabled, force });
 
 // ── Scan ──
 

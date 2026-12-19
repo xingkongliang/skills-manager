@@ -34,6 +34,7 @@ import { cn } from "../utils";
 import { useApp } from "../context/AppContext";
 import { useSkillViewMode } from "../hooks/useSkillViewMode";
 import { useMultiSelect } from "../hooks/useMultiSelect";
+import { useEditedCopyOffer } from "../hooks/useEditedCopyOffer";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { TagRenameDialog } from "../components/TagRenameDialog";
 import { SkillDetailPanel } from "../components/SkillDetailPanel";
@@ -200,6 +201,7 @@ export function MySkills() {
   const [toolToggles, setToolToggles] = useState<SkillToolToggle[] | null>(null);
   const [togglingToolKey, setTogglingToolKey] = useState<string | null>(null);
   const [togglingTarget, setTogglingTarget] = useState<{ skillId: string; tool: string } | null>(null);
+  const { attempt: attemptRemoval, dialog: editedCopyDialog } = useEditedCopyOffer();
   const [gitStatus, setGitStatus] = useState<GitBackupStatus | null>(null);
   const [gitRemoteConfig, setGitRemoteConfig] = useState("");
   const [tagEditSkillId, setTagEditSkillId] = useState<string | null>(null);
@@ -582,8 +584,9 @@ export function MySkills() {
   const handleToggleSkillTool = async (toolKey: string, enabled: boolean) => {
     if (!selectedSkill || !viewedPreset) return;
     setTogglingToolKey(toolKey);
-    try {
-      await api.setSkillToolToggle(selectedSkill.id, viewedPreset.id, toolKey, enabled);
+    const skillId = selectedSkill.id;
+    const presetId = viewedPreset.id;
+    const toggled = async () => {
       const displayName = getToolDisplayName(toolKey, tools);
       toast.success(
         enabled
@@ -592,9 +595,20 @@ export function MySkills() {
       );
       const [, toggles] = await Promise.all([
         refreshManagedSkills(),
-        api.getSkillToolToggles(selectedSkill.id, viewedPreset.id),
+        api.getSkillToolToggles(skillId, presetId),
       ]);
       setToolToggles(toggles);
+    };
+    try {
+      if (enabled) {
+        await api.setSkillToolToggle(skillId, presetId, toolKey, true);
+        await toggled();
+      } else {
+        await attemptRemoval(
+          (force) => api.setSkillToolToggle(skillId, presetId, toolKey, false, force),
+          toggled
+        );
+      }
     } catch (error: unknown) {
       toast.error(getErrorMessage(error, t("common.error")));
       await refreshManagedSkills();
@@ -612,11 +626,16 @@ export function MySkills() {
         if (enabled) {
           await api.syncSkillToTool(skill.id, toolKey);
           toast.success(t("mySkills.targetInstalled", { name: skill.name, agent: displayName }));
+          await refreshManagedSkills();
         } else {
-          await api.unsyncSkillFromTool(skill.id, toolKey);
-          toast.success(t("mySkills.targetUninstalled", { name: skill.name, agent: displayName }));
+          await attemptRemoval(
+            (force) => api.unsyncSkillFromTool(skill.id, toolKey, force),
+            async () => {
+              toast.success(t("mySkills.targetUninstalled", { name: skill.name, agent: displayName }));
+              await refreshManagedSkills();
+            }
+          );
         }
-        await refreshManagedSkills();
       } catch (error: unknown) {
         toast.error(getErrorMessage(error, t("common.error")));
         await refreshManagedSkills();
@@ -624,7 +643,7 @@ export function MySkills() {
         setTogglingTarget(null);
       }
     },
-    [togglingTarget, tools, t, refreshManagedSkills]
+    [togglingTarget, tools, t, refreshManagedSkills, attemptRemoval]
   );
 
   const scheduleRefreshAfterDelete = useCallback(() => {
@@ -2092,6 +2111,7 @@ export function MySkills() {
         onClose={() => setBatchSyncDialogOpen(false)}
         onApply={handleBatchSyncAgents}
       />
+      {editedCopyDialog}
     </div>
   );
 }

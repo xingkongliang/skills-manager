@@ -555,6 +555,205 @@ pub fn matches_recorded_deployment(target: &Path, recorded_mode: &str) -> Result
     Ok(policy.permits(state))
 }
 
+/// Whether removing what a `skill_targets` row points at would destroy only
+/// what we put there: the object still has the recorded type and, when it is
+/// a copy, it still holds exactly the library's content (see
+/// [`copy_is_unedited`]). `source` is the skill's library directory; without
+/// it a copy cannot be vouched for.
+pub fn is_removable_deployment(
+    target: &Path,
+    recorded_mode: &str,
+    source: Option<&Path>,
+) -> Result<bool> {
+    Ok(matches_recorded_deployment(target, recorded_mode)?
+        && !is_edited_copy(target, recorded_mode, source)?)
+}
+
+/// Whether `target` is a copy the user has written into: the row says `copy`,
+/// a real directory is there, and it differs from the library (see
+/// [`copy_is_unedited`]). `source` is the skill's library directory; without
+/// it a copy cannot be vouched for, so it counts as edited.
+pub fn is_edited_copy(target: &Path, recorded_mode: &str, source: Option<&Path>) -> Result<bool> {
+    if recorded_mode != "copy" || classify_target(target, None)? != TargetState::RealDir {
+        return Ok(false);
+    }
+    match source {
+        Some(source) => Ok(!copy_is_unedited(target, source)?),
+        None => Ok(true),
+    }
+}
+
+/// Row-driven removal for an undeploy. Like [`remove_recorded_target`], except
+/// that a copy is removed only while [`is_removable_deployment`] holds. A copy
+/// the user has written into stays where it is and `Ok(false)` tells the
+/// caller to drop the record only, as for a link the user replaced (#363).
+///
+/// An undeploy the user asked for refuses such a copy up front
+/// (`scenario_service::refuse_edited_copies`), so this keeping it is for the
+/// automatic paths (disabling an agent, switching presets) and for a copy
+/// edited after that check.
+pub fn remove_recorded_deployment(
+    target: &Path,
+    recorded_mode: &str,
+    source: Option<&Path>,
+) -> Result<bool> {
+    if is_edited_copy(target, recorded_mode, source)? {
+        log::warn!(
+            "Preserving {}: the copy differs from the library and may hold edits",
+            target.display()
+        );
+        return Ok(false);
+    }
+    remove_recorded_target(target, recorded_mode)
+}
+
+/// The user has been shown this copy and said it can go: remove it even if it
+/// holds edits. Never when it is a library directory ([`is_library_dir`]):
+/// that is no copy, whatever the record says, and `Ok(false)` keeps it.
+pub fn remove_recorded_deployment_anyway(
+    target: &Path,
+    recorded_mode: &str,
+    source: Option<&Path>,
+) -> Result<bool> {
+    if is_library_dir(target, recorded_mode, source)? {
+        log::warn!(
+            "Keeping {}: it is in the library, not a copy of it",
+            target.display()
+        );
+        return Ok(false);
+    }
+    remove_recorded_target(target, recorded_mode)
+}
+
+/// Whether a recorded copy at `target` is, or holds, a library directory: the
+/// agent folder was linked into the library after the copy was recorded.
+/// Checked against the skill's own `source` and against the whole library, so
+/// it still holds when the skill is unknown. A directory that is not on disk
+/// cannot be the target, so a skill whose library copy is gone is no reason
+/// to keep its agent copy.
+pub fn is_library_dir(target: &Path, recorded_mode: &str, source: Option<&Path>) -> Result<bool> {
+    if recorded_mode != "copy" || classify_target(target, None)? != TargetState::RealDir {
+        return Ok(false);
+    }
+    let library = crate::core::central_repo::skills_dir();
+    for dir in source.into_iter().chain([library.as_path()]) {
+        if dir.try_exists()? && overlaps(target, dir)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn overlaps(a: &Path, b: &Path) -> Result<bool> {
+    let a = a.canonicalize()?;
+    let b = b.canonicalize()?;
+    Ok(a.starts_with(&b) || b.starts_with(&a))
+}
+
+/// [`remove_recorded_deployment`] for callers that only log failures.
+pub fn remove_recorded_deployment_or_warn(
+    target: &Path,
+    recorded_mode: &str,
+    source: Option<&Path>,
+) -> bool {
+    match remove_recorded_deployment(target, recorded_mode, source) {
+        Ok(true) => true,
+        Ok(false) => {
+            log::warn!(
+                "Preserving {}: no longer matches its recorded {recorded_mode} deployment; \
+                 removing the record only",
+                target.display()
+            );
+            false
+        }
+        Err(e) => {
+            log::warn!("Failed to remove sync target {}: {e}", target.display());
+            false
+        }
+    }
+}
+
+/// Whether the copy at `target` holds exactly what [`copy_dir_recursive`]
+/// writes from `source`: the same names, kinds, bytes and (on Unix) execute
+/// bits, skipping only the `.git` directories of the source, which the copy
+/// skips too.
+///
+/// Stricter than `content_hash` on purpose. The hash skips `.gitignore` and
+/// caches, so equal hashes do not prove a copy is unedited (#593). Here a
+/// changed `.gitignore`, a file added anywhere and a link inside the copy (the
+/// copy never writes one) all count as edits. An unreadable entry is an error.
+///
+/// Never `true` when the comparison could be with the copy itself: `target`
+/// and `source` overlap (an agent folder linked into the library), or a link
+/// in the source points into `target`. A link to a directory in the source
+/// counts as an edit too, since the copy cannot have come from it.
+pub fn copy_is_unedited(target: &Path, source: &Path) -> Result<bool> {
+    if overlaps(target, source)? {
+        return Ok(false);
+    }
+    copy_matches(target, source, &target.canonicalize()?)
+}
+
+fn copy_matches(target: &Path, source: &Path, target_root: &Path) -> Result<bool> {
+    let mut expected = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() && entry.file_name() == ".git" {
+            continue;
+        }
+        expected.insert(entry.file_name(), entry.path());
+    }
+
+    let mut seen = 0usize;
+    for entry in std::fs::read_dir(target)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let Some(source_path) = expected.get(&entry.file_name()) else {
+            return Ok(false);
+        };
+        // The copy follows a link to a file, so compare against the pointee,
+        // unless that is this very copy.
+        let source_meta = std::fs::metadata(source_path)?;
+        if std::fs::symlink_metadata(source_path)?
+            .file_type()
+            .is_symlink()
+            && (source_meta.is_dir() || source_path.canonicalize()?.starts_with(target_root))
+        {
+            return Ok(false);
+        }
+        let same = if kind.is_symlink() {
+            false
+        } else if kind.is_dir() {
+            source_meta.is_dir() && copy_matches(&entry.path(), source_path, target_root)?
+        } else if kind.is_file() {
+            let target_meta = entry.metadata()?;
+            source_meta.is_file()
+                && source_meta.len() == target_meta.len()
+                && same_execute_bits(&source_meta, &target_meta)
+                && std::fs::read(entry.path())? == std::fs::read(source_path)?
+        } else {
+            false
+        };
+        if !same {
+            return Ok(false);
+        }
+        seen += 1;
+    }
+    Ok(seen == expected.len())
+}
+
+/// The copy keeps permissions, so `chmod +x` on a copied script is an edit.
+#[cfg(unix)]
+fn same_execute_bits(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    a.permissions().mode() & 0o111 == b.permissions().mode() & 0o111
+}
+
+#[cfg(not(unix))]
+fn same_execute_bits(_: &std::fs::Metadata, _: &std::fs::Metadata) -> bool {
+    true
+}
+
 /// Unlink a symlink (or, on Windows, a directory symlink / junction) without
 /// following it.
 fn remove_link(target: &Path) -> Result<()> {
@@ -1115,6 +1314,150 @@ mod tests {
         // A copy row does authorize removing its own directory.
         assert!(remove_recorded_target(&path, "copy").unwrap());
         assert!(!path.exists());
+    }
+
+    /// A library skill and a fresh copy of it, the way copy mode writes one.
+    fn library_and_copy() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let tmp = tempdir().unwrap();
+        let source = tmp.path().join("library/demo");
+        fs::create_dir_all(source.join("scripts")).unwrap();
+        fs::write(source.join("SKILL.md"), "---\nname: demo\n---\n").unwrap();
+        fs::write(source.join(".gitignore"), "*.log\n").unwrap();
+        fs::write(source.join("scripts/run.sh"), "echo hi\n").unwrap();
+        fs::create_dir_all(source.join(".git")).unwrap();
+        fs::write(source.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let target = tmp.path().join("agent/demo");
+        copy_dir_recursive(&source, &target).unwrap();
+        (tmp, source, target)
+    }
+
+    #[test]
+    fn a_fresh_copy_is_unedited_and_the_source_git_dir_is_ignored() {
+        let (_tmp, source, target) = library_and_copy();
+        assert!(!target.join(".git").exists(), "the copy skips .git");
+        assert!(copy_is_unedited(&target, &source).unwrap());
+    }
+
+    /// Every edit the user can make in a copy, including the ones
+    /// `content_hash` cannot see (#593).
+    #[test]
+    fn any_edit_makes_a_copy_edited() {
+        type Edit = fn(&Path);
+        let edits: [(&str, Edit); 7] = [
+            ("changed SKILL.md", |t| {
+                fs::write(t.join("SKILL.md"), "mine").unwrap()
+            }),
+            ("changed .gitignore", |t| {
+                fs::write(t.join(".gitignore"), "*.tmp\n").unwrap()
+            }),
+            ("added a file", |t| {
+                fs::write(t.join("notes.md"), "mine").unwrap()
+            }),
+            ("added a cache file", |t| {
+                fs::create_dir_all(t.join("__pycache__")).unwrap();
+                fs::write(t.join("__pycache__/x.pyc"), "bytes").unwrap();
+            }),
+            ("removed a file", |t| {
+                fs::remove_file(t.join("scripts/run.sh")).unwrap()
+            }),
+            ("added a .git dir", |t| {
+                fs::create_dir_all(t.join(".git")).unwrap()
+            }),
+            ("same size, other bytes", |t| {
+                fs::write(t.join("scripts/run.sh"), "echo ho\n").unwrap()
+            }),
+        ];
+        for (name, edit) in edits {
+            let (_tmp, source, target) = library_and_copy();
+            edit(&target);
+            assert!(!copy_is_unedited(&target, &source).unwrap(), "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_inside_a_copy_is_an_edit() {
+        let (_tmp, source, target) = library_and_copy();
+        fs::remove_file(target.join("scripts/run.sh")).unwrap();
+        std::os::unix::fs::symlink(source.join("scripts/run.sh"), target.join("scripts/run.sh"))
+            .unwrap();
+        assert!(!copy_is_unedited(&target, &source).unwrap());
+    }
+
+    /// The copy keeps permissions and `content_hash` counts execute bits, so
+    /// `chmod +x` with the same bytes is an edit.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_execute_bit_is_an_edit() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_tmp, source, target) = library_and_copy();
+        let script = target.join("scripts/run.sh");
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!copy_is_unedited(&target, &source).unwrap());
+    }
+
+    /// A link in the library that points into the copy would compare the copy
+    /// with itself and call any edit there unedited.
+    #[cfg(unix)]
+    #[test]
+    fn a_library_link_into_the_copy_is_never_unedited() {
+        let (_tmp, source, target) = library_and_copy();
+        fs::write(target.join("scripts/run.sh"), "echo mine\n").unwrap();
+        fs::remove_file(source.join("scripts/run.sh")).unwrap();
+        std::os::unix::fs::symlink(target.join("scripts/run.sh"), source.join("scripts/run.sh"))
+            .unwrap();
+        assert!(!copy_is_unedited(&target, &source).unwrap());
+
+        let (_tmp, source, target) = library_and_copy();
+        fs::remove_dir_all(source.join("scripts")).unwrap();
+        std::os::unix::fs::symlink(target.join("scripts"), source.join("scripts")).unwrap();
+        assert!(!copy_is_unedited(&target, &source).unwrap());
+    }
+
+    /// The agent folder was linked into the library after the copy was
+    /// recorded: the "copy" is the library's own directory. Comparing it with
+    /// itself said unedited and undeploying deleted the skill from the
+    /// library. Neither undeploy nor "delete anyway" may touch it.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_that_is_the_library_itself_is_never_removed() {
+        let (tmp, source, _) = library_and_copy();
+        let agent_dir = tmp.path().join("linked-agent");
+        std::os::unix::fs::symlink(tmp.path().join("library"), &agent_dir).unwrap();
+        let target = agent_dir.join("demo");
+        assert_eq!(
+            classify_target(&target, None).unwrap(),
+            TargetState::RealDir
+        );
+
+        assert!(!copy_is_unedited(&target, &source).unwrap());
+        assert!(!remove_recorded_deployment(&target, "copy", Some(&source)).unwrap());
+        assert!(!remove_recorded_deployment_anyway(&target, "copy", Some(&source)).unwrap());
+        assert!(
+            source.join("SKILL.md").is_file(),
+            "the library lost the skill"
+        );
+    }
+
+    #[test]
+    fn undeploy_keeps_an_edited_copy_and_removes_an_unedited_one() {
+        let (_tmp, source, target) = library_and_copy();
+        fs::write(target.join(".gitignore"), "edited\n").unwrap();
+        assert!(!is_removable_deployment(&target, "copy", Some(&source)).unwrap());
+        assert!(!remove_recorded_deployment(&target, "copy", Some(&source)).unwrap());
+        assert_eq!(
+            fs::read_to_string(target.join(".gitignore")).unwrap(),
+            "edited\n"
+        );
+
+        // Without a library to compare against, nothing vouches for the copy.
+        fs::write(target.join(".gitignore"), "*.log\n").unwrap();
+        assert!(!remove_recorded_deployment(&target, "copy", None).unwrap());
+        assert!(target.exists());
+
+        assert!(is_removable_deployment(&target, "copy", Some(&source)).unwrap());
+        assert!(remove_recorded_deployment(&target, "copy", Some(&source)).unwrap());
+        assert!(!target.exists());
     }
 
     #[cfg(unix)]

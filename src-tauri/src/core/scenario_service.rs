@@ -256,9 +256,121 @@ pub fn resync_targets_to_sync_mode(store: &SkillStore) -> Result<usize, AppError
     Ok(stale.len())
 }
 
+/// Why an undeploy refused a copy. The `manage-skills` skill tells agents
+/// what to do about a reason starting this way.
+pub const EDITED_COPY_REASON: &str =
+    "has content not in the library (it was edited, or holds files or links the library copy lacks)";
+
+/// An undeploy the user asked for (`skill_ids × tool_keys`) must not delete a
+/// copy that holds content the library lacks (see
+/// [`sync_engine::is_edited_copy`]). This lists those copies, so the caller
+/// can refuse with nothing changed and let the user decide. Paths another
+/// remaining row still uses are skipped: nothing is deleted there. A copy
+/// that cannot be compared is listed too.
+pub fn edited_copy_conflicts(
+    store: &SkillStore,
+    skill_ids: &[String],
+    tool_keys: &[String],
+) -> Result<Vec<TargetConflictDetail>, AppError> {
+    let (doomed, survivors): (Vec<_>, Vec<_>) = store
+        .get_all_targets()
+        .map_err(AppError::db)?
+        .into_iter()
+        .partition(|t| skill_ids.contains(&t.skill_id) && tool_keys.contains(&t.tool));
+    let mut memo = HashMap::new();
+    let still_used: HashSet<PathBuf> = survivors
+        .iter()
+        .map(|t| ownership_key(Path::new(&t.target_path), &mut memo))
+        .collect();
+
+    // Rows of one path decide together, as in `apply_remove`.
+    let mut by_path: Vec<(PathBuf, Vec<&str>, Vec<&str>)> = Vec::new();
+    for row in &doomed {
+        let path = PathBuf::from(&row.target_path);
+        match by_path.iter_mut().find(|(p, _, _)| *p == path) {
+            Some((_, modes, ids)) => {
+                modes.push(&row.mode);
+                ids.push(&row.skill_id);
+            }
+            None => by_path.push((path, vec![&row.mode], vec![&row.skill_id])),
+        }
+    }
+
+    let mut conflicts = Vec::new();
+    for (path, mut modes, mut ids) in by_path {
+        modes.sort_unstable();
+        modes.dedup();
+        // Conflicting records keep the object anyway, and only a copy can
+        // hold edits.
+        if modes != ["copy"] || still_used.contains(&ownership_key(&path, &mut memo)) {
+            continue;
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        let source = match ids.as_slice() {
+            [id] => library_source(store, id),
+            _ => None,
+        };
+        let reason = match sync_engine::is_edited_copy(&path, "copy", source.as_deref()) {
+            Ok(false) => continue,
+            Ok(true) => EDITED_COPY_REASON.to_string(),
+            Err(e) => format!("cannot be compared with the library ({e})"),
+        };
+        conflicts.push(TargetConflictDetail {
+            path: path.to_string_lossy().to_string(),
+            reason,
+        });
+    }
+    Ok(conflicts)
+}
+
+/// Refuse an undeploy the user asked for when it would delete a copy holding
+/// content the library lacks. Runs before anything changes, preset toggles
+/// included, so a refusal leaves nothing for the next launch to act on.
+pub fn refuse_edited_copies(
+    store: &SkillStore,
+    skill_ids: &[String],
+    tool_keys: &[String],
+) -> Result<(), AppError> {
+    let conflicts = edited_copy_conflicts(store, skill_ids, tool_keys)?;
+    if conflicts.is_empty() {
+        return Ok(());
+    }
+    let summary = format!(
+        "Refusing to undeploy: {} {} content not in the library. Nothing was changed. {}",
+        conflicts.len(),
+        if conflicts.len() == 1 {
+            "copy in an agent folder holds"
+        } else {
+            "copies in agent folders hold"
+        },
+        conflicts
+            .iter()
+            .map(|c| format!("{} {}", c.path, c.reason))
+            .collect::<Vec<_>>()
+            .join("; ")
+    );
+    Err(AppError::target_conflict(summary, conflicts))
+}
+
+/// The library directory a copy of `skill_id` is compared with before an
+/// undeploy removes it. `None` (unknown skill, read error) keeps the copy.
+pub fn library_source(store: &SkillStore, skill_id: &str) -> Option<PathBuf> {
+    match store.get_skill_by_id(skill_id) {
+        Ok(Some(skill)) => Some(PathBuf::from(skill.central_path)),
+        Ok(None) => None,
+        Err(e) => {
+            log::warn!("Cannot read skill {skill_id} to check its deployed copy: {e}");
+            None
+        }
+    }
+}
+
 /// Remove a recorded deployment, keeping (and reporting) anything that no
-/// longer matches the record. Every row-driven removal in this module goes
-/// through here so none of them can fall back to "delete whatever is there".
+/// longer matches the record. Row-driven removals in this module go through
+/// here or, where a copy may hold edits, through
+/// [`sync_engine::remove_recorded_deployment`], so none of them can fall back
+/// to "delete whatever is there".
 fn remove_recorded_or_warn(path: &Path, recorded_mode: &str) -> bool {
     match sync_engine::remove_recorded_target(path, recorded_mode) {
         Ok(removed) => {
@@ -962,7 +1074,11 @@ pub fn unsync_obsolete_scenario_targets(
                 // the user.
                 Some(_) => release_abandoned_target(&path, &target.mode, &target.tool),
                 None => {
-                    remove_recorded_or_warn(&path, &target.mode);
+                    sync_engine::remove_recorded_deployment_or_warn(
+                        &path,
+                        &target.mode,
+                        library_source(store, skill_id).as_deref(),
+                    );
                 }
             }
             if let Err(e) = store.delete_target(skill_id, &target.tool) {
@@ -986,7 +1102,11 @@ pub fn unsync_scenario_skills(store: &SkillStore, scenario_id: &str) -> Result<(
         let targets = store.get_targets_for_skill(skill_id).unwrap_or_default();
         for target in &targets {
             let path = PathBuf::from(&target.target_path);
-            remove_recorded_or_warn(&path, &target.mode);
+            sync_engine::remove_recorded_deployment_or_warn(
+                &path,
+                &target.mode,
+                library_source(store, skill_id).as_deref(),
+            );
             if let Err(e) = store.delete_target(skill_id, &target.tool) {
                 log::warn!(
                     "Failed to delete target record for skill {skill_id}, tool {}: {e}",
@@ -1433,7 +1553,12 @@ pub fn sync_single_skill_to_tool(
 #[derive(Debug, Clone, Copy)]
 pub enum BatchApplyMode {
     Add,
+    /// Refused with nothing changed if it would delete a copy holding content
+    /// the library lacks ([`refuse_edited_copies`]).
     Remove,
+    /// Remove, deleting such copies too. Only once the user has been shown
+    /// them and said they can go (the CLI's `--force`).
+    ForceRemove,
 }
 
 /// Record a deploy or removal of `skill_ids × tool_keys` in the active
@@ -1502,11 +1627,15 @@ pub fn apply_skills_to_tools(
         return Ok(());
     }
 
+    if matches!(mode, BatchApplyMode::Remove) {
+        refuse_edited_copies(store, skill_ids, tool_keys)?;
+    }
     let add = matches!(mode, BatchApplyMode::Add);
     set_active_preset_tool_toggles(store, skill_ids, tool_keys, add)?;
     match mode {
         BatchApplyMode::Add => apply_add(store, skill_ids, tool_keys, false),
-        BatchApplyMode::Remove => apply_remove(store, skill_ids, tool_keys),
+        BatchApplyMode::Remove => apply_remove(store, skill_ids, tool_keys, false),
+        BatchApplyMode::ForceRemove => apply_remove(store, skill_ids, tool_keys, true),
     }
 }
 
@@ -1753,10 +1882,13 @@ fn apply_add(
     Ok(())
 }
 
+/// `force` deletes copies that hold content the library lacks; without it the
+/// caller has already refused them, and one edited since is kept.
 fn apply_remove(
     store: &SkillStore,
     skill_ids: &[String],
     tool_keys: &[String],
+    force: bool,
 ) -> Result<(), AppError> {
     let tool_set: HashSet<&String> = tool_keys.iter().collect();
 
@@ -1823,21 +1955,24 @@ fn apply_remove(
     // ambiguous evidence has to preserve. (Taking whichever mode happens to
     // match would let a stale `copy` row authorize deleting a user directory
     // that replaced our symlink.)
-    let mut candidates: Vec<(&PathBuf, Vec<&String>)> = Vec::new();
+    let mut candidates: Vec<(&PathBuf, Vec<&String>, Vec<&String>)> = Vec::new();
     let mut seen: HashMap<&PathBuf, usize> = HashMap::new();
-    for (_, _, path, mode) in &to_delete {
+    for (skill_id, _, path, mode) in &to_delete {
         match seen.get(path) {
-            Some(index) => candidates[*index].1.push(mode),
+            Some(index) => {
+                candidates[*index].1.push(mode);
+                candidates[*index].2.push(skill_id);
+            }
             None => {
                 seen.insert(path, candidates.len());
-                candidates.push((path, vec![mode]));
+                candidates.push((path, vec![mode], vec![skill_id]));
             }
         }
     }
 
     let mut removed = 0usize;
     let mut preserved = 0usize;
-    for (path, recorded_modes) in candidates {
+    for (path, recorded_modes, mut skill_ids) in candidates {
         if still_referenced.contains(&ownership_key(path, &mut key_memo)) {
             log::debug!(
                 "apply_skills_to_tools(Remove): keeping {} (still referenced by another target)",
@@ -1849,7 +1984,21 @@ fn apply_remove(
         modes.sort_unstable();
         modes.dedup();
         let outcome = match modes.as_slice() {
-            [single] => sync_engine::remove_recorded_target(path, single),
+            [single] => {
+                // A copy is compared with its skill's library directory; rows
+                // of different skills at one path vouch for no single source.
+                skill_ids.sort_unstable();
+                skill_ids.dedup();
+                let source = match skill_ids.as_slice() {
+                    [skill_id] => library_source(store, skill_id),
+                    _ => None,
+                };
+                if force {
+                    sync_engine::remove_recorded_deployment_anyway(path, single, source.as_deref())
+                } else {
+                    sync_engine::remove_recorded_deployment(path, single, source.as_deref())
+                }
+            }
             // Contradictory records: keep the object, drop the rows.
             _ => {
                 log::warn!(
