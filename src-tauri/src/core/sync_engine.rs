@@ -608,26 +608,40 @@ pub fn remove_recorded_deployment(
 }
 
 /// The user has been shown this copy and said it can go: remove it even if it
-/// holds edits. Never when it is, or holds, the skill's own library directory
-/// (an agent folder linked into the library): that is no copy, whatever the
-/// record says, and `Ok(false)` keeps it.
+/// holds edits. Never when it is a library directory ([`is_library_dir`]):
+/// that is no copy, whatever the record says, and `Ok(false)` keeps it.
 pub fn remove_recorded_deployment_anyway(
     target: &Path,
     recorded_mode: &str,
     source: Option<&Path>,
 ) -> Result<bool> {
-    if recorded_mode == "copy" && classify_target(target, None)? == TargetState::RealDir {
-        if let Some(source) = source {
-            if overlaps(target, source)? {
-                log::warn!(
-                    "Keeping {}: it is the library's own copy of the skill",
-                    target.display()
-                );
-                return Ok(false);
-            }
-        }
+    if is_library_dir(target, recorded_mode, source)? {
+        log::warn!(
+            "Keeping {}: it is in the library, not a copy of it",
+            target.display()
+        );
+        return Ok(false);
     }
     remove_recorded_target(target, recorded_mode)
+}
+
+/// Whether a recorded copy at `target` is, or holds, a library directory: the
+/// agent folder was linked into the library after the copy was recorded.
+/// Checked against the skill's own `source` and against the whole library, so
+/// it still holds when the skill is unknown. A directory that is not on disk
+/// cannot be the target, so a skill whose library copy is gone is no reason
+/// to keep its agent copy.
+pub fn is_library_dir(target: &Path, recorded_mode: &str, source: Option<&Path>) -> Result<bool> {
+    if recorded_mode != "copy" || classify_target(target, None)? != TargetState::RealDir {
+        return Ok(false);
+    }
+    let library = crate::core::central_repo::skills_dir();
+    for dir in source.into_iter().chain([library.as_path()]) {
+        if dir.try_exists()? && overlaps(target, dir)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn overlaps(a: &Path, b: &Path) -> Result<bool> {

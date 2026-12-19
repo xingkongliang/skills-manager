@@ -1324,6 +1324,37 @@ mod tests {
                 "{name} deleted the library's skill"
             );
         }
+
+        // Also when the skill is unknown, so there is no library directory of
+        // its own to compare with: the whole library is checked.
+        let deployed = unedited_copy();
+        fs::remove_dir_all(&deployed.old_base).unwrap();
+        std::os::unix::fs::symlink(central_repo::skills_dir(), &deployed.old_base).unwrap();
+        assert!(
+            !sync_engine::remove_recorded_deployment_anyway(&deployed.old_copy, "copy", None)
+                .unwrap()
+        );
+        assert!(central_repo::skills_dir()
+            .join("skill-a/SKILL.md")
+            .is_file());
+    }
+
+    /// The library's directory for the skill is gone, so the copy cannot be
+    /// compared: undeploy refuses, and "delete anyway" still deletes it.
+    #[test]
+    fn deleting_anyway_works_when_the_library_dir_is_gone() {
+        for (name, undeploy) in ASKED_UNDEPLOYS {
+            let deployed = edited_copy();
+            fs::remove_dir_all(central_repo::skills_dir().join("skill-a")).unwrap();
+
+            assert!(
+                undeploy(&deployed.store, false).is_err(),
+                "{name} was not refused"
+            );
+            undeploy(&deployed.store, true).unwrap();
+            assert!(!deployed.old_copy.exists(), "{name} left the copy");
+            assert!(!has_record(&deployed), "{name} kept the record");
+        }
     }
 
     #[test]

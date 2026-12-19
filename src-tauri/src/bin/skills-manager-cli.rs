@@ -1608,6 +1608,14 @@ fn verify_deployment_state(
                             let source = scenario_service::library_source(store, skill_id);
                             let ours = if forced {
                                 sync_engine::matches_recorded_deployment(path, &previous.mode)
+                                    .and_then(|matches| {
+                                        Ok(matches
+                                            && !sync_engine::is_library_dir(
+                                                path,
+                                                &previous.mode,
+                                                source.as_deref(),
+                                            )?)
+                                    })
                             } else {
                                 sync_engine::is_removable_deployment(
                                     path,
@@ -4531,6 +4539,30 @@ mod tests {
                 "{command}: an unedited copy needs no --force"
             );
         }
+    }
+
+    /// The agent folder was linked into the library after the copy was
+    /// recorded. `--force` keeps the library's directory, and the CLI reports
+    /// it as kept on purpose, not as a failed delete.
+    #[cfg(unix)]
+    #[test]
+    fn a_forced_undeploy_keeps_the_library_and_says_so() {
+        let tmp = tempdir().unwrap();
+        let (store, root) = sync_mode_fixture(tmp.path(), "copy");
+        let agents = ["test_agent".to_string()];
+        let run = |deploy: bool, force: bool| {
+            run_skill_deployment(&store, &["demo".to_string()], &agents, deploy, false, force)
+        };
+        run(true, false).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("central"), &root).unwrap();
+
+        let report = run(false, true).unwrap();
+        assert_eq!(
+            report.preserved,
+            vec![root.join("demo").to_string_lossy().to_string()]
+        );
+        assert!(tmp.path().join("central/demo/SKILL.md").is_file());
     }
 
     /// `--force` that fails to delete the copy is a failure, not a copy kept
