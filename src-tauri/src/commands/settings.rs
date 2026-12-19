@@ -16,6 +16,13 @@ pub struct AppUpdateInfo {
     pub release_url: String,
 }
 
+const APP_RELEASES_URL: &str = "https://github.com/xingkongliang/skills-manager/releases";
+/// The release asset `tauri-plugin-updater` already consumes. It is a plain
+/// file served by GitHub Releases, so it is not subject to the 60-requests-per-hour
+/// anonymous quota of `api.github.com`.
+const APP_LATEST_JSON_URL: &str =
+    "https://github.com/xingkongliang/skills-manager/releases/latest/download/latest.json";
+
 #[tauri::command]
 pub async fn get_settings(
     key: String,
@@ -170,6 +177,18 @@ pub async fn open_central_repo_folder() -> Result<(), AppError> {
     .await?
 }
 
+fn parse_latest_release(body: &serde_json::Value) -> Result<(String, String), AppError> {
+    let raw_version = body["version"]
+        .as_str()
+        .ok_or_else(|| AppError::network("No version in latest.json"))?;
+    let latest_version = raw_version
+        .strip_prefix('v')
+        .unwrap_or(raw_version)
+        .to_string();
+    let release_url = format!("{APP_RELEASES_URL}/tag/v{latest_version}");
+    Ok((latest_version, release_url))
+}
+
 #[tauri::command]
 pub async fn check_app_update(
     app: tauri::AppHandle,
@@ -181,21 +200,15 @@ pub async fn check_app_update(
         let client = skillssh_api::build_http_client(proxy_url.as_deref(), 15);
 
         let resp: serde_json::Value = client
-            .get("https://api.github.com/repos/xingkongliang/skills-manager/releases/latest")
+            .get(APP_LATEST_JSON_URL)
             .send()
             .map_err(|e| AppError::network(format!("Network error: {e}")))?
+            .error_for_status()
+            .map_err(|e| AppError::network(format!("Update endpoint returned an error: {e}")))?
             .json()
             .map_err(|e| AppError::network(format!("Failed to parse response: {e}")))?;
 
-        let tag = resp["tag_name"]
-            .as_str()
-            .ok_or_else(|| AppError::network("No tag_name in response"))?;
-        let latest_version = tag.strip_prefix('v').unwrap_or(tag).to_string();
-        let release_url = resp["html_url"]
-            .as_str()
-            .unwrap_or("https://github.com/xingkongliang/skills-manager/releases")
-            .to_string();
-
+        let (latest_version, release_url) = parse_latest_release(&resp)?;
         let has_update = version_gt(&latest_version, &current_version);
 
         Ok(AppUpdateInfo {
@@ -681,6 +694,37 @@ mod tests {
         let out = collapse_consecutive_repeats(log);
         assert_eq!(out.lines().count(), 3);
         assert!(!out.contains("repeated"));
+    }
+
+    #[test]
+    fn parse_latest_release_reads_version_and_builds_url() {
+        let body = serde_json::json!({ "version": "1.44.0" });
+        let (version, url) = parse_latest_release(&body).unwrap();
+        assert_eq!(version, "1.44.0");
+        assert_eq!(
+            url,
+            "https://github.com/xingkongliang/skills-manager/releases/tag/v1.44.0"
+        );
+    }
+
+    #[test]
+    fn parse_latest_release_accepts_v_prefix() {
+        let body = serde_json::json!({ "version": "v1.44.0" });
+        let (version, _) = parse_latest_release(&body).unwrap();
+        assert_eq!(version, "1.44.0");
+    }
+
+    #[test]
+    fn parse_latest_release_rejects_missing_version() {
+        let body = serde_json::json!({});
+        assert!(parse_latest_release(&body).is_err());
+    }
+
+    #[test]
+    fn version_gt_compares_semver() {
+        assert!(version_gt("1.46.1", "1.46.0"));
+        assert!(!version_gt("1.46.0", "1.46.0"));
+        assert!(!version_gt("1.45.9", "1.46.0"));
     }
 }
 
