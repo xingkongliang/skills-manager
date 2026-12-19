@@ -224,6 +224,14 @@
     "credentialsMigrated": "检测到备份地址中包含访问令牌，已将其转移至系统钥匙串，不再出现在任何文件中。",
     "restoreSafetyPoint": "恢复前的状态已保存为备份点 {{tag}}，可随时从历史中恢复。"
   },
+  "restoreDeploy": {
+    "title": "部署恢复的 Skill？",
+    "description": "恢复没有改动 Agent 目录。选择要添加的 Skill 和 Agent，Agent 已有的保持不变。也可以跳过，之后再部署。",
+    "skillsLabel": "要部署的 Skill",
+    "allSkills": "全部 Skill（{{count}}）",
+    "preset": "Preset {{name}}（{{count}}）",
+    "skip": "跳过"
+  },
   "firstRun": {
     "title": "全新开始，还是从备份恢复？",
     "subtitle": "你的技能库还是空的。如果你在其他设备上已有备份，粘贴备份仓库地址即可把所有技能同步过来。",
@@ -358,12 +366,8 @@
     "agentCount": "{{count}} 个 Agent",
     "ready": "已就绪",
     "standby": "待启用",
-    "agentToggleEnabled": "{{agent}} 已开启",
-    "agentToggleDisabled": "{{agent}} 已关闭",
     "agentToggleNotInstalled": "未安装",
     "agentToggleDisabledGlobally": "已在设置中禁用",
-    "agentTogglePendingSync": "待同步",
-    "agentTogglePendingSyncHint": "已在此 Preset 中启用，但还没有部署到这个 Agent。点击即部署。",
     "agentUnavailableCount": "{{count}} 个不可用",
     "updateStatus": {
       "unknown": "未知",

@@ -129,7 +129,7 @@ chosen ones one at a time: on GitHub, `<repo>/tree/<branch>/<path>`; locally,
 "$SM" skills deploy <skill> --agent claude_code --agent codex
 ```
 
-`--sync` and `--sync-preset` remain legacy shortcuts for the exclusive active-preset workflow.
+`--sync-preset <preset>` adds the skill to that preset and deploys it to the preset's agents, whether or not the preset is the legacy active one. `--sync` does the same for the legacy active preset. Both are legacy shortcuts; prefer the explicit deploy above.
 
 **Ref resolution** is deterministic, no path-existence guessing:
 1. Starts with `./`, `../`, `/`, or `~/` → local path
@@ -205,18 +205,20 @@ These commands change real managed deployments without deleting the central-libr
 
 `skills deploy` and `skills undeploy` always require at least one explicit `--agent`, whether the command names one skill or several. `skills status` also reports target rows left by a custom agent that is no longer registered, so stale deployments stay visible and can be cleaned with an explicit undeploy while the row exists.
 
-In copy mode, `skills undeploy` and `presets undeploy` remove a copy only while it still matches the library file for file. Otherwise the whole command, `--dry-run` included, is refused with `TARGET_CONFLICT` and nothing changes (see the reasons table above). `agents disable` does not refuse: it leaves such a copy in the agent folder and drops its record.
+In copy mode, `skills undeploy` and `presets undeploy` remove a copy only while it still matches the library file for file. Otherwise the whole command, `--dry-run` included, is refused with `TARGET_CONFLICT` and nothing changes (see the reasons table above). The legacy `presets apply` / `presets deactivate` do not refuse: they leave such a copy in the agent folder and drop its record.
 
-## Legacy exclusive sync
+## Legacy sync
+
+`skills sync` deploys a preset's skills to its agents and only adds: it removes nothing and does not change the legacy active preset. Prefer `presets deploy`.
 
 ```bash
-# Sync current active preset to all enabled agents
+# Deploy the legacy active preset to all enabled agents
 "$SM" skills sync
 
 # Preview the target list — safe, no writes
 "$SM" skills sync --dry-run
 
-# Switch the one legacy active preset, then sync
+# Deploy another preset as well (the active preset is not switched)
 "$SM" skills sync --preset "Web Dev"
 
 # Only sync to a single agent (useful when one agent's directory got out of sync)
@@ -342,7 +344,9 @@ Useful organization queries:
 "$SM" --json presets status <preset>
 ```
 
-`deploy/undeploy` are additive and match the app's Preset pills. Explicit `presets apply/deactivate` commands remain for the legacy exclusive active-preset model; do not use them for normal "turn this preset on/off" requests.
+`deploy/undeploy` are additive and match the app's Preset pills. Explicit `presets apply/deactivate` commands remain for the legacy exclusive active-preset model; do not use them for normal "turn this preset on/off" requests. `presets deactivate` of the active preset leaves no preset active (it no longer switches to another one); of any other preset, it removes only the skills the active preset does not deploy.
+
+Nothing replays a preset by itself: launching the app or the CLI, enabling an agent and restoring a backup deploy nothing. Only the explicit commands above write to agent folders.
 
 The no-`--agent` defaults intentionally differ: deploy targets all installed, enabled coding agents; undeploy discovers the preset's actual target rows and removes them even when an agent is now disabled, uninstalled, or no longer registered. Use the no-agent undeploy for "turn this preset off everywhere."
 
@@ -389,9 +393,9 @@ When sync misbehaves or a command errors in a confusing way:
 "$SM" agents disable claude_code
 ```
 
-`repo status` and `agents list` are read-only and are the first checks for "why isn't this skill showing up in Grok Build" questions. `agents disable` is a real mutation: it removes every managed deployment for that agent. `agents enable` makes the agent globally available again and re-syncs the legacy active preset, if one exists; use explicit skill or preset deployment afterward when the requested state is additive.
+`repo status` and `agents list` are read-only and are the first checks for "why isn't this skill showing up in Grok Build" questions. `agents enable` / `agents disable` only change whether the agent is offered for new deployments: enabling deploys nothing, disabling removes nothing. Changing an agent's path or removing a custom agent does not move or remove its deployments either.
 
-Use `agents disable <agent>` when the user wants the whole Agent integration turned off or wants every managed skill removed from it. If they only want one skill or preset removed while keeping the Agent available for future deployments, use `skills undeploy` or `presets undeploy` instead.
+To take skills away from an agent, use `skills undeploy` or `presets undeploy` (they work on a disabled agent too); to give it skills, use `skills deploy` or `presets deploy` after enabling it.
 
 ## Typical workflows
 

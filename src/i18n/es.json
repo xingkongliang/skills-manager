@@ -236,9 +236,7 @@
   "mySkills": {
     "addFirst": "Haz clic en \"Instalar skills\" para agregar skills a la biblioteca central",
     "agentCount": "{{count}} agentes",
-    "agentToggleDisabled": "{{agent}} deshabilitado",
     "agentToggleDisabledGlobally": "Deshabilitado en Ajustes",
-    "agentToggleEnabled": "{{agent}} habilitado",
     "agentToggleNotInstalled": "No instalado",
     "agentUnavailableCount": "{{count}} no disponibles",
     "allStatus": "Todos los estados",

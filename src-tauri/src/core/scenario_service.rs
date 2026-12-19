@@ -8,7 +8,7 @@ use super::{
     central_repo, content_hash,
     error::{AppError, TargetConflictDetail},
     skill_store::{ScenarioRecord, SkillStore, SkillTargetRecord},
-    sync_engine, sync_metadata, tool_adapters,
+    sync_engine, tool_adapters,
     tool_service,
 };
 
@@ -1144,191 +1144,139 @@ pub fn apply_scenario_to_default(
     sync_desired_targets(store, &desired_targets)
 }
 
-pub fn sync_skill_to_active_scenario(
+/// Deploy one skill to the agents `scenario_id` enables it for. Only on an
+/// explicit request (the CLI's `install --sync`), whether or not that preset
+/// is the legacy active one.
+pub fn sync_skill_to_scenario_agents(
     store: &SkillStore,
     scenario_id: &str,
     skill_id: &str,
 ) -> Result<(), AppError> {
-    if let Ok(Some(active_id)) = store.get_active_scenario_id() {
-        if active_id == scenario_id {
-            let adapters = enabled_installed_adapters_for_scenario_skill(store, scenario_id, skill_id)?;
-            let configured_mode = store.get_setting("sync_mode").map_err(AppError::db)?;
-            let Ok(Some(skill)) = store.get_skill_by_id(skill_id) else {
-                return Ok(());
-            };
-            let source = PathBuf::from(&skill.central_path);
-            let target_name = sync_engine::target_dir_name(&source, &skill.name);
-            let old_targets = store.get_targets_for_skill(skill_id).unwrap_or_default();
-            let mut evidence = PathEvidence::new(&store.get_all_targets().map_err(AppError::db)?);
-            for adapter in &adapters {
-                let target = deployment_target(adapter, &target_name, skill_id, &old_targets);
-                if let Some(old) = old_targets.iter().find(|t| t.tool == adapter.key) {
-                    let old_path = PathBuf::from(&old.target_path);
-                    if old_path != target {
-                        // As in `sync_desired_targets`: a path another tool
-                        // still deploys to is its live deployment.
-                        let claimed_by_another_tool = old_targets.iter().any(|other| {
-                            other.tool != adapter.key
-                                && PathBuf::from(&other.target_path) == old_path
-                        });
-                        if claimed_by_another_tool {
-                            log::info!(
-                                "Keeping {}: still the deployment target of another tool; \
-                                 dropping {}'s stale record only",
-                                old_path.display(),
-                                adapter.key
-                            );
-                        } else {
-                            release_abandoned_target(&old_path, &old.mode, &adapter.key);
-                        }
-                        let _ = store.delete_target(skill_id, &adapter.key);
-                    }
-                }
-
-                let mode = sync_engine::sync_mode_for_tool(&adapter.key, configured_mode.as_deref());
-                let same_path_record = old_targets.iter().find(|old| {
-                    old.tool == adapter.key && PathBuf::from(&old.target_path) == target
+    let adapters = enabled_installed_adapters_for_scenario_skill(store, scenario_id, skill_id)?;
+    let configured_mode = store.get_setting("sync_mode").map_err(AppError::db)?;
+    let Ok(Some(skill)) = store.get_skill_by_id(skill_id) else {
+        return Ok(());
+    };
+    let source = PathBuf::from(&skill.central_path);
+    let target_name = sync_engine::target_dir_name(&source, &skill.name);
+    let old_targets = store.get_targets_for_skill(skill_id).unwrap_or_default();
+    let mut evidence = PathEvidence::new(&store.get_all_targets().map_err(AppError::db)?);
+    for adapter in &adapters {
+        let target = deployment_target(adapter, &target_name, skill_id, &old_targets);
+        if let Some(old) = old_targets.iter().find(|t| t.tool == adapter.key) {
+            let old_path = PathBuf::from(&old.target_path);
+            if old_path != target {
+                // As in `sync_desired_targets`: a path another tool
+                // still deploys to is its live deployment.
+                let claimed_by_another_tool = old_targets.iter().any(|other| {
+                    other.tool != adapter.key
+                        && PathBuf::from(&other.target_path) == old_path
                 });
-                if recorded_target_is_current(
-                    same_path_record,
-                    &source,
+                if claimed_by_another_tool {
+                    log::info!(
+                        "Keeping {}: still the deployment target of another tool; \
+                         dropping {}'s stale record only",
+                        old_path.display(),
+                        adapter.key
+                    );
+                } else {
+                    release_abandoned_target(&old_path, &old.mode, &adapter.key);
+                }
+                let _ = store.delete_target(skill_id, &adapter.key);
+            }
+        }
+
+        let mode = sync_engine::sync_mode_for_tool(&adapter.key, configured_mode.as_deref());
+        let same_path_record = old_targets.iter().find(|old| {
+            old.tool == adapter.key && PathBuf::from(&old.target_path) == target
+        });
+        if recorded_target_is_current(
+            same_path_record,
+            &source,
+            &target,
+            mode,
+            skill.content_hash.as_deref(),
+        ) {
+            continue;
+        }
+        // As in `sync_desired_targets`: another agent sharing this
+        // skills directory may hold a row that lets us adopt it.
+        let recorded_mode = match deploy_step(
+            evidence.judge(skill_id, &adapter.key, &target),
+            &source,
+            &target,
+        ) {
+            DeployStep::Write(mode) => mode,
+            DeployStep::Adopt(mode) => {
+                let record = adopted_target_record(
+                    skill_id,
+                    &adapter.key,
                     &target,
                     mode,
-                    skill.content_hash.as_deref(),
-                ) {
-                    continue;
+                    skill.content_hash.clone(),
+                );
+                if let Err(e) = store.insert_target(&record) {
+                    log::warn!("Failed to insert adopted target for skill {skill_id}: {e}");
                 }
-                // As in `sync_desired_targets`: another agent sharing this
-                // skills directory may hold a row that lets us adopt it.
-                let recorded_mode = match deploy_step(
-                    evidence.judge(skill_id, &adapter.key, &target),
-                    &source,
-                    &target,
-                ) {
-                    DeployStep::Write(mode) => mode,
-                    DeployStep::Adopt(mode) => {
-                        let record = adopted_target_record(
-                            skill_id,
-                            &adapter.key,
-                            &target,
-                            mode,
-                            skill.content_hash.clone(),
-                        );
-                        if let Err(e) = store.insert_target(&record) {
-                            log::warn!("Failed to insert adopted target for skill {skill_id}: {e}");
-                        }
-                        continue;
-                    }
+                continue;
+            }
+        };
+        match sync_engine::sync_skill(
+            &source,
+            &target,
+            mode,
+            replace_policy(recorded_mode.as_deref()),
+        ) {
+            Ok(actual_mode) => {
+                evidence.wrote(skill_id, &target, actual_mode);
+                let now = chrono::Utc::now().timestamp_millis();
+                let target_record = super::skill_store::SkillTargetRecord {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    skill_id: skill_id.to_string(),
+                    tool: adapter.key.clone(),
+                    target_path: target.to_string_lossy().to_string(),
+                    mode: actual_mode.as_str().to_string(),
+                    status: "ok".to_string(),
+                    synced_at: Some(now),
+                    last_error: None,
+                    source_hash: skill.content_hash.clone(),
                 };
-                match sync_engine::sync_skill(
-                    &source,
-                    &target,
-                    mode,
-                    replace_policy(recorded_mode.as_deref()),
-                ) {
-                    Ok(actual_mode) => {
-                        evidence.wrote(skill_id, &target, actual_mode);
-                        let now = chrono::Utc::now().timestamp_millis();
-                        let target_record = super::skill_store::SkillTargetRecord {
-                            id: uuid::Uuid::new_v4().to_string(),
-                            skill_id: skill_id.to_string(),
-                            tool: adapter.key.clone(),
-                            target_path: target.to_string_lossy().to_string(),
-                            mode: actual_mode.as_str().to_string(),
-                            status: "ok".to_string(),
-                            synced_at: Some(now),
-                            last_error: None,
-                            source_hash: skill.content_hash.clone(),
-                        };
-                        if let Err(e) = store.insert_target(&target_record) {
-                            log::warn!("Failed to insert sync target for skill {skill_id}: {e}");
-                        }
-                    }
-                    Err(e) => {
-                        log::warn!(
-                            "Failed to sync skill {skill_id} to {}: {e}",
-                            target.display()
-                        );
-                    }
+                if let Err(e) = store.insert_target(&target_record) {
+                    log::warn!("Failed to insert sync target for skill {skill_id}: {e}");
                 }
+            }
+            Err(e) => {
+                log::warn!(
+                    "Failed to sync skill {skill_id} to {}: {e}",
+                    target.display()
+                );
             }
         }
     }
     Ok(())
 }
 
-pub fn ensure_default_startup_scenario(store: &SkillStore) -> Result<(), AppError> {
-    let mut scenarios = store.get_all_scenarios().map_err(AppError::db)?;
-    if scenarios.is_empty() {
-        let now = chrono::Utc::now().timestamp_millis();
-        let default_scenario = ScenarioRecord {
-            id: uuid::Uuid::new_v4().to_string(),
-            name: "Default".to_string(),
-            description: Some("Default startup scenario".to_string()),
-            icon: None,
-            sort_order: 0,
-            created_at: now,
-            updated_at: now,
-        };
-        store.insert_scenario(&default_scenario).map_err(AppError::db)?;
-        scenarios.push(default_scenario);
-    }
-
-    // Startup restores whatever preset was last active; there is no separate
-    // "default startup preset" setting to override it.
-    let current_active = store.get_active_scenario_id().map_err(AppError::db)?;
-
-    let desired_active = current_active
-        .clone()
-        .filter(|id| scenarios.iter().any(|scenario| scenario.id == *id))
-        .unwrap_or_else(|| scenarios[0].id.clone());
-
-    if current_active.as_deref() != Some(desired_active.as_str()) {
-        if let Some(old_active) = current_active.as_deref() {
-            unsync_scenario_skills(store, old_active)?;
-        }
-        store
-            .set_active_scenario(&desired_active)
-            .map_err(AppError::db)?;
-    }
-
-    // Startup policy: a collision must never stop the app from launching. The
-    // colliding skill simply is not deployed, its content is untouched, and the
-    // workspace view shows it as not synced.
-    let refusals = sync_scenario_skills(store, &desired_active)?;
-    for refusal in &refusals {
-        log::warn!("startup sync skipped a target: {refusal}");
-    }
-    Ok(())
-}
-
-pub fn ensure_cli_scenario_state(store: &SkillStore) -> Result<(), AppError> {
-    let mut scenarios = store.get_all_scenarios().map_err(AppError::db)?;
-    if scenarios.is_empty() {
-        let now = chrono::Utc::now().timestamp_millis();
-        let default_scenario = ScenarioRecord {
-            id: uuid::Uuid::new_v4().to_string(),
-            name: "Default".to_string(),
-            description: Some("Default startup scenario".to_string()),
-            icon: None,
-            sort_order: 0,
-            created_at: now,
-            updated_at: now,
-        };
-        store.insert_scenario(&default_scenario).map_err(AppError::db)?;
-        scenarios.push(default_scenario);
-    }
-
-    let current_active = store.get_active_scenario_id().map_err(AppError::db)?;
-    if current_active
-        .as_deref()
-        .is_some_and(|id| scenarios.iter().any(|scenario| scenario.id == id))
-    {
+/// Give an empty library a preset to add skills to ("Default"). This is all a
+/// launch does with presets, in the app and the CLI alike: no preset is made
+/// active and nothing is deployed, so restarting never changes what an agent
+/// has. The legacy `active_scenario` row is left as it was for the explicit
+/// commands that still read it (`presets apply`, `skills sync` without
+/// `--preset`).
+pub fn ensure_default_scenario(store: &SkillStore) -> Result<(), AppError> {
+    if !store.get_all_scenarios().map_err(AppError::db)?.is_empty() {
         return Ok(());
     }
-
+    let now = chrono::Utc::now().timestamp_millis();
     store
-        .set_active_scenario(&scenarios[0].id)
+        .insert_scenario(&ScenarioRecord {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: "Default".to_string(),
+            description: Some("Default startup scenario".to_string()),
+            icon: None,
+            sort_order: 0,
+            created_at: now,
+            updated_at: now,
+        })
         .map_err(AppError::db)
 }
 
@@ -1343,22 +1291,6 @@ pub fn restore_all_skills_sync_included(store: &SkillStore) -> Result<bool, AppE
         }
     }
     Ok(changed)
-}
-
-pub fn sync_active_scenario_to_tool(store: &SkillStore, tool_key: &str) {
-    if let Ok(Some(active_id)) = store.get_active_scenario_id() {
-        let Ok(skill_ids) = store.get_skill_ids_for_scenario(&active_id) else {
-            return;
-        };
-        for skill_id in skill_ids {
-            if let Ok(adapters) = enabled_installed_adapters_for_scenario_skill(store, &active_id, &skill_id)
-            {
-                if adapters.iter().any(|adapter| adapter.key == tool_key) {
-                    let _ = sync_skill_to_active_scenario(store, &active_id, &skill_id);
-                }
-            }
-        }
-    }
 }
 
 /// Why a caller is writing to an agent's skills directory.
@@ -1561,56 +1493,13 @@ pub enum BatchApplyMode {
     ForceRemove,
 }
 
-/// Record a deploy or removal of `skill_ids × tool_keys` in the active
-/// preset's per-agent toggles, which the startup sync deploys from. Skills
-/// outside the active preset are skipped; the active preset never changes.
-/// Every launch reindexes the toggles from the sync metadata, so each changed
-/// member's file is rewritten as well (#549).
-pub fn set_active_preset_tool_toggles(
-    store: &SkillStore,
-    skill_ids: &[String],
-    tool_keys: &[String],
-    enabled: bool,
-) -> Result<(), AppError> {
-    let Ok(Some(active_id)) = store.get_active_scenario_id() else {
-        return Ok(());
-    };
-    let members = store
-        .get_skill_ids_for_scenario(&active_id)
-        .map_err(AppError::db)?;
-    let skill_ids: Vec<&String> = skill_ids.iter().filter(|id| members.contains(id)).collect();
-    if skill_ids.is_empty() || tool_keys.is_empty() {
-        return Ok(());
-    }
-    let adapter_keys: Vec<String> = tool_adapters::enabled_installed_adapters(store)
-        .iter()
-        .map(|a| a.key.clone())
-        .collect();
-    sync_metadata::with_repo_lock("set skill tool toggle", || {
-        for skill_id in skill_ids {
-            store.ensure_scenario_skill_tool_defaults(&active_id, skill_id, &adapter_keys)?;
-            for tool in tool_keys {
-                store.set_scenario_skill_tool_enabled(&active_id, skill_id, tool, enabled)?;
-            }
-            sync_metadata::write_scenario_skill_unlocked(store, &active_id, skill_id)?;
-        }
-        Ok(())
-    })
-    .map_err(AppError::db)
-}
-
 /// Apply a batch of `(skill_id × tool_key)` pairs in either Add or Remove mode
 /// without changing `active_scenario_id`.
 ///
 /// This is the tray-side preset apply primitive, also behind the CLI's
-/// `presets deploy/undeploy` and `skills deploy/undeploy`. It also turns the
-/// pairs on (Add) or off (Remove) in the active preset's toggles, for skills
-/// in that preset. The startup sync deploys the active preset from those
-/// toggles: one left on brought a removed skill back at the next launch, and
-/// one left off kept a deployed skill out of the preview and out of the
-/// startup repair (#549). The toggles go first, so a busy repo lock fails the
-/// batch before any file changes, and a pair that then fails to deploy is
-/// retried by the startup sync.
+/// `presets deploy/undeploy` and `skills deploy/undeploy`. It changes the
+/// agents' folders and the deployment records only: no preset toggle is
+/// written, because no launch deploys from them any more.
 ///
 /// Remove mode handles shared physical paths: a `target_path` may be referenced
 /// by multiple `(skill_id, tool)` records when several tools resolve to the same
@@ -1630,8 +1519,6 @@ pub fn apply_skills_to_tools(
     if matches!(mode, BatchApplyMode::Remove) {
         refuse_edited_copies(store, skill_ids, tool_keys)?;
     }
-    let add = matches!(mode, BatchApplyMode::Add);
-    set_active_preset_tool_toggles(store, skill_ids, tool_keys, add)?;
     match mode {
         BatchApplyMode::Add => apply_add(store, skill_ids, tool_keys, false),
         BatchApplyMode::Remove => apply_remove(store, skill_ids, tool_keys, false),
@@ -2193,12 +2080,11 @@ mod sync_desired_targets_tests {
         central_repo::set_test_base_dir_override(None);
     }
 
-    /// Startup must survive a collision. `ensure_default_startup_scenario`
-    /// reaches this function through `sync_scenario_skills`, and its caller
-    /// chain ends at `initialize_store().expect(...)` in lib.rs — so returning
-    /// `Err` for an ownership refusal panicked the desktop app on launch under
-    /// exactly the condition #363 exists to handle. The refusal must come back
-    /// as data, with the user's directory untouched.
+    /// A collision comes back as data, with the user's directory untouched,
+    /// so a caller can deploy the rest and report it. Startup used to reach
+    /// this function through the preset replay, and an `Err` panicked the
+    /// desktop app on launch under exactly the condition #363 exists to
+    /// handle; `presets apply` and `skills sync` still rely on it.
     #[test]
     fn ownership_refusal_is_reported_not_returned_as_error() {
         let _lock = central_repo::test_base_dir_lock();

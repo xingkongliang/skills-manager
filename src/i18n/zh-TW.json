@@ -274,8 +274,6 @@
     "presetCount": "{{count}} 個 Preset",
     "syncCoverage": "同步覆蓋",
     "syncSummary": "已同步 {{synced}} / {{total}}",
-    "agentToggleEnabled": "{{agent}} 已開啟",
-    "agentToggleDisabled": "{{agent}} 已關閉",
     "agentToggleNotInstalled": "未安裝",
     "agentToggleDisabledGlobally": "已在設定中停用",
     "agentUnavailableCount": "{{count}} 個不可用",

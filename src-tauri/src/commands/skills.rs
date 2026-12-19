@@ -3027,11 +3027,14 @@ pub fn reimport_local_skill_internal(
     }
 }
 
+/// Record an installed skill. With `sync_preset_id` (only the CLI's
+/// `install --sync`), also add it to that preset and deploy it to the
+/// preset's agents.
 pub fn store_installed_skill_unlocked(
     store: &SkillStore,
     result: &installer::InstallResult,
     metadata: &InstallSourceMetadata,
-    active_scenario_id: Option<&str>,
+    sync_preset_id: Option<&str>,
 ) -> Result<String, AppError> {
     let now = chrono::Utc::now().timestamp_millis();
     let central_path = result.central_path.to_string_lossy().to_string();
@@ -3056,16 +3059,16 @@ pub fn store_installed_skill_unlocked(
                 &metadata.update_status,
             )
             .map_err(AppError::db)?;
-        if let Some(scenario_id) = active_scenario_id {
+        if let Some(scenario_id) = sync_preset_id {
             store
                 .add_skill_to_scenario(scenario_id, &existing.id)
                 .map_err(AppError::db)?;
         }
         sync_metadata::write_all_from_db_unlocked(store).map_err(AppError::db)?;
 
-        if let Some(scenario_id) = active_scenario_id {
+        if let Some(scenario_id) = sync_preset_id {
             if let Err(e) =
-                super::presets::sync_skill_to_active_preset(store, scenario_id, &existing.id)
+                super::presets::sync_skill_to_preset_agents(store, scenario_id, &existing.id)
             {
                 log::warn!("Failed to sync reinstalled skill to preset: {e}");
             }
@@ -3099,15 +3102,15 @@ pub fn store_installed_skill_unlocked(
     };
 
     store.insert_skill(&record).map_err(AppError::db)?;
-    if let Some(scenario_id) = active_scenario_id {
+    if let Some(scenario_id) = sync_preset_id {
         store
             .add_skill_to_scenario(scenario_id, &id)
             .map_err(AppError::db)?;
     }
     sync_metadata::write_all_from_db_unlocked(store).map_err(AppError::db)?;
 
-    if let Some(scenario_id) = active_scenario_id {
-        if let Err(e) = super::presets::sync_skill_to_active_preset(store, scenario_id, &id) {
+    if let Some(scenario_id) = sync_preset_id {
+        if let Err(e) = super::presets::sync_skill_to_preset_agents(store, scenario_id, &id) {
             log::warn!("Failed to sync newly installed skill to preset: {e}");
         }
     }

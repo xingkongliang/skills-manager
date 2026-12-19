@@ -193,10 +193,11 @@ fn initialize_store_inner(
     }
 
     let step = Instant::now();
+    // A launch deploys nothing from presets (`ensure_default_scenario`).
+    scenario_service::ensure_default_scenario(&store)
+        .map_err(|e| anyhow::anyhow!(e.to_string()))
+        .context("Failed to initialize the default preset")?;
     if apply_startup_default {
-        scenario_service::ensure_default_startup_scenario(&store)
-            .map_err(|e| anyhow::anyhow!(e.to_string()))
-            .context("Failed to initialize startup scenario")?;
         timings.apply_scenario_kind = "default_startup";
         // Deployments recorded in a mode an agent no longer gets, such as
         // Antigravity's Windows links from before #653, are converted here;
@@ -210,9 +211,6 @@ fn initialize_store_inner(
             )),
         }
     } else {
-        scenario_service::ensure_cli_scenario_state(&store)
-            .map_err(|e| anyhow::anyhow!(e.to_string()))
-            .context("Failed to initialize CLI scenario state")?;
         timings.apply_scenario_kind = "cli";
     }
     timings.apply_scenario_ms = step.elapsed().as_millis();

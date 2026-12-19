@@ -2,32 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::{AppHandle, State};
 
-use crate::core::{
-    error::AppError,
-    scenario_service,
-    skill_store::SkillStore,
-    sync_engine, sync_metadata, tool_adapters,
-    tool_service,
-};
-use serde::Serialize;
-
-#[derive(Debug, Serialize)]
-pub struct SkillToolToggleDto {
-    pub tool: String,
-    pub display_name: String,
-    pub installed: bool,
-    pub globally_enabled: bool,
-    pub enabled: bool,
-    /// Whether a `skill_targets` row actually backs this tool — i.e. the
-    /// skill has been deployed to it. `enabled` is only the per-preset
-    /// intent flag, which `ensure_scenario_skill_tool_defaults` seeds as
-    /// `1` for every installed adapter on membership alone (#384).
-    pub deployed: bool,
-}
-
-fn disabled_tools(store: &SkillStore) -> Vec<String> {
-    tool_service::get_disabled_tools(store)
-}
+use crate::core::{error::AppError, scenario_service, skill_store::SkillStore, sync_engine};
 
 /// Sync commands fire one call per `(skill, agent)` pair when PresetBar
 /// applies a preset from the in-app workspace view. Route through the
@@ -50,67 +25,6 @@ fn sync_skill_to_tool_internal(
     )
 }
 
-/// The disk-side half of turning a preset toggle off for one tool: the
-/// `skill_targets` record goes, while whatever is at the recorded path is only
-/// removed when it still matches what we deployed (#435). A copy holding
-/// content the library lacks refuses the whole call unless `force`.
-pub(crate) fn unsync_skill_for_tool_in_preset(
-    store: &SkillStore,
-    skill_id: &str,
-    tool: &str,
-    force: bool,
-) -> Result<(), AppError> {
-    if !force {
-        scenario_service::refuse_edited_copies(store, &[skill_id.into()], &[tool.into()])?;
-    }
-    let targets = store
-        .get_targets_for_skill(skill_id)
-        .map_err(AppError::db)?;
-    if let Some(target) = targets.iter().find(|target| target.tool == tool) {
-        // Same survivor check as `unsync_skill_from_tool`: another tool
-        // sharing this skills directory keeps its deployment, under whatever
-        // spelling of the path it recorded.
-        let mut memo = std::collections::HashMap::new();
-        let key = scenario_service::ownership_key(Path::new(&target.target_path), &mut memo);
-        let still_referenced = targets.iter().any(|other| {
-            other.tool != tool
-                && scenario_service::ownership_key(Path::new(&other.target_path), &mut memo) == key
-        });
-        if still_referenced {
-            return store.delete_target(skill_id, tool).map_err(AppError::db);
-        }
-        let path = PathBuf::from(&target.target_path);
-        let source = scenario_service::library_source(store, skill_id);
-        if force {
-            if let Err(e) = sync_engine::remove_recorded_deployment_anyway(
-                &path,
-                &target.mode,
-                source.as_deref(),
-            ) {
-                log::warn!("Failed to remove sync target {}: {e}", path.display());
-            }
-        } else {
-            sync_engine::remove_recorded_deployment_or_warn(&path, &target.mode, source.as_deref());
-        }
-    }
-    store.delete_target(skill_id, tool).map_err(AppError::db)
-}
-
-/// The one-pair case of [`scenario_service::set_active_preset_tool_toggles`].
-fn set_active_preset_tool_toggle(
-    store: &SkillStore,
-    skill_id: &str,
-    tool: &str,
-    enabled: bool,
-) -> Result<(), AppError> {
-    scenario_service::set_active_preset_tool_toggles(
-        store,
-        &[skill_id.to_string()],
-        &[tool.to_string()],
-        enabled,
-    )
-}
-
 #[tauri::command]
 pub async fn sync_skill_to_tool(
     app: AppHandle,
@@ -120,8 +34,7 @@ pub async fn sync_skill_to_tool(
 ) -> Result<(), AppError> {
     let store = store.inner().clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let outcome = sync_skill_to_tool_internal(&store, &skill_id, &tool)
-            .and_then(|()| set_active_preset_tool_toggle(&store, &skill_id, &tool, true));
+        let outcome = sync_skill_to_tool_internal(&store, &skill_id, &tool);
         log_sync_outcome(&store, "enable", &skill_id, &tool, outcome.as_ref());
         outcome
     })
@@ -206,9 +119,7 @@ pub(crate) fn unsync_skill_from_tool_internal(
         }
     }
 
-    store.delete_target(skill_id, tool).map_err(AppError::db)?;
-
-    set_active_preset_tool_toggle(store, skill_id, tool, false)
+    store.delete_target(skill_id, tool).map_err(AppError::db)
 }
 
 #[tauri::command]
@@ -256,180 +167,10 @@ fn log_sync_outcome(
     store.log_audit(draft);
 }
 
-fn build_skill_tool_toggles(
-    store: &SkillStore,
-    preset_id: &str,
-    skill_id: &str,
-) -> Result<Vec<SkillToolToggleDto>, AppError> {
-    let disabled = disabled_tools(store);
-    let all_adapters = tool_adapters::all_tool_adapters(store);
-    let default_enabled_keys: Vec<String> = all_adapters
-        .iter()
-        .filter(|adapter| adapter.is_installed() && !disabled.contains(&adapter.key))
-        .map(|adapter| adapter.key.clone())
-        .collect();
-    store
-        .ensure_scenario_skill_tool_defaults(preset_id, skill_id, &default_enabled_keys)
-        .map_err(AppError::db)?;
-
-    let toggles = store
-        .get_scenario_skill_tool_toggles(preset_id, skill_id)
-        .map_err(AppError::db)?;
-    let enabled_map: std::collections::HashMap<String, bool> = toggles
-        .into_iter()
-        .map(|toggle| (toggle.tool, toggle.enabled))
-        .collect();
-
-    // `enabled` is the preset's intent; `deployed` is the fact on disk as
-    // recorded in `skill_targets`. Reporting intent as synced is what made
-    // freshly-added preset skills show green checks for every agent (#384).
-    let deployed_tools: std::collections::HashSet<String> = store
-        .get_targets_for_skill(skill_id)
-        .map_err(AppError::db)?
-        .into_iter()
-        .map(|target| target.tool)
-        .collect();
-
-    Ok(all_adapters
-        .into_iter()
-        .map(|adapter| {
-            let globally_enabled = !disabled.contains(&adapter.key);
-            let available = adapter.is_installed() && globally_enabled;
-            SkillToolToggleDto {
-                // Unavailable tools are always presented as disabled in UI.
-                enabled: if available {
-                    enabled_map.get(&adapter.key).copied().unwrap_or(false)
-                } else {
-                    false
-                },
-                deployed: deployed_tools.contains(&adapter.key),
-                tool: adapter.key.clone(),
-                display_name: adapter.display_name.clone(),
-                installed: adapter.is_installed(),
-                globally_enabled,
-            }
-        })
-        .collect())
-}
-
-#[tauri::command]
-pub async fn get_skill_tool_toggles(
-    skill_id: String,
-    preset_id: String,
-    store: State<'_, Arc<SkillStore>>,
-) -> Result<Vec<SkillToolToggleDto>, AppError> {
-    let store = store.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let skill_ids = store
-            .get_skill_ids_for_scenario(&preset_id)
-            .map_err(AppError::db)?;
-        if !skill_ids.contains(&skill_id) {
-            return Err(AppError::not_found("Skill is not enabled in this preset"));
-        }
-
-        build_skill_tool_toggles(&store, &preset_id, &skill_id)
-    })
-    .await?
-}
-
-/// Turn one agent of a preset's skill on or off. Turning it off in the active
-/// preset undeploys the pair, and is refused like any undeploy the user asks
-/// for when the copy holds content the library lacks, unless `force`.
-pub(crate) fn set_skill_tool_toggle_internal(
-    store: &SkillStore,
-    skill_id: &str,
-    preset_id: &str,
-    tool: &str,
-    enabled: bool,
-    force: bool,
-) -> Result<(), AppError> {
-    let skill_ids = store
-        .get_skill_ids_for_scenario(preset_id)
-        .map_err(AppError::db)?;
-    if !skill_ids.iter().any(|id| id == skill_id) {
-        return Err(AppError::not_found("Skill is not enabled in this preset"));
-    }
-
-    let adapter = tool_adapters::find_adapter_with_store(store, tool)
-        .ok_or_else(|| AppError::not_found(format!("Unknown tool: {}", tool)))?;
-    let disabled = disabled_tools(store);
-    let globally_enabled = !disabled.iter().any(|key| key == tool);
-
-    if enabled {
-        if !adapter.is_installed() {
-            return Err(AppError::not_found(format!(
-                "{} is not installed",
-                adapter.display_name
-            )));
-        }
-        if !globally_enabled {
-            return Err(AppError::invalid_input(format!(
-                "{} is disabled",
-                adapter.display_name
-            )));
-        }
-    }
-
-    let is_active = store
-        .get_active_scenario_id()
-        .map_err(AppError::db)?
-        .as_deref()
-        == Some(preset_id);
-    // Refuse before the toggle is written: a toggle left off would let the
-    // next launch drop the deployment anyway.
-    if is_active && !enabled && !force {
-        scenario_service::refuse_edited_copies(store, &[skill_id.into()], &[tool.into()])?;
-    }
-
-    sync_metadata::with_repo_lock("set skill tool toggle", || {
-        store.set_scenario_skill_tool_enabled(preset_id, skill_id, tool, enabled)?;
-        sync_metadata::write_all_from_db_unlocked(store)
-    })
-    .map_err(AppError::db)?;
-
-    if is_active {
-        if enabled {
-            sync_skill_to_tool_internal(store, skill_id, tool)?;
-        } else {
-            unsync_skill_for_tool_in_preset(store, skill_id, tool, force)?;
-        }
-    }
-
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn set_skill_tool_toggle(
-    app: AppHandle,
-    skill_id: String,
-    preset_id: String,
-    tool: String,
-    enabled: bool,
-    force: Option<bool>,
-    store: State<'_, Arc<SkillStore>>,
-) -> Result<(), AppError> {
-    let store = store.inner().clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        set_skill_tool_toggle_internal(
-            &store,
-            &skill_id,
-            &preset_id,
-            &tool,
-            enabled,
-            force.unwrap_or(false),
-        )
-    })
-    .await?;
-    if result.is_ok() {
-        schedule_tray_refresh(&app);
-    }
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::central_repo;
+    use crate::core::{central_repo, sync_metadata, tool_adapters};
     use crate::core::skill_store::{ScenarioRecord, SkillRecord, SkillTargetRecord};
     use crate::core::tool_adapters::CustomToolDef;
     use std::fs;
@@ -538,74 +279,6 @@ mod tests {
         store.set_setting("sync_mode", "copy").unwrap();
     }
 
-    /// The toggle DTO must separate intent (`enabled`, seeded as `1` for
-    /// every installed adapter by `ensure_scenario_skill_tool_defaults`)
-    /// from fact (`deployed`, a `skill_targets` row). Adding a skill to a
-    /// preset is a membership edit only, so the detail sheet used to report
-    /// green checks and "synced 6/6" for agents that never received
-    /// files (#384).
-    #[test]
-    fn toggle_dtos_report_deployed_only_with_skill_target_rows() {
-        let tmp = tempdir().unwrap();
-        let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
-        let agent_dir = tmp.path().join("test-agent-skills");
-        fs::create_dir_all(&agent_dir).unwrap();
-        configure_single_custom_tool(&store, &agent_dir);
-
-        store
-            .insert_skill(&sample_skill(
-                "s1",
-                "demo-skill",
-                &tmp.path().join("central"),
-            ))
-            .unwrap();
-        store
-            .insert_scenario(&ScenarioRecord {
-                id: "sc1".to_string(),
-                name: "Preset".to_string(),
-                description: None,
-                icon: None,
-                sort_order: 0,
-                created_at: 1,
-                updated_at: 1,
-            })
-            .unwrap();
-        store.add_skill_to_scenario("sc1", "s1").unwrap();
-
-        // Defaults seeded enabled=1 for the one available agent, but nothing
-        // has been synced to disk yet.
-        let toggles = build_skill_tool_toggles(&store, "sc1", "s1").unwrap();
-        let toggle = toggles.iter().find(|t| t.tool == "test_agent").unwrap();
-        assert!(toggle.enabled);
-        assert!(
-            !toggle.deployed,
-            "preset membership alone must not read as deployed (#384)"
-        );
-
-        // After a real sync writes the `skill_targets` row, it reads deployed.
-        store
-            .insert_target(&SkillTargetRecord {
-                id: "t1".to_string(),
-                skill_id: "s1".to_string(),
-                tool: "test_agent".to_string(),
-                target_path: agent_dir.join("demo-skill").to_string_lossy().to_string(),
-                mode: "copy".to_string(),
-                status: "ok".to_string(),
-                synced_at: Some(1),
-                last_error: None,
-                source_hash: None,
-            })
-            .unwrap();
-        let toggles = build_skill_tool_toggles(&store, "sc1", "s1").unwrap();
-        let toggle = toggles.iter().find(|t| t.tool == "test_agent").unwrap();
-        assert!(toggle.enabled);
-        assert!(toggle.deployed);
-    }
-
-    /// Deploying to two agents that share a skills directory must succeed. The
-    /// second pair has no row of its own when the batch starts, so without
-    /// batch-level evidence it would refuse the directory the first pair just
-    /// wrote (#363 review, round 2).
     #[test]
     fn shared_skills_dir_deploys_to_both_agents_in_one_batch() {
         let tmp = tempdir().unwrap();
@@ -697,12 +370,11 @@ mod tests {
         );
     }
 
-    /// #435: unchecking a skill for one tool in the active preset used to
-    /// delete whatever sat at the recorded path. A real directory that
-    /// replaced our symlink is the user's — preserve it and drop only the
-    /// record.
+    /// #435: removing a skill from one agent used to delete whatever sat at
+    /// the recorded path. A real directory that replaced our symlink is the
+    /// user's — preserve it and drop only the record.
     #[test]
-    fn preset_unsync_preserves_user_content_that_replaced_a_recorded_link() {
+    fn unsync_preserves_user_content_that_replaced_a_recorded_link() {
         let tmp = tempdir().unwrap();
         let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
         let target = tmp.path().join("agent-skills").join("my-skill");
@@ -725,7 +397,7 @@ mod tests {
             })
             .unwrap();
 
-        unsync_skill_for_tool_in_preset(&store, "s1", "agent_a", false).unwrap();
+        unsync_skill_from_tool_internal(&store, "s1", "agent_a", false).unwrap();
 
         assert_eq!(
             fs::read_to_string(target.join("mine.txt")).unwrap(),
@@ -735,9 +407,9 @@ mod tests {
         assert!(store.get_targets_for_skill("s1").unwrap().is_empty());
     }
 
-    /// Unchecking one tool must not delete a deployment another tool shares.
+    /// Removing from one tool must not delete a deployment another tool shares.
     #[test]
-    fn preset_unsync_keeps_a_deployment_another_tool_shares() {
+    fn unsync_keeps_a_deployment_another_tool_shares() {
         let tmp = tempdir().unwrap();
         let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
         let target = tmp.path().join("agent-skills").join("my-skill");
@@ -762,7 +434,7 @@ mod tests {
                 .unwrap();
         }
 
-        unsync_skill_for_tool_in_preset(&store, "s1", "agent_a", false).unwrap();
+        unsync_skill_from_tool_internal(&store, "s1", "agent_a", false).unwrap();
 
         assert!(target.exists(), "agent_b still deploys this path");
         let remaining = store.get_targets_for_skill("s1").unwrap();
@@ -783,8 +455,9 @@ mod tests {
         }
     }
 
-    /// One skill in the active preset, deployed to `test_agent` by the startup
-    /// sync, with the sync metadata written: the state of a running app.
+    /// One skill in the legacy active preset, deployed to `test_agent`, with
+    /// the sync metadata written: the state of a running app that was
+    /// upgraded from a version whose launches replayed that preset.
     fn deployed_active_preset_repo() -> ActivePresetRepo {
         let lock = central_repo::test_base_dir_lock();
         let tmp = tempdir().unwrap();
@@ -813,7 +486,7 @@ mod tests {
             .unwrap();
         store.add_skill_to_scenario("active", "s1").unwrap();
         store.set_active_scenario("active").unwrap();
-        scenario_service::ensure_default_startup_scenario(&store).unwrap();
+        scenario_service::sync_scenario_skills(&store, "active").unwrap();
         sync_metadata::write_all_from_db(&store).unwrap();
 
         let deployed = target_base.join("my-skill");
@@ -826,10 +499,64 @@ mod tests {
         }
     }
 
-    /// What the next launch does before the window opens.
+    /// What the next launch does with presets before the window opens.
     fn restart(store: &SkillStore) {
         sync_metadata::reindex_from_metadata(store).unwrap();
-        scenario_service::ensure_default_startup_scenario(store).unwrap();
+        scenario_service::ensure_default_scenario(store).unwrap();
+    }
+
+    /// Launches used to deploy the active preset, so a skill only added to it
+    /// (the library card's switch is "membership only") reached every agent
+    /// at the next start. A launch deploys nothing now.
+    #[test]
+    fn a_skill_added_to_the_active_preset_is_not_deployed_by_a_restart() {
+        let repo = deployed_active_preset_repo();
+        let dir = write_skill_dir(&central_repo::skills_dir(), "new-skill", "new");
+        repo.store
+            .insert_skill(&sample_skill("s2", "new-skill", &dir))
+            .unwrap();
+        repo.store.add_skill_to_scenario("active", "s2").unwrap();
+        sync_metadata::write_all_from_db(&repo.store).unwrap();
+
+        restart(&repo.store);
+
+        let agent_dir = repo.deployed.parent().unwrap();
+        assert!(!agent_dir.join("new-skill").exists(), "the restart deployed it");
+        assert!(repo.store.get_targets_for_skill("s2").unwrap().is_empty());
+        assert!(repo.deployed.exists(), "the restart removed what was deployed");
+    }
+
+    /// A restore brings back the library and its presets, the active one
+    /// included, and the next launch used to deploy that preset. With the
+    /// deploy step skipped, neither the restore nor the launch writes to the
+    /// agent's folder.
+    #[test]
+    fn a_restore_and_the_next_launch_leave_the_agents_folder_alone() {
+        let repo = deployed_active_preset_repo();
+        let dir = write_skill_dir(&central_repo::skills_dir(), "restored-skill", "restored");
+        repo.store
+            .insert_skill(&sample_skill("s2", "restored-skill", &dir))
+            .unwrap();
+        repo.store.add_skill_to_scenario("active", "s2").unwrap();
+        sync_metadata::write_all_from_db(&repo.store).unwrap();
+        let agent_dir = repo.deployed.parent().unwrap();
+        let listing = || {
+            let mut names: Vec<_> = fs::read_dir(agent_dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            names.sort();
+            names
+        };
+        let before = listing();
+
+        // What a clone or re-clone runs once the files are in place.
+        crate::commands::git_backup::reconcile_skills_index_unlocked(&repo.store).unwrap();
+        restart(&repo.store);
+
+        assert_eq!(listing(), before);
+        assert!(repo.store.get_targets_for_skill("s2").unwrap().is_empty());
+        assert_eq!(recorded_tools(&repo.store, "s1"), vec!["test_agent".to_string()]);
     }
 
     /// #549: removing an active-preset skill from one agent in the workspace
@@ -851,28 +578,50 @@ mod tests {
         );
     }
 
-    /// The same gap in the other direction: adding it back was forgotten on
-    /// restart, leaving the agent's toggle off while the skill is deployed.
+    /// `install --sync-preset X` added the skill to X but only deployed it
+    /// when X was the active preset, and reported it synced either way.
     #[test]
-    fn readded_active_preset_skill_stays_enabled_after_restart() {
+    fn install_sync_deploys_to_a_preset_that_is_not_active() {
         let repo = deployed_active_preset_repo();
-        // Off and persisted, the way the skill detail panel's toggle does it.
+        let dir = write_skill_dir(&central_repo::skills_dir(), "new-skill", "new");
+        repo.store
+            .insert_skill(&sample_skill("s2", "new-skill", &dir))
+            .unwrap();
+        repo.store
+            .insert_scenario(&ScenarioRecord {
+                id: "other".to_string(),
+                name: "Other".to_string(),
+                description: None,
+                icon: None,
+                sort_order: 1,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .unwrap();
+        repo.store.add_skill_to_scenario("other", "s2").unwrap();
+
+        crate::commands::presets::sync_skill_to_preset_agents(&repo.store, "other", "s2").unwrap();
+
+        assert!(repo.deployed.parent().unwrap().join("new-skill").exists());
+        assert_eq!(recorded_tools(&repo.store, "s2"), vec!["test_agent".to_string()]);
+    }
+
+    /// The same gap in the other direction: a skill added back must still be
+    /// deployed after a restart, even with the preset's old toggle off.
+    #[test]
+    fn readded_active_preset_skill_stays_deployed_after_restart() {
+        let repo = deployed_active_preset_repo();
         repo.store
             .set_scenario_skill_tool_enabled("active", "s1", "test_agent", false)
             .unwrap();
         sync_metadata::write_all_from_db(&repo.store).unwrap();
-        unsync_skill_for_tool_in_preset(&repo.store, "s1", "test_agent", false).unwrap();
+        unsync_skill_from_tool_internal(&repo.store, "s1", "test_agent", false).unwrap();
 
         sync_skill_to_tool_internal(&repo.store, "s1", "test_agent").unwrap();
-        set_active_preset_tool_toggle(&repo.store, "s1", "test_agent", true).unwrap();
         restart(&repo.store);
 
-        assert_eq!(
-            repo.store
-                .get_enabled_tools_for_scenario_skill("active", "s1")
-                .unwrap(),
-            vec!["test_agent".to_string()]
-        );
+        assert!(repo.deployed.exists());
+        assert_eq!(recorded_tools(&repo.store, "s1"), vec!["test_agent".to_string()]);
     }
 
     /// The tray's remove action and the CLI's `presets undeploy` / `skills
@@ -899,6 +648,22 @@ mod tests {
         );
     }
 
+    /// A removal no longer turns the preset's agent toggle off, so the next
+    /// explicit sync of the preset (`skills sync --preset`) deploys the skill
+    /// again instead of skipping it for good.
+    #[test]
+    fn a_removed_skill_is_deployed_again_by_the_next_preset_sync() {
+        let repo = deployed_active_preset_repo();
+        for remove in REMOVALS.map(|(_, remove)| remove) {
+            remove(&repo.store, "s1", "test_agent").unwrap();
+            assert!(!repo.deployed.exists());
+
+            scenario_service::sync_scenario_skills(&repo.store, "active").unwrap();
+
+            assert!(repo.deployed.exists());
+        }
+    }
+
     /// Removing from an agent the skill was never deployed to (the tray
     /// removes from every coding agent) must also keep the next launch from
     /// deploying it there.
@@ -920,8 +685,8 @@ mod tests {
         assert!(!repo.deployed.exists());
     }
 
-    /// Deploying it again must turn the toggle back on, or the preview and the
-    /// startup sync keep ignoring a skill that is deployed.
+    /// Deploying it again after a batch removal survives a restart, and the
+    /// preset's preview still counts it.
     #[test]
     fn batch_redeployed_active_preset_skill_is_back_in_the_preset_after_restart() {
         let repo = deployed_active_preset_repo();
@@ -1053,8 +818,9 @@ mod tests {
         store.set_active_scenario("p").unwrap();
     }
 
-    /// The preset paths deploy pair by pair too: switching to a preset, the
-    /// startup sync, and adding a skill to the active preset.
+    /// The preset paths deploy pair by pair too: a whole preset (`presets
+    /// apply`, `skills sync`) and one skill to its preset's agents
+    /// (`install --sync-preset`).
     #[test]
     fn shared_skills_dir_preset_sync_deploys_to_both_agents() {
         for active_only in [false, true] {
@@ -1062,7 +828,7 @@ mod tests {
             add_active_preset(&store, &["s1"]);
 
             if active_only {
-                scenario_service::sync_skill_to_active_scenario(&store, "p", "s1").unwrap();
+                scenario_service::sync_skill_to_scenario_agents(&store, "p", "s1").unwrap();
             } else {
                 let refusals = scenario_service::sync_scenario_skills(&store, "p").unwrap();
                 assert!(refusals.is_empty(), "{refusals:?}");
@@ -1174,14 +940,11 @@ mod tests {
     type Remove = fn(&SkillStore, &str, &str) -> Result<(), AppError>;
 
     /// Every way the user takes one skill away from one agent: the
-    /// workspace/list toggle, the detail-sheet toggle of the active preset,
-    /// and the batch remove behind the tray and CLI.
-    const REMOVALS: [(&str, Remove); 3] = [
+    /// workspace/list and detail-sheet toggles, and the batch remove behind
+    /// the tray and CLI.
+    const REMOVALS: [(&str, Remove); 2] = [
         ("unsync_skill_from_tool", |store, skill_id, tool| {
             unsync_skill_from_tool_internal(store, skill_id, tool, false)
-        }),
-        ("preset toggle off", |store, skill_id, tool| {
-            unsync_skill_for_tool_in_preset(store, skill_id, tool, false)
         }),
         ("batch remove", |store, skill_id, tool| {
             scenario_service::apply_skills_to_tools(
@@ -1308,7 +1071,7 @@ mod tests {
                 Ok(())
             }),
             ("active preset add", |store| {
-                scenario_service::sync_skill_to_active_scenario(store, "p", "s1")
+                scenario_service::sync_skill_to_scenario_agents(store, "p", "s1")
             }),
         ];
         for (name, deploy) in deploys {

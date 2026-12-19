@@ -54,15 +54,6 @@ export interface SkillTarget {
   synced_at: number | null;
 }
 
-export interface SkillToolToggle {
-  tool: string;
-  display_name: string;
-  installed: boolean;
-  globally_enabled: boolean;
-  enabled: boolean;
-  deployed: boolean;
-}
-
 export interface SkillDocument {
   skill_id: string;
   filename: string;
@@ -453,20 +444,6 @@ export const syncSkillToTool = (skillId: string, tool: string) =>
  *  library lacks; `force` deletes it anyway (see `useEditedCopyOffer`). */
 export const unsyncSkillFromTool = (skillId: string, tool: string, force = false) =>
   invoke<void>("unsync_skill_from_tool", { skillId, tool, force });
-
-export const getSkillToolToggles = (skillId: string, presetId: string) =>
-  invoke<SkillToolToggle[]>("get_skill_tool_toggles", { skillId, presetId });
-
-/** Turning a toggle off is refused like `unsyncSkillFromTool`; `force` is its
- *  "delete anyway". */
-export const setSkillToolToggle = (
-  skillId: string,
-  presetId: string,
-  tool: string,
-  enabled: boolean,
-  force = false
-) =>
-  invoke<void>("set_skill_tool_toggle", { skillId, presetId, tool, enabled, force });
 
 // ── Scan ──
 

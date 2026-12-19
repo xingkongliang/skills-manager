@@ -777,7 +777,7 @@ mod tests {
         let desired = scenario_service::collect_scenario_sync_targets(&store, "active").unwrap();
         assert_eq!(desired.len(), 1);
         assert_eq!(desired[0].target, nested_skill);
-        scenario_service::sync_skill_to_active_scenario(&store, "active", &skill_id).unwrap();
+        scenario_service::sync_skill_to_scenario_agents(&store, "active", &skill_id).unwrap();
         assert!(!skills_root.join("github").join("SKILL.md").exists());
         assert_eq!(
             std::fs::read_to_string(other_skill.join("mine.txt")).unwrap(),
