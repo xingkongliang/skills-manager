@@ -68,10 +68,14 @@ Each of these has already happened in this repository.
    `sync_engine::remove_recorded_target*`. For copy-mode targets that check
    only asks whether a real directory is there, and `content_hash` skips
    `.gitignore` and caches, so equal hashes do not prove a copy is unedited
-   (#593). An undeploy (toggle off, preset removal, disabling an agent) goes
-   through `sync_engine::remove_recorded_deployment*` instead, which also
-   compares a copy with the library file for file and keeps it on any
-   difference.
+   (#593). An undeploy the user asks for (a toggle, preset removal, CLI
+   `skills/presets undeploy`) must first pass
+   `scenario_service::refuse_edited_copies`, which compares each copy with
+   the library file for file and refuses with nothing changed, preset toggles
+   included; only an explicit force deletes. Automatic removals (disabling an
+   agent, switching presets) go through
+   `sync_engine::remove_recorded_deployment*`, which keeps such a copy and
+   drops the record.
 2. **Failure reported as success.** `Ok(())` on a refusal, an error chain
    flattened to `[object Object]`, stderr thrown away, a check that could not
    run reported as an update (#378, #328, #363, #529, #582).

@@ -565,40 +565,44 @@ pub fn is_removable_deployment(
     recorded_mode: &str,
     source: Option<&Path>,
 ) -> Result<bool> {
-    if !matches_recorded_deployment(target, recorded_mode)? {
+    Ok(matches_recorded_deployment(target, recorded_mode)?
+        && !is_edited_copy(target, recorded_mode, source)?)
+}
+
+/// Whether `target` is a copy the user has written into: the row says `copy`,
+/// a real directory is there, and it differs from the library (see
+/// [`copy_is_unedited`]). `source` is the skill's library directory; without
+/// it a copy cannot be vouched for, so it counts as edited.
+pub fn is_edited_copy(target: &Path, recorded_mode: &str, source: Option<&Path>) -> Result<bool> {
+    if recorded_mode != "copy" || classify_target(target, None)? != TargetState::RealDir {
         return Ok(false);
     }
-    if classify_target(target, None)? != TargetState::RealDir {
-        return Ok(true);
-    }
     match source {
-        Some(source) => copy_is_unedited(target, source),
-        None => Ok(false),
+        Some(source) => Ok(!copy_is_unedited(target, source)?),
+        None => Ok(true),
     }
 }
 
-/// Row-driven removal for an undeploy: the user is taking a skill away from an
-/// agent. Like [`remove_recorded_target`], except that a copy is removed only
-/// while [`is_removable_deployment`] holds. A copy the user has written into
-/// stays where it is and `Ok(false)` tells the caller to drop the record only,
-/// as for a link the user replaced (#363). The edits may exist nowhere else.
+/// Row-driven removal for an undeploy. Like [`remove_recorded_target`], except
+/// that a copy is removed only while [`is_removable_deployment`] holds. A copy
+/// the user has written into stays where it is and `Ok(false)` tells the
+/// caller to drop the record only, as for a link the user replaced (#363).
+///
+/// An undeploy the user asked for refuses such a copy up front
+/// (`scenario_service::refuse_edited_copies`), so this keeping it is for the
+/// automatic paths (disabling an agent, switching presets) and for a copy
+/// edited after that check.
 pub fn remove_recorded_deployment(
     target: &Path,
     recorded_mode: &str,
     source: Option<&Path>,
 ) -> Result<bool> {
-    if recorded_mode == "copy" && classify_target(target, None)? == TargetState::RealDir {
-        let unedited = match source {
-            Some(source) => copy_is_unedited(target, source)?,
-            None => false,
-        };
-        if !unedited {
-            log::warn!(
-                "Preserving {}: the copy differs from the library and may hold edits",
-                target.display()
-            );
-            return Ok(false);
-        }
+    if is_edited_copy(target, recorded_mode, source)? {
+        log::warn!(
+            "Preserving {}: the copy differs from the library and may hold edits",
+            target.display()
+        );
+        return Ok(false);
     }
     remove_recorded_target(target, recorded_mode)
 }

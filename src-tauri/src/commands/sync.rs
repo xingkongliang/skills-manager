@@ -51,13 +51,18 @@ fn sync_skill_to_tool_internal(
 }
 
 /// The disk-side half of turning a preset toggle off for one tool: the
-/// `skill_targets` record always goes, while whatever is at the recorded path
-/// is only removed when it still matches what we deployed (#435).
+/// `skill_targets` record goes, while whatever is at the recorded path is only
+/// removed when it still matches what we deployed (#435). A copy holding
+/// content the library lacks refuses the whole call unless `force`.
 pub(crate) fn unsync_skill_for_tool_in_preset(
     store: &SkillStore,
     skill_id: &str,
     tool: &str,
+    force: bool,
 ) -> Result<(), AppError> {
+    if !force {
+        scenario_service::refuse_edited_copies(store, &[skill_id.into()], &[tool.into()])?;
+    }
     let targets = store
         .get_targets_for_skill(skill_id)
         .map_err(AppError::db)?;
@@ -74,11 +79,16 @@ pub(crate) fn unsync_skill_for_tool_in_preset(
         if still_referenced {
             return store.delete_target(skill_id, tool).map_err(AppError::db);
         }
-        sync_engine::remove_recorded_deployment_or_warn(
-            &PathBuf::from(&target.target_path),
-            &target.mode,
-            scenario_service::library_source(store, skill_id).as_deref(),
-        );
+        let path = PathBuf::from(&target.target_path);
+        if force {
+            sync_engine::remove_recorded_target_or_warn(&path, &target.mode);
+        } else {
+            sync_engine::remove_recorded_deployment_or_warn(
+                &path,
+                &target.mode,
+                scenario_service::library_source(store, skill_id).as_deref(),
+            );
+        }
     }
     store.delete_target(skill_id, tool).map_err(AppError::db)
 }
@@ -119,11 +129,17 @@ pub async fn sync_skill_to_tool(
     result
 }
 
+/// `force` deletes a copy holding content the library lacks; without it such a
+/// copy refuses the call with nothing changed.
 pub(crate) fn unsync_skill_from_tool_internal(
     store: &SkillStore,
     skill_id: &str,
     tool: &str,
+    force: bool,
 ) -> Result<(), AppError> {
+    if !force {
+        scenario_service::refuse_edited_copies(store, &[skill_id.into()], &[tool.into()])?;
+    }
     let targets = store
         .get_targets_for_skill(skill_id)
         .map_err(AppError::db)?;
@@ -159,11 +175,16 @@ pub(crate) fn unsync_skill_from_tool_internal(
             );
         } else {
             let source = scenario_service::library_source(store, skill_id);
-            match sync_engine::remove_recorded_deployment(
-                &target_path,
-                &target.mode,
-                source.as_deref(),
-            ) {
+            let outcome = if force {
+                sync_engine::remove_recorded_target(&target_path, &target.mode)
+            } else {
+                sync_engine::remove_recorded_deployment(
+                    &target_path,
+                    &target.mode,
+                    source.as_deref(),
+                )
+            };
+            match outcome {
                 Ok(true) => {}
                 Ok(false) => log::warn!(
                     "unsync: preserving {} — no longer matches its recorded {} deployment; \
@@ -188,11 +209,13 @@ pub async fn unsync_skill_from_tool(
     app: AppHandle,
     skill_id: String,
     tool: String,
+    force: Option<bool>,
     store: State<'_, Arc<SkillStore>>,
 ) -> Result<(), AppError> {
     let store = store.inner().clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let outcome = unsync_skill_from_tool_internal(&store, &skill_id, &tool);
+        let outcome =
+            unsync_skill_from_tool_internal(&store, &skill_id, &tool, force.unwrap_or(false));
         log_sync_outcome(&store, "disable", &skill_id, &tool, outcome.as_ref());
         outcome
     })
@@ -302,6 +325,72 @@ pub async fn get_skill_tool_toggles(
     .await?
 }
 
+/// Turn one agent of a preset's skill on or off. Turning it off in the active
+/// preset undeploys the pair, and is refused like any undeploy the user asks
+/// for when the copy holds content the library lacks, unless `force`.
+pub(crate) fn set_skill_tool_toggle_internal(
+    store: &SkillStore,
+    skill_id: &str,
+    preset_id: &str,
+    tool: &str,
+    enabled: bool,
+    force: bool,
+) -> Result<(), AppError> {
+    let skill_ids = store
+        .get_skill_ids_for_scenario(preset_id)
+        .map_err(AppError::db)?;
+    if !skill_ids.iter().any(|id| id == skill_id) {
+        return Err(AppError::not_found("Skill is not enabled in this preset"));
+    }
+
+    let adapter = tool_adapters::find_adapter_with_store(store, tool)
+        .ok_or_else(|| AppError::not_found(format!("Unknown tool: {}", tool)))?;
+    let disabled = disabled_tools(store);
+    let globally_enabled = !disabled.iter().any(|key| key == tool);
+
+    if enabled {
+        if !adapter.is_installed() {
+            return Err(AppError::not_found(format!(
+                "{} is not installed",
+                adapter.display_name
+            )));
+        }
+        if !globally_enabled {
+            return Err(AppError::invalid_input(format!(
+                "{} is disabled",
+                adapter.display_name
+            )));
+        }
+    }
+
+    let is_active = store
+        .get_active_scenario_id()
+        .map_err(AppError::db)?
+        .as_deref()
+        == Some(preset_id);
+    // Refuse before the toggle is written: a toggle left off would let the
+    // next launch drop the deployment anyway.
+    if is_active && !enabled && !force {
+        scenario_service::refuse_edited_copies(store, &[skill_id.into()], &[tool.into()])?;
+    }
+
+    sync_metadata::with_repo_lock("set skill tool toggle", || {
+        store.set_scenario_skill_tool_enabled(preset_id, skill_id, tool, enabled)?;
+        sync_metadata::write_all_from_db_unlocked(store)
+    })
+    .map_err(AppError::db)?;
+
+    if is_active {
+        if enabled {
+            sync_skill_to_tool_internal(store, skill_id, tool)?;
+        } else {
+            unsync_skill_for_tool_in_preset(store, skill_id, tool, force)?;
+        }
+    }
+
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn set_skill_tool_toggle(
     app: AppHandle,
@@ -309,57 +398,19 @@ pub async fn set_skill_tool_toggle(
     preset_id: String,
     tool: String,
     enabled: bool,
+    force: Option<bool>,
     store: State<'_, Arc<SkillStore>>,
 ) -> Result<(), AppError> {
     let store = store.inner().clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let skill_ids = store
-            .get_skill_ids_for_scenario(&preset_id)
-            .map_err(AppError::db)?;
-        if !skill_ids.contains(&skill_id) {
-            return Err(AppError::not_found("Skill is not enabled in this preset"));
-        }
-
-        let adapter = tool_adapters::find_adapter_with_store(&store, &tool)
-            .ok_or_else(|| AppError::not_found(format!("Unknown tool: {}", tool)))?;
-        let disabled = disabled_tools(&store);
-        let globally_enabled = !disabled.contains(&tool);
-
-        if enabled {
-            if !adapter.is_installed() {
-                return Err(AppError::not_found(format!(
-                    "{} is not installed",
-                    adapter.display_name
-                )));
-            }
-            if !globally_enabled {
-                return Err(AppError::invalid_input(format!(
-                    "{} is disabled",
-                    adapter.display_name
-                )));
-            }
-        }
-
-        sync_metadata::with_repo_lock("set skill tool toggle", || {
-            store.set_scenario_skill_tool_enabled(&preset_id, &skill_id, &tool, enabled)?;
-            sync_metadata::write_all_from_db_unlocked(&store)
-        })
-        .map_err(AppError::db)?;
-
-        let is_active = store
-            .get_active_scenario_id()
-            .map_err(AppError::db)?
-            .as_deref()
-            == Some(preset_id.as_str());
-        if is_active {
-            if enabled {
-                sync_skill_to_tool_internal(&store, &skill_id, &tool)?;
-            } else {
-                unsync_skill_for_tool_in_preset(&store, &skill_id, &tool)?;
-            }
-        }
-
-        Ok(())
+        set_skill_tool_toggle_internal(
+            &store,
+            &skill_id,
+            &preset_id,
+            &tool,
+            enabled,
+            force.unwrap_or(false),
+        )
     })
     .await?;
     if result.is_ok() {
@@ -667,7 +718,7 @@ mod tests {
             })
             .unwrap();
 
-        unsync_skill_for_tool_in_preset(&store, "s1", "agent_a").unwrap();
+        unsync_skill_for_tool_in_preset(&store, "s1", "agent_a", false).unwrap();
 
         assert_eq!(
             fs::read_to_string(target.join("mine.txt")).unwrap(),
@@ -704,7 +755,7 @@ mod tests {
                 .unwrap();
         }
 
-        unsync_skill_for_tool_in_preset(&store, "s1", "agent_a").unwrap();
+        unsync_skill_for_tool_in_preset(&store, "s1", "agent_a", false).unwrap();
 
         assert!(target.exists(), "agent_b still deploys this path");
         let remaining = store.get_targets_for_skill("s1").unwrap();
@@ -782,7 +833,7 @@ mod tests {
     fn removed_active_preset_skill_stays_removed_after_restart() {
         let repo = deployed_active_preset_repo();
 
-        unsync_skill_from_tool_internal(&repo.store, "s1", "test_agent").unwrap();
+        unsync_skill_from_tool_internal(&repo.store, "s1", "test_agent", false).unwrap();
         assert!(!repo.deployed.exists());
 
         restart(&repo.store);
@@ -803,7 +854,7 @@ mod tests {
             .set_scenario_skill_tool_enabled("active", "s1", "test_agent", false)
             .unwrap();
         sync_metadata::write_all_from_db(&repo.store).unwrap();
-        unsync_skill_for_tool_in_preset(&repo.store, "s1", "test_agent").unwrap();
+        unsync_skill_for_tool_in_preset(&repo.store, "s1", "test_agent", false).unwrap();
 
         sync_skill_to_tool_internal(&repo.store, "s1", "test_agent").unwrap();
         set_active_preset_tool_toggle(&repo.store, "s1", "test_agent", true).unwrap();
@@ -1113,26 +1164,62 @@ mod tests {
         );
     }
 
+    type Remove = fn(&SkillStore, &str, &str) -> Result<(), AppError>;
+
+    /// Every way the user takes one skill away from one agent: the
+    /// workspace/list toggle, the detail-sheet toggle of the active preset,
+    /// and the batch remove behind the tray and CLI.
+    const REMOVALS: [(&str, Remove); 3] = [
+        ("unsync_skill_from_tool", |store, skill_id, tool| {
+            unsync_skill_from_tool_internal(store, skill_id, tool, false)
+        }),
+        ("preset toggle off", |store, skill_id, tool| {
+            unsync_skill_for_tool_in_preset(store, skill_id, tool, false)
+        }),
+        ("batch remove", |store, skill_id, tool| {
+            scenario_service::apply_skills_to_tools(
+                store,
+                &[skill_id.to_string()],
+                &[tool.to_string()],
+                scenario_service::BatchApplyMode::Remove,
+            )
+        }),
+    ];
+
+    /// A shared directory's copy holds the user's edits. Removing one of its
+    /// agents deletes nothing, so it is not refused; removing the last one
+    /// would delete the copy, so that is.
+    #[test]
+    fn an_edited_shared_copy_is_refused_only_when_its_last_agent_goes() {
+        for (name, remove) in REMOVALS {
+            let (_tmp, store, target) = shared_dir_with_one_skill();
+            store.set_setting("sync_mode", "copy").unwrap();
+            sync_skill_to_tool_internal(&store, "s1", "agent_a").unwrap();
+            sync_skill_to_tool_internal(&store, "s1", "agent_b").unwrap();
+            fs::write(target.join("notes.md"), "mine").unwrap();
+
+            remove(&store, "s1", "agent_a").unwrap();
+            assert_eq!(recorded_tools(&store, "s1"), ["agent_b"], "{name}");
+            let err = remove(&store, "s1", "agent_b").unwrap_err();
+            assert_eq!(
+                err.kind,
+                crate::core::error::ErrorKind::TargetConflict,
+                "{name}"
+            );
+            assert_eq!(recorded_tools(&store, "s1"), ["agent_b"], "{name}");
+            assert_eq!(
+                fs::read_to_string(target.join("notes.md")).unwrap(),
+                "mine",
+                "{name}"
+            );
+        }
+    }
+
     /// Removing one agent of a shared directory keeps the directory and the
     /// other agent's record; removing the last one deletes the directory.
-    /// Every removal path: the workspace/list toggle, the detail-sheet toggle
-    /// of the active preset, and the batch remove behind the tray and CLI.
     #[test]
     fn shared_skills_dir_removal_keeps_the_other_agents_deployment() {
-        type Remove = fn(&SkillStore, &str, &str) -> Result<(), AppError>;
-        let removals: [(&str, Remove); 3] = [
-            ("unsync_skill_from_tool", unsync_skill_from_tool_internal),
-            ("preset toggle off", unsync_skill_for_tool_in_preset),
-            ("batch remove", |store, skill_id, tool| {
-                scenario_service::apply_skills_to_tools(
-                    store,
-                    &[skill_id.to_string()],
-                    &[tool.to_string()],
-                    scenario_service::BatchApplyMode::Remove,
-                )
-            }),
-        ];
-        for (name, remove) in removals {
+        for (name, remove) in REMOVALS {
             let (_tmp, store, target) = shared_dir_with_one_skill();
             sync_skill_to_tool_internal(&store, "s1", "agent_a").unwrap();
             sync_skill_to_tool_internal(&store, "s1", "agent_b").unwrap();
@@ -1388,20 +1475,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn removal_through_a_symlinked_parent_keeps_the_other_agents_directory() {
-        type Remove = fn(&SkillStore, &str, &str) -> Result<(), AppError>;
-        let removals: [(&str, Remove); 3] = [
-            ("unsync_skill_from_tool", unsync_skill_from_tool_internal),
-            ("preset toggle off", unsync_skill_for_tool_in_preset),
-            ("batch remove", |store, skill_id, tool| {
-                scenario_service::apply_skills_to_tools(
-                    store,
-                    &[skill_id.to_string()],
-                    &[tool.to_string()],
-                    scenario_service::BatchApplyMode::Remove,
-                )
-            }),
-        ];
-        for (name, remove) in removals {
+        for (name, remove) in REMOVALS {
             let tmp = tempdir().unwrap();
             let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
             let real = tmp.path().join("real").join("skills");

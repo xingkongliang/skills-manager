@@ -177,12 +177,17 @@ enum SkillsCommand {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Remove managed deployments from one or more agents.
+    /// Remove managed deployments from one or more agents. Refuses copies
+    /// that hold content not in the library unless --force.
     Undeploy {
         #[arg(required = true)]
         references: Vec<String>,
         #[arg(long = "agent", alias = "from", value_name = "AGENT", required = true)]
         agents: Vec<String>,
+        /// Also delete copies that hold content not in the library: edited,
+        /// or holding files or links the library copy lacks.
+        #[arg(long)]
+        force: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -348,11 +353,16 @@ enum PresetCommand {
         dry_run: bool,
     },
     /// Remove this preset's deployed pairs without changing its membership.
+    /// Refuses copies that hold content not in the library unless --force.
     #[command(alias = "disable", alias = "stop", alias = "close", alias = "off")]
     Undeploy {
         reference: String,
         #[arg(long = "agent", value_name = "AGENT")]
         agents: Vec<String>,
+        /// Also delete copies that hold content not in the library: edited,
+        /// or holding files or links the library copy lacks.
+        #[arg(long)]
+        force: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -1056,15 +1066,16 @@ fn run_skills(args: SkillsArgs, store: &SkillStore, json: bool) -> anyhow::Resul
             agents,
             dry_run,
         } => {
-            let report = run_skill_deployment(store, &references, &agents, true, dry_run)?;
+            let report = run_skill_deployment(store, &references, &agents, true, dry_run, false)?;
             print_json(&report, json);
         }
         SkillsCommand::Undeploy {
             references,
             agents,
+            force,
             dry_run,
         } => {
-            let report = run_skill_deployment(store, &references, &agents, false, dry_run)?;
+            let report = run_skill_deployment(store, &references, &agents, false, dry_run, force)?;
             print_json(&report, json);
         }
         SkillsCommand::Status { reference } => {
@@ -1378,12 +1389,15 @@ fn target_is_current_for_deploy(
         })
 }
 
+/// `force` only matters for an undeploy: it deletes copies that hold content
+/// the library lacks instead of refusing them.
 fn run_skill_deployment(
     store: &SkillStore,
     references: &[String],
     requested_agents: &[String],
     deploy: bool,
     dry_run: bool,
+    force: bool,
 ) -> anyhow::Result<SkillDeploymentReport> {
     let skills = resolve_skill_references(store, references)?;
     if requested_agents.is_empty() {
@@ -1435,6 +1449,9 @@ fn run_skill_deployment(
     if dry_run && deploy {
         scenario_service::preflight_add_skills_to_tools(store, &skill_ids, &agent_keys)
             .map_err(map_app_err)?;
+    } else if dry_run && !force {
+        scenario_service::refuse_edited_copies(store, &skill_ids, &agent_keys)
+            .map_err(map_app_err)?;
     } else if !dry_run {
         scenario_service::apply_skills_to_tools(
             store,
@@ -1442,6 +1459,8 @@ fn run_skill_deployment(
             &agent_keys,
             if deploy {
                 scenario_service::BatchApplyMode::Add
+            } else if force {
+                scenario_service::BatchApplyMode::ForceRemove
             } else {
                 scenario_service::BatchApplyMode::Remove
             },
@@ -2978,15 +2997,16 @@ fn run_presets(args: PresetArgs, store: &SkillStore, json: bool) -> anyhow::Resu
             agents,
             dry_run,
         } => {
-            let report = run_preset_deployment(store, &reference, &agents, true, dry_run)?;
+            let report = run_preset_deployment(store, &reference, &agents, true, dry_run, false)?;
             print_json(&report, json);
         }
         PresetCommand::Undeploy {
             reference,
             agents,
+            force,
             dry_run,
         } => {
-            let report = run_preset_deployment(store, &reference, &agents, false, dry_run)?;
+            let report = run_preset_deployment(store, &reference, &agents, false, dry_run, force)?;
             print_json(&report, json);
         }
         PresetCommand::Status { reference, agents } => {
@@ -3192,12 +3212,15 @@ fn preset_status(
     })
 }
 
+/// `force` only matters for an undeploy: it deletes copies that hold content
+/// the library lacks instead of refusing them.
 fn run_preset_deployment(
     store: &SkillStore,
     reference: &str,
     requested_agents: &[String],
     deploy: bool,
     dry_run: bool,
+    force: bool,
 ) -> anyhow::Result<PresetDeploymentReport> {
     let preset = resolve_scenario(store, reference)?;
     let skill_ids = store.get_skill_ids_for_scenario(&preset.id)?;
@@ -3246,6 +3269,9 @@ fn run_preset_deployment(
     if dry_run && deploy {
         scenario_service::preflight_add_skills_to_tools(store, &skill_ids, &agent_keys)
             .map_err(map_app_err)?;
+    } else if dry_run && !force {
+        scenario_service::refuse_edited_copies(store, &skill_ids, &agent_keys)
+            .map_err(map_app_err)?;
     } else if !dry_run {
         scenario_service::apply_skills_to_tools(
             store,
@@ -3253,6 +3279,8 @@ fn run_preset_deployment(
             &agent_keys,
             if deploy {
                 scenario_service::BatchApplyMode::Add
+            } else if force {
+                scenario_service::BatchApplyMode::ForceRemove
             } else {
                 scenario_service::BatchApplyMode::Remove
             },
@@ -4240,11 +4268,18 @@ mod tests {
             &["test_agent".to_string()],
             true,
             true,
+            false,
         )
         .unwrap_err();
-        let preset_err =
-            run_preset_deployment(&store, "Demo", &["test_agent".to_string()], true, true)
-                .unwrap_err();
+        let preset_err = run_preset_deployment(
+            &store,
+            "Demo",
+            &["test_agent".to_string()],
+            true,
+            true,
+            false,
+        )
+        .unwrap_err();
         let sync_err = run_sync(&store, Some("Demo"), Some("test_agent"), true).unwrap_err();
         assert_eq!(store.get_active_scenario_id().unwrap(), None);
         assert!(store.get_all_targets().unwrap().is_empty());
@@ -4254,11 +4289,18 @@ mod tests {
             &["test_agent".to_string()],
             true,
             false,
+            false,
         )
         .unwrap_err();
-        let real_preset_err =
-            run_preset_deployment(&store, "Demo", &["test_agent".to_string()], true, false)
-                .unwrap_err();
+        let real_preset_err = run_preset_deployment(
+            &store,
+            "Demo",
+            &["test_agent".to_string()],
+            true,
+            false,
+            false,
+        )
+        .unwrap_err();
         let real_sync_err = run_sync(&store, Some("Demo"), Some("test_agent"), false).unwrap_err();
         for error in [
             skill_err,
@@ -4389,41 +4431,87 @@ mod tests {
         .unwrap();
     }
 
-    /// `skills undeploy` deleted a copy the user had written into. It now keeps
-    /// it, drops the record and reports the path as preserved, which is a
-    /// success, not "target path still exists". An unedited copy still goes.
+    /// `skills undeploy` and `presets undeploy` deleted a copy the user had
+    /// written into. They now refuse with the machine-readable conflict and
+    /// change nothing, in the dry run as in the real run; `--force` deletes
+    /// it. An unedited copy goes without `--force`.
     #[test]
-    fn undeploy_keeps_an_edited_copy_and_reports_it_as_preserved() {
-        let tmp = tempdir().unwrap();
-        let (store, root) = sync_mode_fixture(tmp.path(), "copy");
-        let run = |deploy: bool| {
-            run_skill_deployment(
-                &store,
-                &["demo".to_string()],
-                &["test_agent".to_string()],
-                deploy,
-                false,
-            )
-            .unwrap()
-        };
-        let copy = root.join("demo");
+    fn undeploy_refuses_an_edited_copy_unless_forced() {
+        for command in ["skills", "presets"] {
+            let tmp = tempdir().unwrap();
+            let (store, root) = sync_mode_fixture(tmp.path(), "copy");
+            store
+                .insert_scenario(&ScenarioRecord {
+                    id: "preset-demo".to_string(),
+                    name: "Demo".to_string(),
+                    description: None,
+                    icon: None,
+                    sort_order: 0,
+                    created_at: 1,
+                    updated_at: 1,
+                })
+                .unwrap();
+            store
+                .add_skill_to_scenario("preset-demo", "skill-demo")
+                .unwrap();
+            let agents = ["test_agent".to_string()];
+            let undeploy = |dry_run: bool, force: bool| -> anyhow::Result<(usize, Vec<String>)> {
+                Ok(if command == "skills" {
+                    let report = run_skill_deployment(
+                        &store,
+                        &["demo".to_string()],
+                        &agents,
+                        false,
+                        dry_run,
+                        force,
+                    )?;
+                    (report.changed_pairs, report.preserved)
+                } else {
+                    let report =
+                        run_preset_deployment(&store, "Demo", &agents, false, dry_run, force)?;
+                    (report.changed_pairs, report.preserved)
+                })
+            };
+            let deploy = || {
+                run_skill_deployment(&store, &["demo".to_string()], &agents, true, false, false)
+                    .unwrap()
+            };
+            let copy = root.join("demo");
 
-        run(true);
-        fs::write(copy.join("notes.md"), "user edit").unwrap();
-        let report = run(false);
-        assert!(report.ok);
-        assert_eq!(report.preserved, vec![copy.to_string_lossy().to_string()]);
-        assert_eq!(
-            fs::read_to_string(copy.join("notes.md")).unwrap(),
-            "user edit"
-        );
-        assert!(store.get_all_targets().unwrap().is_empty());
+            deploy();
+            fs::write(copy.join("notes.md"), "user edit").unwrap();
+            for dry_run in [true, false] {
+                let err = undeploy(dry_run, false).unwrap_err();
+                let envelope = error_envelope(&err);
+                assert_eq!(
+                    envelope["code"], "TARGET_CONFLICT",
+                    "{command} dry_run={dry_run}"
+                );
+                assert_eq!(
+                    envelope["details"]["conflicts"][0]["path"],
+                    copy.to_string_lossy().as_ref()
+                );
+                assert_eq!(
+                    fs::read_to_string(copy.join("notes.md")).unwrap(),
+                    "user edit"
+                );
+                assert_eq!(store.get_all_targets().unwrap().len(), 1, "{command}");
+            }
+            assert_eq!(undeploy(true, true).unwrap().0, 1, "{command}");
+            assert!(copy.exists(), "{command}: a forced dry run writes nothing");
 
-        fs::remove_dir_all(&copy).unwrap();
-        run(true);
-        let report = run(false);
-        assert!(report.preserved.is_empty());
-        assert!(!copy.exists());
+            let (_, preserved) = undeploy(false, true).unwrap();
+            assert!(preserved.is_empty(), "{command}");
+            assert!(!copy.exists(), "{command}: --force deletes the copy");
+            assert!(store.get_all_targets().unwrap().is_empty(), "{command}");
+
+            deploy();
+            undeploy(false, false).unwrap();
+            assert!(
+                !copy.exists(),
+                "{command}: an unedited copy needs no --force"
+            );
+        }
     }
 
     /// #718: after an agent's skills directory moves, `skills deploy` counts
@@ -4440,6 +4528,7 @@ mod tests {
                 &["test_agent".to_string()],
                 true,
                 dry_run,
+                false,
             )
             .unwrap()
         };
@@ -4492,7 +4581,7 @@ mod tests {
             .unwrap();
         store.add_skill_to_scenario("preset-dev", "skill-demo").unwrap();
         let deploy = |dry_run: bool| {
-            run_preset_deployment(&store, "Dev", &["test_agent".to_string()], true, dry_run)
+            run_preset_deployment(&store, "Dev", &["test_agent".to_string()], true, dry_run, false)
                 .unwrap()
         };
         assert_eq!(deploy(false).changed_pairs, 1);
@@ -4604,6 +4693,7 @@ mod tests {
                 &["test_agent".to_string()],
                 true,
                 dry_run,
+                false,
             )
             .unwrap()
         };
@@ -4640,6 +4730,7 @@ mod tests {
             &["demo".to_string()],
             &["test_agent".to_string()],
             true,
+            false,
             false,
         )
         .unwrap();
@@ -4717,6 +4808,7 @@ mod tests {
             &["test_agent".to_string()],
             true,
             true,
+            false,
         )
         .unwrap();
         assert_eq!(dry_run.changed_pairs, 1);
@@ -4728,6 +4820,7 @@ mod tests {
             &["demo".to_string()],
             &["test_agent".to_string()],
             true,
+            false,
             false,
         )
         .unwrap();
@@ -4748,6 +4841,7 @@ mod tests {
             &["test_agent".to_string()],
             false,
             true,
+            false,
         )
         .unwrap();
         assert_eq!(dry_remove.changed_pairs, 1);
@@ -4759,6 +4853,7 @@ mod tests {
             &["test_agent".to_string()],
             false,
             false,
+            false,
         )
         .unwrap();
         assert!(!target_root.join("demo").exists());
@@ -4768,6 +4863,7 @@ mod tests {
             &store,
             &["demo".to_string()],
             &["test_agent".to_string()],
+            false,
             false,
             false,
         )
@@ -4791,7 +4887,7 @@ mod tests {
             .unwrap();
 
         let deployed =
-            run_preset_deployment(&store, "Web Dev", &["test_agent".to_string()], true, false)
+            run_preset_deployment(&store, "Web Dev", &["test_agent".to_string()], true, false, false)
                 .unwrap();
         assert_eq!(deployed.changed_pairs, 1);
         let status = preset_status(&store, "Web Dev", &["test_agent".to_string()]).unwrap();
@@ -4816,7 +4912,7 @@ mod tests {
             .iter()
             .any(|agent| { agent.key == "test_agent" && agent.deployed && !agent.installed }));
 
-        run_preset_deployment(&store, "Web Dev", &[], false, false).unwrap();
+        run_preset_deployment(&store, "Web Dev", &[], false, false, false).unwrap();
         tool_service::set_custom_tools(&store, &[test_agent]).unwrap();
         let status = preset_status(&store, "Web Dev", &["test_agent".to_string()]).unwrap();
         assert_eq!(status.agents[0].status, "inactive");
@@ -4853,6 +4949,7 @@ mod tests {
             &["demo".to_string(), "broken".to_string()],
             &["test_agent".to_string()],
             true,
+            false,
             false,
         )
         .unwrap_err();

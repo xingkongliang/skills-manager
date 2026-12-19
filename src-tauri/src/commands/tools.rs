@@ -889,7 +889,8 @@ mod tests {
         let tmp = tempdir().unwrap();
         central_repo::set_test_base_dir_override(Some(tmp.path().join("library")));
         let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
-        let source_base = tmp.path().join("central");
+        // In the library, where a preset toggle's metadata write expects it.
+        let source_base = central_repo::skills_dir();
         let old_base = tmp.path().join("old-skills");
         let new_base = tmp.path().join("new-skills");
         for dir in [&source_base, &old_base, &new_base] {
@@ -1159,22 +1160,47 @@ mod tests {
         }
     }
 
-    /// Every way the app takes one skill away from an agent.
-    const UNDEPLOYS: [(&str, Resync); 6] = [
-        ("toggle off", |store| {
-            crate::commands::sync::unsync_skill_from_tool_internal(store, "a", "test_agent")
+    type Undeploy = fn(&SkillStore, bool) -> Result<(), AppError>;
+
+    /// Every way the user takes one skill away from an agent. `true` is "delete
+    /// it anyway", given once they have been shown the edited copy.
+    const ASKED_UNDEPLOYS: [(&str, Undeploy); 4] = [
+        ("toggle off", |store, force| {
+            crate::commands::sync::unsync_skill_from_tool_internal(store, "a", "test_agent", force)
         }),
-        ("toggle off in a preset", |store| {
-            crate::commands::sync::unsync_skill_for_tool_in_preset(store, "a", "test_agent")
+        ("toggle off in a preset", |store, force| {
+            crate::commands::sync::unsync_skill_for_tool_in_preset(store, "a", "test_agent", force)
         }),
-        ("batch or preset removal", |store| {
+        (
+            "the preset's agent toggle in the detail panel",
+            |store, force| {
+                crate::commands::sync::set_skill_tool_toggle_internal(
+                    store,
+                    "a",
+                    "active",
+                    "test_agent",
+                    false,
+                    force,
+                )
+            },
+        ),
+        ("batch or preset removal", |store, force| {
             scenario_service::apply_skills_to_tools(
                 store,
                 &["a".to_string()],
                 &["test_agent".to_string()],
-                scenario_service::BatchApplyMode::Remove,
+                if force {
+                    scenario_service::BatchApplyMode::ForceRemove
+                } else {
+                    scenario_service::BatchApplyMode::Remove
+                },
             )
         }),
+    ];
+
+    /// Removals nobody asked for skill by skill. They keep an edited copy and
+    /// drop the record (the next step stops them removing anything at all).
+    const AUTOMATIC_UNDEPLOYS: [(&str, Resync); 3] = [
         ("disabling the agent", |store| {
             set_tool_enabled_internal(store, "test_agent", false)
         }),
@@ -1206,25 +1232,55 @@ mod tests {
     }
 
     /// Undeploying deleted a copy the user had written into: the row said
-    /// `copy`, and a real directory was all the check asked for (#593).
+    /// `copy`, and a real directory was all the check asked for (#593). Now
+    /// the undeploy is refused with the copy's path and nothing changed, the
+    /// preset toggle included, so the next launch still deploys the pair.
     #[test]
-    fn undeploying_keeps_an_edited_copy_and_drops_the_record() {
-        for (name, undeploy) in UNDEPLOYS {
+    fn an_undeploy_the_user_asked_for_refuses_an_edited_copy() {
+        for (name, undeploy) in ASKED_UNDEPLOYS {
             let deployed = edited_copy();
-            undeploy(&deployed.store).unwrap();
+            let err = undeploy(&deployed.store, false).unwrap_err();
+            assert_eq!(
+                err.kind,
+                crate::core::error::ErrorKind::TargetConflict,
+                "{name}"
+            );
+            let paths: Vec<String> = err
+                .details
+                .as_ref()
+                .unwrap()
+                .conflicts
+                .iter()
+                .map(|c| c.path.clone())
+                .collect();
+            assert_eq!(paths, [deployed.old_copy.to_string_lossy()], "{name}");
             assert!(
                 copy_still_edited(&deployed),
                 "{name} deleted the edited copy"
             );
-            assert!(!has_record(&deployed), "{name} kept the record");
+            assert!(has_record(&deployed), "{name} dropped the record");
+            let next_launch =
+                scenario_service::collect_scenario_sync_targets(&deployed.store, "active").unwrap();
+            assert!(
+                next_launch.iter().any(|t| t.tool == "test_agent"),
+                "{name} turned the preset toggle off"
+            );
         }
     }
 
     /// `content_hash` skips `.gitignore`, so a hash comparison would call this
     /// copy unedited and delete the user's file.
     #[test]
-    fn undeploying_keeps_a_copy_whose_only_edit_the_hash_cannot_see() {
-        for (name, undeploy) in UNDEPLOYS {
+    fn a_gitignore_the_hash_cannot_see_still_counts_as_an_edit() {
+        for (name, undeploy) in ASKED_UNDEPLOYS {
+            let deployed = unedited_copy();
+            fs::write(deployed.old_copy.join(".gitignore"), "mine\n").unwrap();
+            assert!(
+                undeploy(&deployed.store, false).is_err(),
+                "{name} was not refused"
+            );
+        }
+        for (name, undeploy) in AUTOMATIC_UNDEPLOYS {
             let deployed = unedited_copy();
             fs::write(deployed.old_copy.join(".gitignore"), "mine\n").unwrap();
             undeploy(&deployed.store).unwrap();
@@ -1237,8 +1293,37 @@ mod tests {
     }
 
     #[test]
-    fn undeploying_still_removes_an_unedited_copy() {
-        for (name, undeploy) in UNDEPLOYS {
+    fn deleting_anyway_removes_the_edited_copy() {
+        for (name, undeploy) in ASKED_UNDEPLOYS {
+            let deployed = edited_copy();
+            undeploy(&deployed.store, true).unwrap();
+            assert!(!deployed.old_copy.exists(), "{name} left the copy");
+            assert!(!has_record(&deployed), "{name} kept the record");
+        }
+    }
+
+    #[test]
+    fn automatic_undeploys_keep_an_edited_copy_and_drop_the_record() {
+        for (name, undeploy) in AUTOMATIC_UNDEPLOYS {
+            let deployed = edited_copy();
+            undeploy(&deployed.store).unwrap();
+            assert!(
+                copy_still_edited(&deployed),
+                "{name} deleted the edited copy"
+            );
+            assert!(!has_record(&deployed), "{name} kept the record");
+        }
+    }
+
+    #[test]
+    fn every_undeploy_still_removes_an_unedited_copy() {
+        for (name, undeploy) in ASKED_UNDEPLOYS {
+            let deployed = unedited_copy();
+            undeploy(&deployed.store, false).unwrap();
+            assert!(!deployed.old_copy.exists(), "{name} left the unedited copy");
+            assert!(!has_record(&deployed), "{name} kept the record");
+        }
+        for (name, undeploy) in AUTOMATIC_UNDEPLOYS {
             let deployed = unedited_copy();
             undeploy(&deployed.store).unwrap();
             assert!(!deployed.old_copy.exists(), "{name} left the unedited copy");

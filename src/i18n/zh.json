@@ -1188,5 +1188,11 @@
     "gotIt": "知道了",
     "fullChangelog": "查看完整更新日志",
     "close": "关闭"
+  },
+  "editedCopy": {
+    "title": "删除 Agent 里改过的副本？",
+    "message": "这个 Agent 里的 Skill 副本有技能库里没有的改动。移除这个 Skill 会把副本连同这些改动一起删掉。想保留改动，请先取消，到这个 Agent 的页面点「上传」。",
+    "confirm": "仍然删除",
+    "kept": "已保留 {{path}}：它有技能库里没有的改动。单独移除这个 Skill 才会删除它。"
   }
 }
