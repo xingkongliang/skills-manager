@@ -1994,7 +1994,7 @@ fn apply_remove(
                     _ => None,
                 };
                 if force {
-                    sync_engine::remove_recorded_target(path, single)
+                    sync_engine::remove_recorded_deployment_anyway(path, single, source.as_deref())
                 } else {
                     sync_engine::remove_recorded_deployment(path, single, source.as_deref())
                 }

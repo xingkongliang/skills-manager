@@ -80,14 +80,17 @@ pub(crate) fn unsync_skill_for_tool_in_preset(
             return store.delete_target(skill_id, tool).map_err(AppError::db);
         }
         let path = PathBuf::from(&target.target_path);
+        let source = scenario_service::library_source(store, skill_id);
         if force {
-            sync_engine::remove_recorded_target_or_warn(&path, &target.mode);
-        } else {
-            sync_engine::remove_recorded_deployment_or_warn(
+            if let Err(e) = sync_engine::remove_recorded_deployment_anyway(
                 &path,
                 &target.mode,
-                scenario_service::library_source(store, skill_id).as_deref(),
-            );
+                source.as_deref(),
+            ) {
+                log::warn!("Failed to remove sync target {}: {e}", path.display());
+            }
+        } else {
+            sync_engine::remove_recorded_deployment_or_warn(&path, &target.mode, source.as_deref());
         }
     }
     store.delete_target(skill_id, tool).map_err(AppError::db)
@@ -176,7 +179,11 @@ pub(crate) fn unsync_skill_from_tool_internal(
         } else {
             let source = scenario_service::library_source(store, skill_id);
             let outcome = if force {
-                sync_engine::remove_recorded_target(&target_path, &target.mode)
+                sync_engine::remove_recorded_deployment_anyway(
+                    &target_path,
+                    &target.mode,
+                    source.as_deref(),
+                )
             } else {
                 sync_engine::remove_recorded_deployment(
                     &target_path,

@@ -1466,8 +1466,14 @@ fn run_skill_deployment(
             },
         )
         .map_err(map_app_err)?;
-        let verification =
-            verify_deployment_state(store, &skill_ids, &agent_keys, deploy, &existing_targets)?;
+        let verification = verify_deployment_state(
+            store,
+            &skill_ids,
+            &agent_keys,
+            deploy,
+            &existing_targets,
+            force,
+        )?;
         for skill in &skills {
             for agent in &agent_keys {
                 if verification
@@ -1514,6 +1520,7 @@ fn verify_deployment_state(
     agent_keys: &[String],
     deployed: bool,
     previous_targets: &[app_lib::core::skill_store::SkillTargetRecord],
+    forced: bool,
 ) -> anyhow::Result<DeploymentVerification> {
     let current_targets = store.get_all_targets()?;
     let adapter_roots = adapter_skills_roots(store);
@@ -1595,14 +1602,20 @@ fn verify_deployment_state(
                             // reporting it as a failure would train users to
                             // ignore the warning (#363).
                             // A copy the user wrote into counts as taken
-                            // over too: undeploy keeps it on purpose.
+                            // over too: undeploy keeps it on purpose, unless
+                            // it was told to delete it (`--force`).
+                            let path = Path::new(&previous.target_path);
                             let source = scenario_service::library_source(store, skill_id);
-                            let preserved_deliberately = !sync_engine::is_removable_deployment(
-                                Path::new(&previous.target_path),
-                                &previous.mode,
-                                source.as_deref(),
-                            )
-                            .unwrap_or(true);
+                            let ours = if forced {
+                                sync_engine::matches_recorded_deployment(path, &previous.mode)
+                            } else {
+                                sync_engine::is_removable_deployment(
+                                    path,
+                                    &previous.mode,
+                                    source.as_deref(),
+                                )
+                            };
+                            let preserved_deliberately = !ours.unwrap_or(true);
                             if preserved_deliberately {
                                 preserved.push(previous.target_path.clone());
                             } else {
@@ -3286,8 +3299,14 @@ fn run_preset_deployment(
             },
         )
         .map_err(map_app_err)?;
-        let verification =
-            verify_deployment_state(store, &skill_ids, &agent_keys, deploy, &existing_targets)?;
+        let verification = verify_deployment_state(
+            store,
+            &skill_ids,
+            &agent_keys,
+            deploy,
+            &existing_targets,
+            force,
+        )?;
         for skill_id in &skill_ids {
             let skill = store
                 .get_skill_by_id(skill_id)?
@@ -4512,6 +4531,33 @@ mod tests {
                 "{command}: an unedited copy needs no --force"
             );
         }
+    }
+
+    /// `--force` that fails to delete the copy is a failure, not a copy kept
+    /// on purpose: the user asked for it gone.
+    #[cfg(unix)]
+    #[test]
+    fn a_forced_undeploy_that_cannot_delete_the_copy_fails() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempdir().unwrap();
+        let (store, root) = sync_mode_fixture(tmp.path(), "copy");
+        let agents = ["test_agent".to_string()];
+        let run = |deploy: bool, force: bool| {
+            run_skill_deployment(&store, &["demo".to_string()], &agents, deploy, false, force)
+        };
+        run(true, false).unwrap();
+        fs::write(root.join("demo/notes.md"), "user edit").unwrap();
+
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o555)).unwrap();
+        let outcome = run(false, true);
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let err = outcome.unwrap_err();
+        assert!(
+            format!("{err:#}").contains("target path still exists"),
+            "{err:#}"
+        );
+        assert!(root.join("demo").is_dir());
     }
 
     /// #718: after an agent's skills directory moves, `skills deploy` counts

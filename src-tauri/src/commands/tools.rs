@@ -1302,6 +1302,30 @@ mod tests {
         }
     }
 
+    /// The agent folder was replaced by a link into the library after the
+    /// copy was recorded, so the "copy" is the library's own directory. Even
+    /// "delete anyway" must leave the library's skill alone.
+    #[cfg(unix)]
+    #[test]
+    fn deleting_anyway_never_deletes_the_library_itself() {
+        for (name, undeploy) in ASKED_UNDEPLOYS {
+            let deployed = unedited_copy();
+            fs::remove_dir_all(&deployed.old_base).unwrap();
+            std::os::unix::fs::symlink(central_repo::skills_dir(), &deployed.old_base).unwrap();
+            let library_skill = central_repo::skills_dir().join("skill-a/SKILL.md");
+
+            assert!(
+                undeploy(&deployed.store, false).is_err(),
+                "{name} was not refused"
+            );
+            undeploy(&deployed.store, true).unwrap();
+            assert!(
+                library_skill.is_file(),
+                "{name} deleted the library's skill"
+            );
+        }
+    }
+
     #[test]
     fn automatic_undeploys_keep_an_edited_copy_and_drop_the_record() {
         for (name, undeploy) in AUTOMATIC_UNDEPLOYS {

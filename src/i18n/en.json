@@ -1191,7 +1191,7 @@
   },
   "editedCopy": {
     "title": "Delete the agent's edited copy?",
-    "message": "The agent's copy of this skill has changes that are not in the library. Removing the skill deletes the copy and those changes. To keep them, cancel and use Upload on the agent's page first.",
+    "message": "The agent's copy of this skill has changes that are not in the library. Removing the skill deletes the copy and those changes. To keep them, cancel and copy what you need out of the folder below first.",
     "confirm": "Delete anyway",
     "kept": "Kept {{path}}: it has changes that are not in the library. Remove that skill on its own to delete it."
   }
