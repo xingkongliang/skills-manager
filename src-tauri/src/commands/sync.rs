@@ -170,9 +170,9 @@ fn log_sync_outcome(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{central_repo, sync_metadata, tool_adapters};
     use crate::core::skill_store::{ScenarioRecord, SkillRecord, SkillTargetRecord};
     use crate::core::tool_adapters::CustomToolDef;
+    use crate::core::{central_repo, sync_metadata, tool_adapters};
     use std::fs;
     use tempfile::tempdir;
 
@@ -521,9 +521,15 @@ mod tests {
         restart(&repo.store);
 
         let agent_dir = repo.deployed.parent().unwrap();
-        assert!(!agent_dir.join("new-skill").exists(), "the restart deployed it");
+        assert!(
+            !agent_dir.join("new-skill").exists(),
+            "the restart deployed it"
+        );
         assert!(repo.store.get_targets_for_skill("s2").unwrap().is_empty());
-        assert!(repo.deployed.exists(), "the restart removed what was deployed");
+        assert!(
+            repo.deployed.exists(),
+            "the restart removed what was deployed"
+        );
     }
 
     /// A restore brings back the library and its presets, the active one
@@ -556,7 +562,10 @@ mod tests {
 
         assert_eq!(listing(), before);
         assert!(repo.store.get_targets_for_skill("s2").unwrap().is_empty());
-        assert_eq!(recorded_tools(&repo.store, "s1"), vec!["test_agent".to_string()]);
+        assert_eq!(
+            recorded_tools(&repo.store, "s1"),
+            vec!["test_agent".to_string()]
+        );
     }
 
     /// #549: removing an active-preset skill from one agent in the workspace
@@ -603,7 +612,10 @@ mod tests {
         crate::commands::presets::sync_skill_to_preset_agents(&repo.store, "other", "s2").unwrap();
 
         assert!(repo.deployed.parent().unwrap().join("new-skill").exists());
-        assert_eq!(recorded_tools(&repo.store, "s2"), vec!["test_agent".to_string()]);
+        assert_eq!(
+            recorded_tools(&repo.store, "s2"),
+            vec!["test_agent".to_string()]
+        );
     }
 
     /// The same gap in the other direction: a skill added back must still be
@@ -621,7 +633,10 @@ mod tests {
         restart(&repo.store);
 
         assert!(repo.deployed.exists());
-        assert_eq!(recorded_tools(&repo.store, "s1"), vec!["test_agent".to_string()]);
+        assert_eq!(
+            recorded_tools(&repo.store, "s1"),
+            vec!["test_agent".to_string()]
+        );
     }
 
     /// The tray's remove action and the CLI's `presets undeploy` / `skills

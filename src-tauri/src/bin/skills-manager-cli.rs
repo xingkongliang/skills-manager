@@ -4572,7 +4572,10 @@ mod tests {
         other.central_path = other_dir.to_string_lossy().to_string();
         other.source_ref = Some(other.central_path.clone());
         store.insert_skill(&other).unwrap();
-        for (id, name, members) in [("preset-demo", "Demo", demos), ("preset-other", "Other", others)] {
+        for (id, name, members) in [
+            ("preset-demo", "Demo", demos),
+            ("preset-other", "Other", others),
+        ] {
             store
                 .insert_scenario(&ScenarioRecord {
                     id: id.to_string(),
@@ -4601,14 +4604,27 @@ mod tests {
     fn deactivating_the_active_preset_no_longer_switches_to_another() {
         let tmp = tempdir().unwrap();
         let (store, root) = two_preset_fixture(tmp.path(), &["skill-demo"], &["skill-other"]);
-        preset_command(&store, PresetCommand::Apply { reference: "Demo".into() });
+        preset_command(
+            &store,
+            PresetCommand::Apply {
+                reference: "Demo".into(),
+            },
+        );
         assert!(root.join("demo").exists());
 
-        preset_command(&store, PresetCommand::Deactivate { reference: "Demo".into() });
+        preset_command(
+            &store,
+            PresetCommand::Deactivate {
+                reference: "Demo".into(),
+            },
+        );
 
         assert_eq!(store.get_active_scenario_id().unwrap(), None);
         assert!(!root.join("demo").exists());
-        assert!(!root.join("other").exists(), "it switched to the other preset");
+        assert!(
+            !root.join("other").exists(),
+            "it switched to the other preset"
+        );
     }
 
     /// Deactivating a preset that is not the active one keeps the skills the
@@ -4618,12 +4634,29 @@ mod tests {
         let tmp = tempdir().unwrap();
         let (store, root) =
             two_preset_fixture(tmp.path(), &["skill-demo", "skill-other"], &["skill-demo"]);
-        preset_command(&store, PresetCommand::Apply { reference: "Other".into() });
-        run_preset_deployment(&store, "Demo", &["test_agent".to_string()], true, false, false)
-            .unwrap();
+        preset_command(
+            &store,
+            PresetCommand::Apply {
+                reference: "Other".into(),
+            },
+        );
+        run_preset_deployment(
+            &store,
+            "Demo",
+            &["test_agent".to_string()],
+            true,
+            false,
+            false,
+        )
+        .unwrap();
         assert!(root.join("other").exists());
 
-        preset_command(&store, PresetCommand::Deactivate { reference: "Demo".into() });
+        preset_command(
+            &store,
+            PresetCommand::Deactivate {
+                reference: "Demo".into(),
+            },
+        );
 
         assert!(root.join("demo").exists(), "the active preset's skill went");
         assert!(!root.join("other").exists());
@@ -4639,13 +4672,21 @@ mod tests {
     fn skills_sync_adds_a_preset_without_switching_to_it() {
         let tmp = tempdir().unwrap();
         let (store, root) = two_preset_fixture(tmp.path(), &["skill-demo"], &["skill-other"]);
-        preset_command(&store, PresetCommand::Apply { reference: "Demo".into() });
+        preset_command(
+            &store,
+            PresetCommand::Apply {
+                reference: "Demo".into(),
+            },
+        );
 
         let report = run_sync(&store, Some("Other"), None, false).unwrap();
 
         assert!(report.ok);
         assert!(root.join("other").exists());
-        assert!(root.join("demo").exists(), "it removed the active preset's skill");
+        assert!(
+            root.join("demo").exists(),
+            "it removed the active preset's skill"
+        );
         assert_eq!(
             store.get_active_scenario_id().unwrap().as_deref(),
             Some("preset-demo")

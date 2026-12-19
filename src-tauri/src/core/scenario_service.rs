@@ -8,8 +8,7 @@ use super::{
     central_repo, content_hash,
     error::{AppError, TargetConflictDetail},
     skill_store::{ScenarioRecord, SkillStore, SkillTargetRecord},
-    sync_engine, tool_adapters,
-    tool_service,
+    sync_engine, tool_adapters, tool_service,
 };
 
 #[derive(Debug, Clone)]
@@ -1169,8 +1168,7 @@ pub fn sync_skill_to_scenario_agents(
                 // As in `sync_desired_targets`: a path another tool
                 // still deploys to is its live deployment.
                 let claimed_by_another_tool = old_targets.iter().any(|other| {
-                    other.tool != adapter.key
-                        && PathBuf::from(&other.target_path) == old_path
+                    other.tool != adapter.key && PathBuf::from(&other.target_path) == old_path
                 });
                 if claimed_by_another_tool {
                     log::info!(
@@ -1187,9 +1185,9 @@ pub fn sync_skill_to_scenario_agents(
         }
 
         let mode = sync_engine::sync_mode_for_tool(&adapter.key, configured_mode.as_deref());
-        let same_path_record = old_targets.iter().find(|old| {
-            old.tool == adapter.key && PathBuf::from(&old.target_path) == target
-        });
+        let same_path_record = old_targets
+            .iter()
+            .find(|old| old.tool == adapter.key && PathBuf::from(&old.target_path) == target);
         if recorded_target_is_current(
             same_path_record,
             &source,
