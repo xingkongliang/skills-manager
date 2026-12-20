@@ -1850,8 +1850,16 @@ fn run_install(
         }
     };
 
+    // Deployed after the install released the library lock, like every other
+    // deploy command. Reported from what the deploy did, not from records an
+    // earlier deployment may have left behind.
     let (synced, not_deployed_to) = if preset_id.is_some() {
-        deployment_after_install(store, &skill_id)?
+        let outcome = scenario_service::deploy_skill_to_enabled_agents(store, &skill_id)
+            .map_err(map_app_err)?;
+        (
+            !outcome.agents.is_empty() && outcome.failed.is_empty(),
+            outcome.failed,
+        )
     } else {
         (false, Vec::new())
     };
@@ -1866,20 +1874,6 @@ fn run_install(
         preset_id,
         not_deployed_to,
     })
-}
-
-/// What `install --sync` actually deployed, read back rather than assumed: a
-/// target can be refused (`TARGET_CONFLICT`) or fail while the install
-/// stands, and a reinstall's failed redeploy leaves the old record behind.
-/// Synced means every enabled agent has the current content, and there is one.
-fn deployment_after_install(
-    store: &SkillStore,
-    skill_id: &str,
-) -> anyhow::Result<(bool, Vec<String>)> {
-    let missing = scenario_service::agents_without_current_deployment(store, skill_id)
-        .map_err(map_app_err)?;
-    let any_agent = !tool_adapters::enabled_installed_adapters(store).is_empty();
-    Ok((any_agent && missing.is_empty(), missing))
 }
 
 /// A source with no skill, or several, where `skills install` takes exactly
@@ -4734,56 +4728,137 @@ mod tests {
         );
     }
 
+    /// The library location is process-wide; tests that move it take turns.
+    static LIBRARY_OVERRIDE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// `skills install <tmp>/src/demo --sync-preset Work`, end to end, into a
+    /// library under `tmp`, with `test_agent` deploying to
+    /// `<tmp>/agent-skills`. `prepare` runs first, on the store and that root.
+    fn install_with_sync_preset(
+        tmp: &Path,
+        prepare: impl FnOnce(&SkillStore, &Path),
+    ) -> (serde_json::Value, PathBuf) {
+        let _turn = LIBRARY_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner());
+        central_repo::set_runtime_base_dir_override(Some(tmp.join("library")));
+        fs::create_dir_all(central_repo::skills_dir()).unwrap();
+        let store = SkillStore::new(&tmp.join("skills.db")).unwrap();
+        let root = tmp.join("agent-skills");
+        fs::create_dir_all(&root).unwrap();
+        point_test_agent_at(&store, &root);
+        store.set_setting("sync_mode", "copy").unwrap();
+        store
+            .insert_scenario(&ScenarioRecord {
+                id: "preset-work".to_string(),
+                name: "Work".to_string(),
+                description: None,
+                icon: None,
+                sort_order: 0,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .unwrap();
+        let source = tmp.join("src/demo");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(
+            source.join("SKILL.md"),
+            "---\nname: demo\ndescription: test skill\n---\n",
+        )
+        .unwrap();
+        prepare(&store, &root);
+
+        let report = run_install(
+            &store,
+            &source.to_string_lossy(),
+            None,
+            InstallKind::Local,
+            SyncTarget::Specific("Work".to_string()),
+        );
+        central_repo::set_runtime_base_dir_override(None);
+        (serde_json::to_value(report.unwrap()).unwrap(), root)
+    }
+
     /// `install --sync` reported `synced: true` from the request alone, even
-    /// when the deploy was refused. It reads back what landed now.
+    /// when the deploy was refused, and later from records an earlier
+    /// deployment left. It reports what the deploy did now.
     #[test]
-    fn install_sync_reports_what_was_actually_deployed() {
+    fn install_sync_preset_reports_a_full_deploy() {
+        let tmp = tempdir().unwrap();
+        let (report, root) = install_with_sync_preset(tmp.path(), |_, _| {});
+
+        assert_eq!(report["synced"], true);
+        assert_eq!(report["preset_id"], "preset-work");
+        assert!(report.get("not_deployed_to").is_none(), "{report}");
+        assert!(root.join("demo/SKILL.md").is_file());
+    }
+
+    #[test]
+    fn install_sync_preset_reports_an_agent_it_could_not_deploy_to() {
+        let tmp = tempdir().unwrap();
+        // An unmanaged folder where the deploy would go: refused.
+        let (report, root) = install_with_sync_preset(tmp.path(), |_, root| {
+            fs::create_dir_all(root.join("demo")).unwrap();
+        });
+
+        assert_eq!(report["ok"], true);
+        assert_eq!(report["synced"], false);
+        assert_eq!(report["not_deployed_to"], serde_json::json!(["test_agent"]));
+        assert!(!root.join("demo/SKILL.md").exists());
+    }
+
+    #[test]
+    fn install_sync_preset_with_no_enabled_agent_is_not_synced() {
+        let tmp = tempdir().unwrap();
+        let (report, _root) = install_with_sync_preset(tmp.path(), |store, _| {
+            let mut disabled = tool_service::get_disabled_tools(store);
+            disabled.push("test_agent".to_string());
+            tool_service::set_disabled_tools(store, &disabled).unwrap();
+        });
+
+        assert_eq!(report["synced"], false);
+        assert!(report.get("not_deployed_to").is_none(), "{report}");
+    }
+
+    /// A redeploy that fails over the agent's own earlier record is reported
+    /// as failed, not as deployed on the strength of that record.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_redeploy_over_an_old_record_is_reported() {
         let tmp = tempdir().unwrap();
         let (store, root) = sync_mode_fixture(tmp.path(), "copy");
-        let set_library_hash = |hash: &str| {
-            let skill = store.get_skill_by_id("skill-demo").unwrap().unwrap();
-            store
-                .update_skill_after_reinstall(
-                    &skill.id,
-                    &skill.name,
-                    skill.description.as_deref(),
-                    &skill.source_type,
-                    skill.source_ref.as_deref(),
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    Some(hash),
-                    &skill.update_status,
-                )
+        let outcome =
+            app_lib::core::scenario_service::deploy_skill_to_enabled_agents(&store, "skill-demo")
                 .unwrap();
-        };
-        set_library_hash("v1");
-        // An unmanaged folder where the deploy would go: refused.
-        fs::create_dir_all(root.join("demo")).unwrap();
-        let _ =
-            app_lib::core::scenario_service::deploy_skill_to_enabled_agents(&store, "skill-demo");
-        assert_eq!(
-            deployment_after_install(&store, "skill-demo").unwrap(),
-            (false, vec!["test_agent".to_string()])
-        );
-
-        fs::remove_dir_all(root.join("demo")).unwrap();
-        app_lib::core::scenario_service::deploy_skill_to_enabled_agents(&store, "skill-demo")
+        assert_eq!(outcome.failed, Vec::<String>::new());
+        // New library content, and something foreign where the copy was.
+        let mut skill = store.get_skill_by_id("skill-demo").unwrap().unwrap();
+        skill.content_hash = Some("v2".to_string());
+        store
+            .update_skill_after_reinstall(
+                &skill.id,
+                &skill.name,
+                skill.description.as_deref(),
+                &skill.source_type,
+                skill.source_ref.as_deref(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                skill.content_hash.as_deref(),
+                &skill.update_status,
+            )
             .unwrap();
-        assert_eq!(
-            deployment_after_install(&store, "skill-demo").unwrap(),
-            (true, Vec::new())
-        );
+        fs::remove_dir_all(root.join("demo")).unwrap();
+        let elsewhere = tmp.path().join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, root.join("demo")).unwrap();
 
-        // A reinstall with new content whose redeploy did not land keeps the
-        // old record, which still names the agent.
-        set_library_hash("v2");
-        assert_eq!(
-            deployment_after_install(&store, "skill-demo").unwrap(),
-            (false, vec!["test_agent".to_string()])
-        );
+        let outcome =
+            app_lib::core::scenario_service::deploy_skill_to_enabled_agents(&store, "skill-demo")
+                .unwrap();
+
+        assert_eq!(outcome.agents, ["test_agent"]);
+        assert_eq!(outcome.failed, ["test_agent"]);
     }
 
     /// With no active preset (launches no longer pick one), `install --sync`

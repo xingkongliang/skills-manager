@@ -129,7 +129,7 @@ chosen ones one at a time: on GitHub, `<repo>/tree/<branch>/<path>`; locally,
 "$SM" skills deploy <skill> --agent claude_code --agent codex
 ```
 
-`--sync-preset <preset>` adds the skill to that preset and deploys it to every enabled agent, whether or not the preset is the legacy active one. `--sync` does the same for the legacy active preset and fails before installing when there is none. Both are legacy shortcuts; prefer the explicit deploy above. Their JSON reads back what landed: `synced` is true only when every enabled agent has the skill, and `not_deployed_to` lists the agents it could not be deployed to (for example an unmanaged folder of the same name was in the way).
+`--sync-preset <preset>` adds the skill to that preset and deploys it to every enabled agent, whether or not the preset is the legacy active one. `--sync` does the same for the legacy active preset and fails before installing when there is none. Both are legacy shortcuts; prefer the explicit deploy above. The install itself can succeed while the deploy partly fails, and the command still exits 0: check `synced`, which is true only when the deploy reached every enabled agent (false with no enabled agent at all). `not_deployed_to` lists the agents the write was refused or failed for (for example an unmanaged folder of the same name was in the way); the field is omitted when there are none. An agent whose earlier deployment is recorded as current counts as deployed without its files being re-read.
 
 **Ref resolution** is deterministic, no path-existence guessing:
 1. Starts with `./`, `../`, `/`, or `~/` → local path
@@ -205,7 +205,7 @@ These commands change real managed deployments without deleting the central-libr
 
 `skills deploy` and `skills undeploy` always require at least one explicit `--agent`, whether the command names one skill or several. `skills status` also reports target rows left by a custom agent that is no longer registered, so stale deployments stay visible and can be cleaned with an explicit undeploy while the row exists.
 
-In copy mode, `skills undeploy` and `presets undeploy` remove a copy only while it still matches the library file for file. Otherwise the whole command, `--dry-run` included, is refused with `TARGET_CONFLICT` and nothing changes (see the reasons table above). The legacy `presets apply` / `presets deactivate` do not refuse: they leave such a copy in the agent folder and drop its record.
+In copy mode, `skills undeploy` and `presets undeploy` remove a copy only while it still matches the library file for file. Otherwise the whole command, `--dry-run` included, is refused with `TARGET_CONFLICT` and nothing changes (see the reasons table above). The legacy `presets apply` / `presets deactivate` do not refuse: while removing the old preset's skills they leave such a copy in the agent folder and drop its record. The deploy step of `presets apply` can still stop on that folder afterwards with `TARGET_CONFLICT`.
 
 ## Legacy sync
 
@@ -346,7 +346,7 @@ Useful organization queries:
 
 `deploy/undeploy` are additive and match the app's Preset pills. Explicit `presets apply/deactivate` commands remain for the legacy exclusive active-preset model; do not use them for normal "turn this preset on/off" requests. `presets deactivate` of the active preset leaves no preset active (it no longer switches to another one); of any other preset, it removes only the skills the active preset does not deploy.
 
-Nothing replays a preset by itself: launching the app or the CLI, enabling an agent and restoring a backup deploy nothing. Only the explicit commands above write to agent folders.
+Nothing replays a preset by itself: launching the app or the CLI, enabling an agent and restoring a backup deploy nothing from presets. Some background work still writes to folders that already have a deployment: an update refreshes copy-mode deployments (not those of a disabled, removed or moved agent), and a launch converts deployments recorded in a mode an agent no longer gets.
 
 The no-`--agent` defaults intentionally differ: deploy targets all installed, enabled coding agents; undeploy discovers the preset's actual target rows and removes them even when an agent is now disabled, uninstalled, or no longer registered. Use the no-agent undeploy for "turn this preset off everywhere."
 

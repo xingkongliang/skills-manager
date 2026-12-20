@@ -1,7 +1,25 @@
 import { toast } from "sonner";
 import type { TFunction } from "i18next";
 import * as api from "./tauri";
-import type { ManagedSkill } from "./tauri";
+import type { ManagedSkill, ToolInfo } from "./tauri";
+
+const normalize = (path: string) => path.replace(/\\/g, "/").replace(/\/+$/, "");
+
+/**
+ * Whether the skill is deployed where the agent reads it now. A record left
+ * at the agent's old folder, after it was pointed elsewhere, does not count.
+ * Compared as text: a folder reached through a symlink counts as missing, and
+ * deploying it again only rewrites the same folder.
+ */
+export function isDeployedTo(
+  skill: ManagedSkill,
+  agent: Pick<ToolInfo, "key" | "skills_dir">
+): boolean {
+  const root = `${normalize(agent.skills_dir)}/`;
+  return skill.targets.some(
+    (target) => target.tool === agent.key && normalize(target.target_path).startsWith(root)
+  );
+}
 
 /**
  * Deploy each skill to each agent it is not on yet, and say how it went.
@@ -9,16 +27,16 @@ import type { ManagedSkill } from "./tauri";
  */
 export async function deployMissing(
   skills: ManagedSkill[],
-  agentKeys: string[],
+  agents: Pick<ToolInfo, "key" | "skills_dir">[],
   t: TFunction
 ): Promise<void> {
   let synced = 0;
   let failed = 0;
   for (const skill of skills) {
-    for (const agentKey of agentKeys) {
-      if (skill.targets.some((target) => target.tool === agentKey)) continue;
+    for (const agent of agents) {
+      if (isDeployedTo(skill, agent)) continue;
       try {
-        await api.syncSkillToTool(skill.id, agentKey);
+        await api.syncSkillToTool(skill.id, agent.key);
         synced++;
       } catch {
         failed++;

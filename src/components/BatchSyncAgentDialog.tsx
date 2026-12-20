@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { cn } from "../utils";
 import { AgentIcon } from "./AgentIcon";
 import type { ManagedSkill, ToolInfo } from "../lib/tauri";
+import { isDeployedTo } from "../lib/deployMissing";
 
 interface Props {
   open: boolean;
@@ -57,9 +58,7 @@ export function BatchSyncAgentDialog({
     return tools
       .filter((tool) => tool.installed && tool.enabled)
       .map((tool) => {
-        const synced = skills.filter((skill) =>
-          skill.targets.some((target) => target.tool === tool.key)
-        ).length;
+        const synced = skills.filter((skill) => isDeployedTo(skill, tool)).length;
         return {
           key: tool.key,
           displayName: tool.display_name,

@@ -3027,14 +3027,14 @@ pub fn reimport_local_skill_internal(
     }
 }
 
-/// Record an installed skill. With `sync_preset_id` (only the CLI's
-/// `install --sync`), also add it to that preset and deploy it to every
-/// enabled agent.
+/// Record an installed skill. With `add_to_preset` (only the CLI's
+/// `install --sync` / `--sync-preset`), also add it to that preset; the CLI
+/// deploys it afterwards and reports what landed.
 pub fn store_installed_skill_unlocked(
     store: &SkillStore,
     result: &installer::InstallResult,
     metadata: &InstallSourceMetadata,
-    sync_preset_id: Option<&str>,
+    add_to_preset: Option<&str>,
 ) -> Result<String, AppError> {
     let now = chrono::Utc::now().timestamp_millis();
     let central_path = result.central_path.to_string_lossy().to_string();
@@ -3059,18 +3059,12 @@ pub fn store_installed_skill_unlocked(
                 &metadata.update_status,
             )
             .map_err(AppError::db)?;
-        if let Some(scenario_id) = sync_preset_id {
+        if let Some(scenario_id) = add_to_preset {
             store
                 .add_skill_to_scenario(scenario_id, &existing.id)
                 .map_err(AppError::db)?;
         }
         sync_metadata::write_all_from_db_unlocked(store).map_err(AppError::db)?;
-
-        if sync_preset_id.is_some() {
-            if let Err(e) = scenario_service::deploy_skill_to_enabled_agents(store, &existing.id) {
-                log::warn!("Failed to sync reinstalled skill to preset: {e}");
-            }
-        }
 
         return Ok(existing.id);
     }
@@ -3100,18 +3094,12 @@ pub fn store_installed_skill_unlocked(
     };
 
     store.insert_skill(&record).map_err(AppError::db)?;
-    if let Some(scenario_id) = sync_preset_id {
+    if let Some(scenario_id) = add_to_preset {
         store
             .add_skill_to_scenario(scenario_id, &id)
             .map_err(AppError::db)?;
     }
     sync_metadata::write_all_from_db_unlocked(store).map_err(AppError::db)?;
-
-    if sync_preset_id.is_some() {
-        if let Err(e) = scenario_service::deploy_skill_to_enabled_agents(store, &id) {
-            log::warn!("Failed to sync newly installed skill to preset: {e}");
-        }
-    }
 
     Ok(id)
 }
@@ -3679,9 +3667,20 @@ pub fn resync_copy_targets(store: &SkillStore, skill_id: &str) -> Result<(), App
     let targets = store
         .get_targets_for_skill(skill_id)
         .map_err(AppError::db)?;
+    // A dormant record's agent was disabled, removed or pointed elsewhere:
+    // the copy stays as it is, edits included.
+    let live = scenario_service::live_records(store, &targets);
 
     for target in targets {
         if target.mode != "copy" {
+            continue;
+        }
+        if !live.contains(&(target.skill_id.clone(), target.tool.clone())) {
+            log::info!(
+                "Not updating {}: {} no longer reads it",
+                target.target_path,
+                target.tool
+            );
             continue;
         }
         // An update that changed no content leaves the copies alone.

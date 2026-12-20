@@ -912,6 +912,264 @@ mod tests {
         assert_eq!(recorded_tools(&store, "s1"), ["agent_a"]);
     }
 
+    /// Switching presets hands a shared directory from a disabled agent to the
+    /// enabled one that takes it. Keeping the old copy because the new preset
+    /// deploys there left it without any record, and the deploy refused it.
+    #[test]
+    fn applying_a_preset_hands_a_shared_directory_to_the_agent_that_takes_it() {
+        let (_tmp, store, target) = shared_dir_with_one_skill();
+        add_active_preset(&store, &["s1"]);
+        sync_skill_to_tool_internal(&store, "s1", "agent_a").unwrap();
+        disable_agent(&store, "agent_a");
+        add_other_preset(&store, &["s1"]);
+
+        let refused = scenario_service::apply_scenario_to_default(&store, "other").unwrap();
+
+        assert!(refused.is_empty(), "{refused:?}");
+        assert_eq!(recorded_tools(&store, "s1"), ["agent_b"]);
+        assert!(target.join("unique.txt").exists());
+    }
+
+    /// Moving one agent off a shared directory and syncing only that agent
+    /// (`skills sync --tool`) released the directory the other agent still
+    /// deploys from: only this run's targets were asked who uses it.
+    #[test]
+    fn syncing_one_moved_agent_keeps_the_directory_its_neighbour_uses() {
+        let (tmp, store, target) = shared_dir_with_one_skill();
+        let _lock = central_repo::test_base_dir_lock();
+        central_repo::set_test_base_dir_override(Some(tmp.path().join("repo")));
+        add_active_preset(&store, &["s1"]);
+        scenario_service::sync_scenario_skills(&store, "p").unwrap();
+        let moved = tmp.path().join("moved");
+        fs::create_dir_all(&moved).unwrap();
+        configure_custom_tools(
+            &store,
+            &[("agent_a", &moved), ("agent_b", &tmp.path().join("shared"))],
+        );
+
+        let only_a: Vec<_> = scenario_service::collect_scenario_sync_targets(&store, "p")
+            .unwrap()
+            .into_iter()
+            .filter(|target| target.tool == "agent_a")
+            .collect();
+        scenario_service::sync_desired_targets(&store, &only_a).unwrap();
+        central_repo::set_test_base_dir_override(None);
+
+        assert!(
+            target.join("unique.txt").exists(),
+            "agent_b's directory was released"
+        );
+        assert!(moved.join("demo/unique.txt").exists());
+        assert_eq!(recorded_tools(&store, "s1"), ["agent_a", "agent_b"]);
+    }
+
+    /// A disabled agent keeps its records now. Its row on a shared directory
+    /// authorized the batch deploy to the other agent to replace the copy,
+    /// edits included: nobody's skip check guards a dormant agent's copy.
+    #[test]
+    fn a_batch_deploy_does_not_overwrite_a_disabled_agents_edited_copy() {
+        let (_tmp, store, target) = shared_dir_with_one_skill();
+        sync_skill_to_tool_internal(&store, "s1", "agent_a").unwrap();
+        fs::write(target.join(".gitignore"), "edited\n").unwrap();
+        disable_agent(&store, "agent_a");
+
+        let batch = scenario_service::apply_skills_to_tools(
+            &store,
+            &["s1".to_string()],
+            &["agent_b".to_string()],
+            scenario_service::BatchApplyMode::Add,
+        );
+
+        assert!(batch.is_err(), "the edited copy was replaced");
+        assert_eq!(
+            fs::read_to_string(target.join(".gitignore")).unwrap(),
+            "edited\n"
+        );
+        assert_eq!(recorded_tools(&store, "s1"), ["agent_a"]);
+    }
+
+    /// The same, with nothing edited: the copy is exactly the library's, so
+    /// the deploy to the other agent goes ahead.
+    #[test]
+    fn a_batch_deploy_takes_over_a_disabled_agents_unedited_copy() {
+        let (_tmp, store, target) = shared_dir_with_one_skill();
+        sync_skill_to_tool_internal(&store, "s1", "agent_a").unwrap();
+        disable_agent(&store, "agent_a");
+
+        scenario_service::apply_skills_to_tools(
+            &store,
+            &["s1".to_string()],
+            &["agent_b".to_string()],
+            scenario_service::BatchApplyMode::Add,
+        )
+        .unwrap();
+
+        assert!(target.join("unique.txt").exists());
+        assert_eq!(recorded_tools(&store, "s1"), ["agent_a", "agent_b"]);
+    }
+
+    /// Updates rewrite copy-mode deployments. A disabled agent keeps its
+    /// records now, and the update rewrote its copy, edits included.
+    #[test]
+    fn an_update_leaves_a_disabled_agents_copy_alone() {
+        let (_tmp, store, target) = shared_dir_with_one_skill();
+        sync_skill_to_tool_internal(&store, "s1", "agent_a").unwrap();
+        fs::write(target.join("unique.txt"), "edited").unwrap();
+        disable_agent(&store, "agent_a");
+        let mut skill = store.get_skill_by_id("s1").unwrap().unwrap();
+        skill.content_hash = Some("updated".to_string());
+        store
+            .update_skill_after_reinstall(
+                &skill.id,
+                &skill.name,
+                skill.description.as_deref(),
+                &skill.source_type,
+                skill.source_ref.as_deref(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                skill.content_hash.as_deref(),
+                &skill.update_status,
+            )
+            .unwrap();
+
+        crate::commands::skills::resync_copy_targets(&store, "s1").unwrap();
+
+        assert_eq!(
+            fs::read_to_string(target.join("unique.txt")).unwrap(),
+            "edited"
+        );
+    }
+
+    /// In one run, an agent taking over a shared directory and then another
+    /// agent moving off it: the record just made must keep the directory.
+    #[test]
+    fn a_directory_taken_over_in_the_same_run_is_not_released() {
+        let (tmp, store, target) = shared_dir_with_one_skill();
+        let _lock = central_repo::test_base_dir_lock();
+        central_repo::set_test_base_dir_override(Some(tmp.path().join("repo")));
+        sync_skill_to_tool_internal(&store, "s1", "agent_a").unwrap();
+        let moved = tmp.path().join("moved");
+        fs::create_dir_all(&moved).unwrap();
+        // agent_b comes first, so it adopts the copy before agent_a moves.
+        configure_custom_tools(
+            &store,
+            &[("agent_b", &tmp.path().join("shared")), ("agent_a", &moved)],
+        );
+
+        let outcome = scenario_service::deploy_skill_to_enabled_agents(&store, "s1").unwrap();
+        central_repo::set_test_base_dir_override(None);
+
+        assert!(outcome.failed.is_empty(), "{outcome:?}");
+        assert!(
+            target.join("unique.txt").exists(),
+            "agent_b's directory was released"
+        );
+        assert!(moved.join("demo/unique.txt").exists());
+    }
+
+    /// Two skills' records can name one directory (an imported skill keeps
+    /// its original folder name). Deactivating the active preset removed the
+    /// directory although the other skill's record still names it.
+    #[test]
+    fn deactivating_a_preset_keeps_a_directory_another_skill_records() {
+        let (tmp, store, target) = shared_dir_with_one_skill();
+        add_active_preset(&store, &["s1"]);
+        sync_skill_to_tool_internal(&store, "s1", "agent_a").unwrap();
+        let other = write_skill_dir(&tmp.path().join("central2"), "other", "other");
+        store
+            .insert_skill(&sample_skill("s2", "other", &other))
+            .unwrap();
+        let mut row = store.get_targets_for_skill("s1").unwrap().remove(0);
+        row.id = "s2-row".to_string();
+        row.skill_id = "s2".to_string();
+        store.insert_target(&row).unwrap();
+
+        scenario_service::unsync_scenario_skills(&store, "p").unwrap();
+
+        assert!(
+            target.join("unique.txt").exists(),
+            "s2's directory was removed"
+        );
+        assert_eq!(recorded_tools(&store, "s2"), ["agent_a"]);
+        assert!(recorded_tools(&store, "s1").is_empty());
+    }
+
+    /// An agent pointed elsewhere keeps its records now; an update rewrote
+    /// the copy at its old folder, edits included.
+    #[test]
+    fn an_update_leaves_a_moved_agents_copy_alone() {
+        let (tmp, store, target) = shared_dir_with_one_skill();
+        sync_skill_to_tool_internal(&store, "s1", "agent_a").unwrap();
+        fs::write(target.join("unique.txt"), "edited").unwrap();
+        let moved = tmp.path().join("moved");
+        fs::create_dir_all(&moved).unwrap();
+        configure_custom_tools(&store, &[("agent_a", &moved)]);
+        let mut skill = store.get_skill_by_id("s1").unwrap().unwrap();
+        skill.content_hash = Some("updated".to_string());
+        store
+            .update_skill_after_reinstall(
+                &skill.id,
+                &skill.name,
+                skill.description.as_deref(),
+                &skill.source_type,
+                skill.source_ref.as_deref(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                skill.content_hash.as_deref(),
+                &skill.update_status,
+            )
+            .unwrap();
+
+        crate::commands::skills::resync_copy_targets(&store, "s1").unwrap();
+
+        assert_eq!(
+            fs::read_to_string(target.join("unique.txt")).unwrap(),
+            "edited"
+        );
+    }
+
+    /// The agent's old folder was later linked into the library, so its
+    /// recorded "copy" is the library's own directory. Moving the agent and
+    /// syncing it released that path into kept-copies, taking the skill out
+    /// of the library.
+    #[cfg(unix)]
+    #[test]
+    fn releasing_an_old_path_never_moves_the_library_itself() {
+        let tmp = tempdir().unwrap();
+        let _lock = central_repo::test_base_dir_lock();
+        central_repo::set_test_base_dir_override(Some(tmp.path().join("repo")));
+        let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
+        let agent = tmp.path().join("agent");
+        fs::create_dir_all(&agent).unwrap();
+        configure_custom_tools(&store, &[("agent_a", &agent)]);
+        let library = write_skill_dir(&central_repo::skills_dir(), "demo", "library");
+        store
+            .insert_skill(&sample_skill("s1", "demo", &library))
+            .unwrap();
+        add_active_preset(&store, &["s1"]);
+        scenario_service::sync_scenario_skills(&store, "p").unwrap();
+        fs::remove_dir_all(&agent).unwrap();
+        std::os::unix::fs::symlink(central_repo::skills_dir(), &agent).unwrap();
+        let moved = tmp.path().join("moved");
+        fs::create_dir_all(&moved).unwrap();
+        configure_custom_tools(&store, &[("agent_a", &moved)]);
+
+        let desired = scenario_service::collect_scenario_sync_targets(&store, "p").unwrap();
+        scenario_service::sync_desired_targets(&store, &desired).unwrap();
+        central_repo::set_test_base_dir_override(None);
+
+        assert!(
+            library.join("SKILL.md").is_file(),
+            "the library lost the skill"
+        );
+    }
+
     /// The same directory spelled through a symlinked parent is the kept
     /// deployment, not a leaving one: its record must survive.
     #[cfg(unix)]
@@ -1192,8 +1450,10 @@ mod tests {
                 assert!(refusals.is_empty(), "{refusals:?}");
                 Ok(())
             }),
-            ("active preset add", |store| {
-                scenario_service::deploy_skill_to_enabled_agents(store, "s1")
+            ("install --sync deploy", |store| {
+                let outcome = scenario_service::deploy_skill_to_enabled_agents(store, "s1")?;
+                assert!(outcome.failed.is_empty(), "{outcome:?}");
+                Ok(())
             }),
         ];
         for (name, deploy) in deploys {

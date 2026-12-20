@@ -61,7 +61,11 @@ export function RestoreDeployDialog({ onClose }: Props) {
       }
       onClose={onClose}
       onApply={async (agentKeys) => {
-        await deployMissing(skills, agentKeys, t);
+        await deployMissing(
+          skills,
+          tools.filter((tool) => agentKeys.includes(tool.key)),
+          t
+        );
         await Promise.all([refreshManagedSkills(), refreshTools()]);
       }}
     />

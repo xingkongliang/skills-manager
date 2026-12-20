@@ -942,8 +942,8 @@ mod tests {
         ("full sync", |store| {
             scenario_service::sync_scenario_skills(store, "active").map(drop)
         }),
-        ("single skill to the active preset", |store| {
-            scenario_service::deploy_skill_to_enabled_agents(store, "a")
+        ("single skill to every enabled agent", |store| {
+            scenario_service::deploy_skill_to_enabled_agents(store, "a").map(drop)
         }),
         ("single skill to one agent", |store| {
             scenario_service::sync_single_skill_to_tool(

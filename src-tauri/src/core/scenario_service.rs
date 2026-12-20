@@ -163,10 +163,11 @@ pub fn recorded_mode_satisfies(recorded_mode: &str, desired: sync_engine::SyncMo
 /// to: enabled, known and installed.
 fn targets_off_sync_mode(store: &SkillStore) -> Result<Vec<(String, String)>, AppError> {
     let configured_mode = store.get_setting("sync_mode").map_err(AppError::db)?;
-    let disabled = tool_service::get_disabled_tools(store);
-    let mut pairs: Vec<(String, String)> = store
-        .get_all_targets()
-        .map_err(AppError::db)?
+    let targets = store.get_all_targets().map_err(AppError::db)?;
+    // Dormant records (an agent disabled, removed or pointed elsewhere) are
+    // not written to.
+    let live = live_records(store, &targets);
+    let mut pairs: Vec<(String, String)> = targets
         .into_iter()
         .filter(|target| target.status == "ok")
         .filter(|target| {
@@ -175,12 +176,8 @@ fn targets_off_sync_mode(store: &SkillStore) -> Result<Vec<(String, String)>, Ap
                 sync_engine::sync_mode_for_tool(&target.tool, configured_mode.as_deref()),
             )
         })
-        .filter(|target| !disabled.contains(&target.tool))
-        .filter(|target| {
-            tool_adapters::find_adapter_with_store(store, &target.tool)
-                .is_some_and(|adapter| adapter.is_installed())
-        })
         .map(|target| (target.skill_id, target.tool))
+        .filter(|pair| live.contains(pair))
         .collect();
     pairs.sort();
     pairs.dedup();
@@ -385,6 +382,22 @@ pub(crate) fn release_abandoned_target(path: &Path, recorded_mode: &str, tool: &
         remove_recorded_or_warn(path, recorded_mode);
         return;
     }
+    // Never the library's own directory, which a parent link can make the
+    // recorded path resolve to; nor anything that cannot be checked.
+    match sync_engine::is_library_dir(path, recorded_mode, None) {
+        Ok(false) => {}
+        Ok(true) => {
+            log::warn!(
+                "Keeping {}: it is the library's own directory",
+                path.display()
+            );
+            return;
+        }
+        Err(e) => {
+            log::warn!("Keeping {}: cannot inspect it ({e})", path.display());
+            return;
+        }
+    }
     // Only what still looks like our copy is ours to move.
     match sync_engine::matches_recorded_deployment(path, recorded_mode) {
         Ok(true) => {}
@@ -531,6 +544,91 @@ pub(crate) fn ownership_key(path: &Path, memo: &mut HashMap<PathBuf, PathBuf>) -
     canonical_parent.join(name)
 }
 
+/// The records whose agent is enabled, installed and still reads that path.
+/// The rest are dormant: their agent was disabled, removed or pointed
+/// elsewhere, and its records are kept. A dormant record keeps its folder from
+/// being deleted or moved, but never authorizes writing into it.
+pub(crate) fn live_records(
+    store: &SkillStore,
+    rows: &[SkillTargetRecord],
+) -> HashSet<(String, String)> {
+    let roots: HashMap<String, (PathBuf, PathBuf)> =
+        tool_adapters::enabled_installed_adapters(store)
+            .into_iter()
+            .map(|adapter| {
+                let root = adapter.skills_dir();
+                let canonical = root.canonicalize().unwrap_or_else(|_| root.clone());
+                (adapter.key, (root, canonical))
+            })
+            .collect();
+    let mut memo = HashMap::new();
+    rows.iter()
+        .filter(|row| {
+            roots.get(&row.tool).is_some_and(|(root, canonical)| {
+                let path = Path::new(&row.target_path);
+                is_skill_path_within_root(path, root)
+                    || is_skill_path_within_root(&ownership_key(path, &mut memo), canonical)
+            })
+        })
+        .map(|row| (row.skill_id.clone(), row.tool.clone()))
+        .collect()
+}
+
+/// Which `(skill, tool)` records name each directory, by `ownership_key`. Asked
+/// before an old deployment path is released: every record counts, not only
+/// the targets of this run (`skills sync --tool` filters those), and records
+/// of disabled or moved agents too.
+struct RecordedDirs {
+    memo: HashMap<PathBuf, PathBuf>,
+    by_dir: HashMap<PathBuf, Vec<(String, String)>>,
+}
+
+impl RecordedDirs {
+    fn new(rows: &[SkillTargetRecord]) -> Self {
+        let mut memo = HashMap::new();
+        let mut by_dir: HashMap<PathBuf, Vec<(String, String)>> = HashMap::new();
+        for row in rows {
+            let dir = ownership_key(Path::new(&row.target_path), &mut memo);
+            by_dir
+                .entry(dir)
+                .or_default()
+                .push((row.skill_id.clone(), row.tool.clone()));
+        }
+        Self { memo, by_dir }
+    }
+
+    fn same_dir(&mut self, a: &Path, b: &Path) -> bool {
+        ownership_key(a, &mut self.memo) == ownership_key(b, &mut self.memo)
+    }
+
+    /// Whether a record other than `(skill_id, tool)`'s names `path`.
+    fn used_by_another(&mut self, path: &Path, skill_id: &str, tool: &str) -> bool {
+        let dir = ownership_key(path, &mut self.memo);
+        self.by_dir.get(&dir).is_some_and(|rows| {
+            rows.iter()
+                .any(|(row_skill, row_tool)| row_skill != skill_id || row_tool != tool)
+        })
+    }
+
+    /// `(skill_id, tool)` now has a record at `path`: written or adopted in
+    /// this run, it protects the path from a later release in the same run.
+    fn added(&mut self, path: &Path, skill_id: &str, tool: &str) {
+        let dir = ownership_key(path, &mut self.memo);
+        self.by_dir
+            .entry(dir)
+            .or_default()
+            .push((skill_id.to_string(), tool.to_string()));
+    }
+
+    /// `(skill_id, tool)`'s record at `path` is gone.
+    fn dropped(&mut self, path: &Path, skill_id: &str, tool: &str) {
+        let dir = ownership_key(path, &mut self.memo);
+        if let Some(rows) = self.by_dir.get_mut(&dir) {
+            rows.retain(|(row_skill, row_tool)| row_skill != skill_id || row_tool != tool);
+        }
+    }
+}
+
 /// What our records say we put at each target path, pooled across every row
 /// that names it — the one ownership judgment every deploy path asks.
 ///
@@ -555,8 +653,9 @@ pub(crate) fn ownership_key(path: &Path, memo: &mut HashMap<PathBuf, PathBuf>) -
 /// (symlinked ancestor, `..`) still counts as evidence about the same object.
 struct PathEvidence {
     memo: HashMap<PathBuf, PathBuf>,
-    /// `(skill_id, tool, mode)` of every row, by the directory entry it names.
-    rows: HashMap<PathBuf, Vec<(String, String, String)>>,
+    /// `(skill_id, tool, mode, live)` of every row, by the directory entry it
+    /// names (`live_records`).
+    rows: HashMap<PathBuf, Vec<(String, String, String, bool)>>,
     /// What this run itself wrote, as `(skill_id, mode)`. It outranks the
     /// rows: they describe the previous deployment, this describes what is on
     /// disk right now, and preferring them would make the second agent on a
@@ -576,31 +675,46 @@ enum Evidence {
     /// own skip check is what preserves edits made in its copy, and borrowing
     /// its row to rewrite the directory would undo that (H review, item 1).
     Borrowed(String),
+    /// Only dormant rows of other agents (`live_records`): the agent that
+    /// wrote the directory no longer reads it, so nobody's skip check guards
+    /// the edits in it. Adopts like `Borrowed`; the batch replaces it only
+    /// when it holds exactly the library's content.
+    Dormant(String),
     /// Nothing vouches for the object.
     Unvouched,
 }
 
 impl Evidence {
-    /// Both tiers, for the batch deploy: the user selected these pairs and
-    /// confirmed the batch, so any agreeing row authorizes replacement.
-    fn any_mode(&self) -> Option<&str> {
+    /// What the batch deploy may replace: the user selected these pairs and
+    /// confirmed the batch, so an agreeing row of a live agent authorizes
+    /// replacement. A dormant one only for a copy that is exactly the
+    /// library's (`copy_is_unedited`, which counts any change as an edit).
+    fn batch_mode(&self, source: &Path, target: &Path) -> Option<&str> {
         match self {
             Evidence::Own(mode) | Evidence::Borrowed(mode) => Some(mode),
-            Evidence::Unvouched => None,
+            Evidence::Dormant(mode)
+                if mode == "copy"
+                    && matches!(sync_engine::copy_is_unedited(target, source), Ok(true)) =>
+            {
+                Some(mode)
+            }
+            Evidence::Dormant(_) | Evidence::Unvouched => None,
         }
     }
 }
 
 impl PathEvidence {
-    fn new(rows: &[SkillTargetRecord]) -> Self {
+    fn new(store: &SkillStore, rows: &[SkillTargetRecord]) -> Self {
+        let live = live_records(store, rows);
         let mut memo = HashMap::new();
-        let mut by_key: HashMap<PathBuf, Vec<(String, String, String)>> = HashMap::new();
+        let mut by_key: HashMap<PathBuf, Vec<(String, String, String, bool)>> = HashMap::new();
         for row in rows {
             let key = ownership_key(Path::new(&row.target_path), &mut memo);
             by_key.entry(key).or_default().push((
                 row.skill_id.clone(),
                 row.tool.clone(),
                 row.mode.clone(),
+                live.contains(&(row.skill_id.clone(), row.tool.clone())),
             ));
         }
         Self {
@@ -622,19 +736,21 @@ impl PathEvidence {
         let Some(rows) = self.rows.get(&key) else {
             return Evidence::Unvouched;
         };
-        let Some((_, _, first_mode)) = rows.first() else {
+        let Some((_, _, first_mode, _)) = rows.first() else {
             return Evidence::Unvouched;
         };
         if !rows
             .iter()
-            .all(|(owner, _, mode)| owner == skill_id && mode == first_mode)
+            .all(|(owner, _, mode, _)| owner == skill_id && mode == first_mode)
         {
             return Evidence::Unvouched;
         }
-        if rows.iter().any(|(_, row_tool, _)| row_tool == tool) {
+        if rows.iter().any(|(_, row_tool, _, _)| row_tool == tool) {
             Evidence::Own(first_mode.clone())
-        } else {
+        } else if rows.iter().any(|(_, _, _, live)| *live) {
             Evidence::Borrowed(first_mode.clone())
+        } else {
+            Evidence::Dormant(first_mode.clone())
         }
     }
 
@@ -672,12 +788,16 @@ enum DeployStep {
 fn deploy_step(evidence: Evidence, source: &Path, target: &Path) -> DeployStep {
     match evidence {
         Evidence::Own(mode) => DeployStep::Write(Some(mode)),
-        Evidence::Borrowed(mode) if copy_matches_library(&mode, source, target) => {
+        Evidence::Borrowed(mode) | Evidence::Dormant(mode)
+            if copy_matches_library(&mode, source, target) =>
+        {
             DeployStep::Adopt(mode)
         }
         // A link to the source, or nothing at all, is still written: neither
         // destroys anything. Anything else is refused, as it always was.
-        Evidence::Borrowed(_) | Evidence::Unvouched => DeployStep::Write(None),
+        Evidence::Borrowed(_) | Evidence::Dormant(_) | Evidence::Unvouched => {
+            DeployStep::Write(None)
+        }
     }
 }
 
@@ -767,7 +887,8 @@ pub fn sync_desired_targets(
 ) -> Result<Vec<TargetConflict>, AppError> {
     let batch_start = Instant::now();
     let all_targets = store.get_all_targets().map_err(AppError::db)?;
-    let mut evidence = PathEvidence::new(&all_targets);
+    let mut evidence = PathEvidence::new(store, &all_targets);
+    let mut recorded = RecordedDirs::new(&all_targets);
     let existing_targets: HashMap<(String, String), SkillTargetRecord> = all_targets
         .into_iter()
         .map(|target| ((target.skill_id.clone(), target.tool.clone()), target))
@@ -783,18 +904,20 @@ pub fn sync_desired_targets(
         let key = (desired.skill_id.clone(), desired.tool.clone());
         if let Some(existing) = existing_targets.get(&key) {
             let target_path = PathBuf::from(&existing.target_path);
-            if target_path != desired.target {
+            if !recorded.same_dir(&target_path, &desired.target) {
                 // Adapters can share a skills directory: amp and replit both
                 // deploy to ~/.config/agents/skills, and kimi did too until it
                 // moved to ~/.kimi-code/skills (#270). When one of them is
                 // retargeted, the old path is not this tool's leftover — it is
                 // still another tool's live deployment. Drop the stale record,
                 // but leave the directory to whoever is still deployed there.
-                let claimed_by_another_tool = desired_targets.iter().any(|other| {
-                    other.tool != desired.tool
-                        && other.skill_id == desired.skill_id
-                        && other.target == target_path
-                });
+                let claimed_by_another_tool =
+                    recorded.used_by_another(&target_path, &desired.skill_id, &desired.tool)
+                        || desired_targets.iter().any(|other| {
+                            other.tool != desired.tool
+                                && other.skill_id == desired.skill_id
+                                && recorded.same_dir(&other.target, &target_path)
+                        });
                 if claimed_by_another_tool {
                     log::info!(
                         "Keeping {}: still the deployment target of another tool; \
@@ -812,6 +935,7 @@ pub fn sync_desired_targets(
                         desired.tool
                     );
                 }
+                recorded.dropped(&target_path, &desired.skill_id, &desired.tool);
             } else if recorded_target_is_current(
                 Some(existing),
                 &desired.source,
@@ -861,6 +985,7 @@ pub fn sync_desired_targets(
                         desired.skill_id
                     );
                 }
+                recorded.added(&desired.target, &desired.skill_id, &desired.tool);
                 synced_count += 1;
                 continue;
             }
@@ -873,6 +998,7 @@ pub fn sync_desired_targets(
         ) {
             Ok(actual_mode) => {
                 evidence.wrote(&desired.skill_id, &desired.target, actual_mode);
+                recorded.added(&desired.target, &desired.skill_id, &desired.tool);
                 let now = chrono::Utc::now().timestamp_millis();
                 let target_record = SkillTargetRecord {
                     id: uuid::Uuid::new_v4().to_string(),
@@ -945,7 +1071,8 @@ pub fn preflight_scenario_sync_targets(
     store: &SkillStore,
     desired_targets: &[ScenarioSyncTarget],
 ) -> Result<(), AppError> {
-    let mut evidence = PathEvidence::new(&store.get_all_targets().map_err(AppError::db)?);
+    let all_targets = store.get_all_targets().map_err(AppError::db)?;
+    let mut evidence = PathEvidence::new(store, &all_targets);
     let mut conflicts = Vec::new();
     for desired in desired_targets {
         // The real run will find another skill's deployment here even though
@@ -1097,30 +1224,10 @@ pub fn unsync_obsolete_scenario_targets(
     Ok(())
 }
 
+/// Remove every deployment of the preset's skills (legacy `presets deactivate`
+/// of the active preset). A folder another skill's record still names stays.
 pub fn unsync_scenario_skills(store: &SkillStore, scenario_id: &str) -> Result<(), AppError> {
-    let skill_ids = store
-        .get_skill_ids_for_scenario(scenario_id)
-        .map_err(AppError::db)?;
-
-    for skill_id in &skill_ids {
-        let targets = store.get_targets_for_skill(skill_id).unwrap_or_default();
-        for target in &targets {
-            let path = PathBuf::from(&target.target_path);
-            sync_engine::remove_recorded_deployment_or_warn(
-                &path,
-                &target.mode,
-                library_source(store, skill_id).as_deref(),
-            );
-            if let Err(e) = store.delete_target(skill_id, &target.tool) {
-                log::warn!(
-                    "Failed to delete target record for skill {skill_id}, tool {}: {e}",
-                    target.tool
-                );
-            }
-        }
-    }
-
-    Ok(())
+    unsync_obsolete_scenario_targets(store, scenario_id, &[])
 }
 
 pub fn sync_scenario_skills(
@@ -1148,29 +1255,49 @@ pub fn apply_scenario_to_default(
     sync_desired_targets(store, &desired_targets)
 }
 
+/// What [`deploy_skill_to_enabled_agents`] did: the agents it deployed to
+/// (fixed when it started) and those where the write, the adoption or the
+/// record failed or was refused.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct DeployOutcome {
+    pub agents: Vec<String>,
+    pub failed: Vec<String>,
+}
+
 /// Deploy one skill to every enabled, installed agent. Only on an explicit
 /// request: the CLI's `install --sync` / `--sync-preset`. A target that fails
-/// is logged and skipped; the caller reads the records to see what landed.
-pub fn deploy_skill_to_enabled_agents(store: &SkillStore, skill_id: &str) -> Result<(), AppError> {
+/// is logged and reported in the outcome; the others still deploy. An agent
+/// whose record already matches the library counts as deployed, as everywhere
+/// else (the files themselves are not re-read).
+pub fn deploy_skill_to_enabled_agents(
+    store: &SkillStore,
+    skill_id: &str,
+) -> Result<DeployOutcome, AppError> {
     let adapters = tool_adapters::enabled_installed_adapters(store);
     let configured_mode = store.get_setting("sync_mode").map_err(AppError::db)?;
-    let Ok(Some(skill)) = store.get_skill_by_id(skill_id) else {
-        return Ok(());
+    let skill = store
+        .get_skill_by_id(skill_id)
+        .map_err(AppError::db)?
+        .ok_or_else(|| AppError::not_found("Skill not found"))?;
+    let mut outcome = DeployOutcome {
+        agents: adapters.iter().map(|adapter| adapter.key.clone()).collect(),
+        failed: Vec::new(),
     };
     let source = PathBuf::from(&skill.central_path);
     let target_name = sync_engine::target_dir_name(&source, &skill.name);
     let old_targets = store.get_targets_for_skill(skill_id).unwrap_or_default();
-    let mut evidence = PathEvidence::new(&store.get_all_targets().map_err(AppError::db)?);
+    let all_targets = store.get_all_targets().map_err(AppError::db)?;
+    let mut evidence = PathEvidence::new(store, &all_targets);
+    let mut recorded = RecordedDirs::new(&all_targets);
     for adapter in &adapters {
         let target = deployment_target(adapter, &target_name, skill_id, &old_targets);
         if let Some(old) = old_targets.iter().find(|t| t.tool == adapter.key) {
             let old_path = PathBuf::from(&old.target_path);
-            if old_path != target {
-                // As in `sync_desired_targets`: a path another tool
-                // still deploys to is its live deployment.
-                let claimed_by_another_tool = old_targets.iter().any(|other| {
-                    other.tool != adapter.key && PathBuf::from(&other.target_path) == old_path
-                });
+            if !recorded.same_dir(&old_path, &target) {
+                // As in `sync_desired_targets`: a path another record still
+                // names is someone's live deployment.
+                let claimed_by_another_tool =
+                    recorded.used_by_another(&old_path, skill_id, &adapter.key);
                 if claimed_by_another_tool {
                     log::info!(
                         "Keeping {}: still the deployment target of another tool; \
@@ -1182,13 +1309,15 @@ pub fn deploy_skill_to_enabled_agents(store: &SkillStore, skill_id: &str) -> Res
                     release_abandoned_target(&old_path, &old.mode, &adapter.key);
                 }
                 let _ = store.delete_target(skill_id, &adapter.key);
+                recorded.dropped(&old_path, skill_id, &adapter.key);
             }
         }
 
         let mode = sync_engine::sync_mode_for_tool(&adapter.key, configured_mode.as_deref());
         let same_path_record = old_targets
             .iter()
-            .find(|old| old.tool == adapter.key && PathBuf::from(&old.target_path) == target);
+            .find(|old| old.tool == adapter.key)
+            .filter(|old| recorded.same_dir(Path::new(&old.target_path), &target));
         if recorded_target_is_current(
             same_path_record,
             &source,
@@ -1216,7 +1345,9 @@ pub fn deploy_skill_to_enabled_agents(store: &SkillStore, skill_id: &str) -> Res
                 );
                 if let Err(e) = store.insert_target(&record) {
                     log::warn!("Failed to insert adopted target for skill {skill_id}: {e}");
+                    outcome.failed.push(adapter.key.clone());
                 }
+                recorded.added(&target, skill_id, &adapter.key);
                 continue;
             }
         };
@@ -1228,6 +1359,7 @@ pub fn deploy_skill_to_enabled_agents(store: &SkillStore, skill_id: &str) -> Res
         ) {
             Ok(actual_mode) => {
                 evidence.wrote(skill_id, &target, actual_mode);
+                recorded.added(&target, skill_id, &adapter.key);
                 let now = chrono::Utc::now().timestamp_millis();
                 let target_record = super::skill_store::SkillTargetRecord {
                     id: uuid::Uuid::new_v4().to_string(),
@@ -1242,6 +1374,7 @@ pub fn deploy_skill_to_enabled_agents(store: &SkillStore, skill_id: &str) -> Res
                 };
                 if let Err(e) = store.insert_target(&target_record) {
                     log::warn!("Failed to insert sync target for skill {skill_id}: {e}");
+                    outcome.failed.push(adapter.key.clone());
                 }
             }
             Err(e) => {
@@ -1249,48 +1382,11 @@ pub fn deploy_skill_to_enabled_agents(store: &SkillStore, skill_id: &str) -> Res
                     "Failed to sync skill {skill_id} to {}: {e}",
                     target.display()
                 );
+                outcome.failed.push(adapter.key.clone());
             }
         }
     }
-    Ok(())
-}
-
-/// The enabled, installed agents that do not have the skill's current content,
-/// judged the way `deploy_skill_to_enabled_agents` decides what to skip. A
-/// redeploy that failed leaves the old record behind; its hash no longer
-/// matches the library, so that agent is counted here.
-pub fn agents_without_current_deployment(
-    store: &SkillStore,
-    skill_id: &str,
-) -> Result<Vec<String>, AppError> {
-    let adapters = tool_adapters::enabled_installed_adapters(store);
-    let Some(skill) = store.get_skill_by_id(skill_id).map_err(AppError::db)? else {
-        return Ok(adapters.into_iter().map(|adapter| adapter.key).collect());
-    };
-    let configured_mode = store.get_setting("sync_mode").map_err(AppError::db)?;
-    let source = PathBuf::from(&skill.central_path);
-    let target_name = sync_engine::target_dir_name(&source, &skill.name);
-    let targets = store
-        .get_targets_for_skill(skill_id)
-        .map_err(AppError::db)?;
-    Ok(adapters
-        .into_iter()
-        .filter(|adapter| {
-            let target = deployment_target(adapter, &target_name, skill_id, &targets);
-            let record = targets
-                .iter()
-                .find(|row| row.tool == adapter.key && PathBuf::from(&row.target_path) == target);
-            let mode = sync_engine::sync_mode_for_tool(&adapter.key, configured_mode.as_deref());
-            !recorded_target_is_current(
-                record,
-                &source,
-                &target,
-                mode,
-                skill.content_hash.as_deref(),
-            )
-        })
-        .map(|adapter| adapter.key)
-        .collect())
+    Ok(outcome)
 }
 
 /// Give an empty library a preset to add skills to ("Default"). This is all a
@@ -1463,7 +1559,7 @@ pub fn sync_single_skill_to_tool(
         DeployIntent::AdoptExisting(_) => DeployStep::Write(None),
         DeployIntent::Managed => {
             let all_targets = store.get_all_targets().map_err(AppError::db)?;
-            let evidence = PathEvidence::new(&all_targets).judge(skill_id, tool, &target);
+            let evidence = PathEvidence::new(store, &all_targets).judge(skill_id, tool, &target);
             deploy_step(evidence, &source, &target)
         }
     };
@@ -1674,7 +1770,7 @@ fn apply_add(
 
     // Shared skills directories: a row of another agent on the same path
     // vouches for it, see `PathEvidence`.
-    let mut evidence = PathEvidence::new(&existing_targets);
+    let mut evidence = PathEvidence::new(store, &existing_targets);
     let mut preflighted: HashSet<&Path> = HashSet::new();
     for pair in &plan {
         if !preflighted.insert(pair.target.as_path()) {
@@ -1687,7 +1783,7 @@ fn apply_add(
             replace_policy(
                 evidence
                     .judge(&pair.skill.id, &pair.tool_key, &pair.target)
-                    .any_mode(),
+                    .batch_mode(&pair.source, &pair.target),
             ),
         ) {
             // Keep the refusal's own path and reason: the caller may be an
@@ -1763,7 +1859,12 @@ fn apply_add(
             }
         }
         let recorded = evidence.judge(skill_id, tool_key, target);
-        match sync_engine::sync_skill(source, target, *mode, replace_policy(recorded.any_mode())) {
+        match sync_engine::sync_skill(
+            source,
+            target,
+            *mode,
+            replace_policy(recorded.batch_mode(source, target)),
+        ) {
             Ok(actual_mode) => {
                 evidence.wrote(skill_id, target, actual_mode);
                 let now = chrono::Utc::now().timestamp_millis();

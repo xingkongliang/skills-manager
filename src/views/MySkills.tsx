@@ -719,7 +719,11 @@ export function MySkills() {
   };
 
   const handleBatchSyncAgents = async (agentKeys: string[]) => {
-    await deployMissing(skills.filter((s) => selectedIds.has(s.id)), agentKeys, t);
+    await deployMissing(
+      skills.filter((s) => selectedIds.has(s.id)),
+      tools.filter((tool) => agentKeys.includes(tool.key)),
+      t
+    );
     await Promise.all([refreshManagedSkills(), refreshTools()]);
   };
 
