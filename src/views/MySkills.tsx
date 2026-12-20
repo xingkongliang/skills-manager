@@ -52,7 +52,6 @@ import type {
   ManagedSkill,
   ToolInfo,
   GitBackupStatus,
-  SkillToolToggle,
 } from "../lib/tauri";
 import { getErrorMessage } from "../lib/error";
 import { normalizeSkillSearch, skillSearchMatches } from "../lib/skillSearch";
@@ -62,6 +61,7 @@ import { channelsForSkills } from "../lib/skillChannels";
 import { ChannelPills } from "../components/ChannelPills";
 import { SourcePicker } from "../components/SourcePicker";
 import { TagFilterPills } from "../components/TagFilterPills";
+import { deployMissing } from "../lib/deployMissing";
 import {
   buildSourceGroups,
   getSkillSourceInfo,
@@ -155,7 +155,6 @@ export function MySkills() {
   const navigate = useNavigate();
   const {
     viewedPreset,
-    activePreset,
     tools,
     managedSkills: skills,
     refreshPresets,
@@ -198,8 +197,6 @@ export function MySkills() {
   const [checkingSkillId, setCheckingSkillId] = useState<string | null>(null);
   const [updatingSkillId, setUpdatingSkillId] = useState<string | null>(null);
   const [batchUpdating, setBatchUpdating] = useState(false);
-  const [toolToggles, setToolToggles] = useState<SkillToolToggle[] | null>(null);
-  const [togglingToolKey, setTogglingToolKey] = useState<string | null>(null);
   const [togglingTarget, setTogglingTarget] = useState<{ skillId: string; tool: string } | null>(null);
   const { attempt: attemptRemoval, dialog: editedCopyDialog } = useEditedCopyOffer();
   const [gitStatus, setGitStatus] = useState<GitBackupStatus | null>(null);
@@ -557,66 +554,6 @@ export function MySkills() {
     return () => window.clearTimeout(timer);
   }, [skills, refreshGitStatusLocal]);
 
-  useEffect(() => {
-    let cancelled = false;
-    const loadToggles = async () => {
-      if (!selectedSkill || !viewedPreset) {
-        setToolToggles(null);
-        return;
-      }
-      if (!selectedSkill.preset_ids.includes(viewedPreset.id)) {
-        setToolToggles(null);
-        return;
-      }
-      try {
-        const toggles = await api.getSkillToolToggles(selectedSkill.id, viewedPreset.id);
-        if (!cancelled) setToolToggles(toggles);
-      } catch {
-        if (!cancelled) setToolToggles(null);
-      }
-    };
-    loadToggles();
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedSkill, viewedPreset]);
-
-  const handleToggleSkillTool = async (toolKey: string, enabled: boolean) => {
-    if (!selectedSkill || !viewedPreset) return;
-    setTogglingToolKey(toolKey);
-    const skillId = selectedSkill.id;
-    const presetId = viewedPreset.id;
-    const toggled = async () => {
-      const displayName = getToolDisplayName(toolKey, tools);
-      toast.success(
-        enabled
-          ? t("mySkills.agentToggleEnabled", { agent: displayName })
-          : t("mySkills.agentToggleDisabled", { agent: displayName })
-      );
-      const [, toggles] = await Promise.all([
-        refreshManagedSkills(),
-        api.getSkillToolToggles(skillId, presetId),
-      ]);
-      setToolToggles(toggles);
-    };
-    try {
-      if (enabled) {
-        await api.setSkillToolToggle(skillId, presetId, toolKey, true);
-        await toggled();
-      } else {
-        await attemptRemoval(
-          (force) => api.setSkillToolToggle(skillId, presetId, toolKey, false, force),
-          toggled
-        );
-      }
-    } catch (error: unknown) {
-      toast.error(getErrorMessage(error, t("common.error")));
-      await refreshManagedSkills();
-    } finally {
-      setTogglingToolKey(null);
-    }
-  };
-
   const handleToggleSkillTarget = useCallback(
     async (skill: ManagedSkill, toolKey: string, enabled: boolean) => {
       if (togglingTarget) return;
@@ -782,26 +719,11 @@ export function MySkills() {
   };
 
   const handleBatchSyncAgents = async (agentKeys: string[]) => {
-    const selectedSkillsList = skills.filter((s) => selectedIds.has(s.id));
-    let synced = 0;
-    let failed = 0;
-    for (const skill of selectedSkillsList) {
-      for (const agentKey of agentKeys) {
-        if (skill.targets.some((target) => target.tool === agentKey)) continue;
-        try {
-          await api.syncSkillToTool(skill.id, agentKey);
-          synced++;
-        } catch {
-          failed++;
-        }
-      }
-    }
-    if (synced > 0) {
-      toast.success(t("mySkills.batchSynced", { count: synced }));
-    }
-    if (failed > 0) {
-      toast.error(t("mySkills.batchSyncFailed", { count: failed }));
-    }
+    await deployMissing(
+      skills.filter((s) => selectedIds.has(s.id)),
+      tools.filter((tool) => agentKeys.includes(tool.key)),
+      t
+    );
     await Promise.all([refreshManagedSkills(), refreshTools()]);
   };
 
@@ -1977,10 +1899,8 @@ export function MySkills() {
         skill={selectedSkill}
         onClose={closeSkillDetail}
         tools={tools}
-        toolToggles={toolToggles}
-        togglingTool={togglingToolKey}
-        onToggleTool={handleToggleSkillTool}
-        isActivePreset={Boolean(viewedPreset && viewedPreset.id === activePreset?.id)}
+        togglingTool={selectedSkill && togglingTarget?.skillId === selectedSkill.id ? togglingTarget.tool : null}
+        onToggleTool={selectedSkill ? (toolKey, enabled) => { void handleToggleSkillTarget(selectedSkill, toolKey, enabled); } : undefined}
         projects={projects}
         onProjectsChanged={refreshProjects}
         viewedPresetName={viewedPreset ? viewedPresetName : null}

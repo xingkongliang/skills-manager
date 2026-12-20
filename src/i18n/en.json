@@ -224,6 +224,14 @@
     "credentialsMigrated": "The access token found in your backup URL was moved to the system keychain. It no longer appears in any file.",
     "restoreSafetyPoint": "Your previous state was saved as snapshot {{tag}} — you can restore it from the history at any time."
   },
+  "restoreDeploy": {
+    "title": "Deploy the restored skills?",
+    "description": "The restore left your agents' folders as they were. Pick the skills and the agents to add them to; what an agent already has stays as it is. You can skip this and deploy later.",
+    "skillsLabel": "Skills to deploy",
+    "allSkills": "All skills ({{count}})",
+    "preset": "Preset {{name}} ({{count}})",
+    "skip": "Skip"
+  },
   "firstRun": {
     "title": "Start fresh, or restore from a backup?",
     "subtitle": "Your skill library is empty. If you already back up skills on another machine, paste the backup repository URL to bring everything here.",
@@ -358,12 +366,8 @@
     "agentCount": "{{count}} agents",
     "ready": "Ready",
     "standby": "Standby",
-    "agentToggleEnabled": "{{agent}} enabled",
-    "agentToggleDisabled": "{{agent}} disabled",
     "agentToggleNotInstalled": "Not installed",
     "agentToggleDisabledGlobally": "Disabled in Settings",
-    "agentTogglePendingSync": "Pending sync",
-    "agentTogglePendingSyncHint": "Enabled in this preset but not deployed to this agent yet. Click to deploy.",
     "agentUnavailableCount": "{{count}} unavailable",
     "updateStatus": {
       "unknown": "Unknown",
@@ -628,7 +632,7 @@
     "customAgent": "Custom",
     "addCustomAgent": "New Agent",
     "removeCustomAgent": "Remove custom agent",
-    "removeCustomAgentConfirm": "Remove custom agent \"{{name}}\"? Synced skills will be unlinked.",
+    "removeCustomAgentConfirm": "Remove custom agent \"{{name}}\"? Skills already in its folder stay there.",
     "agentName": "Agent Name",
     "agentKey": "Agent Key",
     "skillsPath": "Skills Path",
