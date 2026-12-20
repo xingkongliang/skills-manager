@@ -1841,7 +1841,7 @@ fn run_install(
 ) -> anyhow::Result<InstallReport> {
     let preset_id = resolve_sync_target(store, &sync)?;
 
-    let (skill_id, install_name, central_path, source_type) = match kind {
+    let (skill_id, install_name, central_path, source_type, deployed) = match kind {
         InstallKind::Local => install_local_action(store, reference, name, preset_id.as_deref())?,
         InstallKind::Git => install_git_action(store, reference, name, preset_id.as_deref())?,
         InstallKind::Skillssh => install_skillssh_action(store, reference, preset_id.as_deref())?,
@@ -1850,18 +1850,14 @@ fn run_install(
         }
     };
 
-    // Deployed after the install released the library lock, like every other
-    // deploy command. Reported from what the deploy did, not from records an
-    // earlier deployment may have left behind.
-    let (synced, not_deployed_to) = if preset_id.is_some() {
-        let outcome = scenario_service::deploy_skill_to_enabled_agents(store, &skill_id)
-            .map_err(map_app_err)?;
-        (
+    // Reported from what the deploy did, not from records an earlier
+    // deployment may have left behind.
+    let (synced, not_deployed_to) = match deployed {
+        Some(outcome) => (
             !outcome.agents.is_empty() && outcome.failed.is_empty(),
             outcome.failed,
-        )
-    } else {
-        (false, Vec::new())
+        ),
+        None => (false, Vec::new()),
     };
 
     Ok(InstallReport {
@@ -1949,12 +1945,32 @@ fn single_skill_dir(root: &Path, dir: &Path) -> anyhow::Result<PathBuf> {
     .into())
 }
 
+/// `--sync`'s deploy, if requested.
+type Deployed = Option<scenario_service::DeployOutcome>;
+/// `(skill_id, name, central_path, source_type, deploy)` of one install.
+type InstallOutput = (String, String, String, String, Deployed);
+
+/// With `--sync`, deploy the skill just installed. Called while the install
+/// still holds the library lock, so no other install can rewrite the library
+/// copy while it is being copied to the agents.
+fn deploy_if_synced(
+    store: &SkillStore,
+    skill_id: &str,
+    preset_id: Option<&str>,
+) -> anyhow::Result<Deployed> {
+    preset_id
+        .map(|_| {
+            scenario_service::deploy_skill_to_enabled_agents(store, skill_id).map_err(map_app_err)
+        })
+        .transpose()
+}
+
 fn install_local_action(
     store: &SkillStore,
     reference: &str,
     name: Option<&str>,
     active_scenario: Option<&str>,
-) -> anyhow::Result<(String, String, String, String)> {
+) -> anyhow::Result<InstallOutput> {
     let mut path = expand_path(reference)?;
     if !path.exists() {
         bail!("local path does not exist: {}", path.display());
@@ -1980,7 +1996,14 @@ fn install_local_action(
     let install_name = result.name.clone();
     let skill_id = cmd::store_installed_skill_unlocked(store, &result, &metadata, active_scenario)
         .map_err(map_app_err)?;
-    Ok((skill_id, install_name, central_path, "local".to_string()))
+    let deployed = deploy_if_synced(store, &skill_id, active_scenario)?;
+    Ok((
+        skill_id,
+        install_name,
+        central_path,
+        "local".to_string(),
+        deployed,
+    ))
 }
 
 fn install_git_action(
@@ -1988,7 +2011,7 @@ fn install_git_action(
     repo_url: &str,
     name: Option<&str>,
     active_scenario: Option<&str>,
-) -> anyhow::Result<(String, String, String, String)> {
+) -> anyhow::Result<InstallOutput> {
     git_fetcher::validate_git_url(repo_url)?;
     let proxy_url = store.proxy_url();
     let parsed = git_fetcher::parse_git_source_resolved(repo_url, proxy_url.as_deref());
@@ -2001,7 +2024,7 @@ fn install_git_action(
         proxy_url.as_deref(),
         None,
     )?;
-    let result = (|| -> anyhow::Result<(String, String, String)> {
+    let result = (|| -> anyhow::Result<(String, String, String, Deployed)> {
         let _lock = RepoLock::acquire_foreground("cli install git")?;
         let resolved = cmd::resolve_skill_dir(&temp_dir, parsed.subpath.as_deref(), None)
             .map_err(map_app_err)?;
@@ -2023,25 +2046,32 @@ fn install_git_action(
         let skill_id =
             cmd::store_installed_skill_unlocked(store, &install_result, &metadata, active_scenario)
                 .map_err(map_app_err)?;
-        Ok((skill_id, install_name, central_path))
+        let deployed = deploy_if_synced(store, &skill_id, active_scenario)?;
+        Ok((skill_id, install_name, central_path, deployed))
     })();
     git_fetcher::cleanup_temp(&temp_dir);
-    let (skill_id, install_name, central_path) = result?;
-    Ok((skill_id, install_name, central_path, "git".to_string()))
+    let (skill_id, install_name, central_path, deployed) = result?;
+    Ok((
+        skill_id,
+        install_name,
+        central_path,
+        "git".to_string(),
+        deployed,
+    ))
 }
 
 fn install_skillssh_action(
     store: &SkillStore,
     shorthand: &str,
     active_scenario: Option<&str>,
-) -> anyhow::Result<(String, String, String, String)> {
+) -> anyhow::Result<InstallOutput> {
     let (source, skill_id_field) = parse_skillssh_shorthand(shorthand)?;
     let proxy_url = store.proxy_url();
     let repo_url = format!("https://github.com/{}.git", source);
     let cancel = Arc::new(AtomicBool::new(false));
     let temp_dir =
         git_fetcher::clone_repo_ref(&repo_url, None, Some(&cancel), proxy_url.as_deref())?;
-    let result = (|| -> anyhow::Result<(String, String, String)> {
+    let result = (|| -> anyhow::Result<(String, String, String, Deployed)> {
         let _lock = RepoLock::acquire_foreground("cli install skillssh")?;
         let skill_dir =
             cmd::resolve_skill_dir(&temp_dir, None, Some(&skill_id_field)).map_err(map_app_err)?;
@@ -2066,11 +2096,18 @@ fn install_skillssh_action(
         let skill_id =
             cmd::store_installed_skill_unlocked(store, &install_result, &metadata, active_scenario)
                 .map_err(map_app_err)?;
-        Ok((skill_id, install_name, central_path))
+        let deployed = deploy_if_synced(store, &skill_id, active_scenario)?;
+        Ok((skill_id, install_name, central_path, deployed))
     })();
     git_fetcher::cleanup_temp(&temp_dir);
-    let (skill_id, install_name, central_path) = result?;
-    Ok((skill_id, install_name, central_path, "skillssh".to_string()))
+    let (skill_id, install_name, central_path, deployed) = result?;
+    Ok((
+        skill_id,
+        install_name,
+        central_path,
+        "skillssh".to_string(),
+        deployed,
+    ))
 }
 
 fn install_well_known_action(
@@ -2078,9 +2115,9 @@ fn install_well_known_action(
     site_url: &str,
     name: Option<&str>,
     active_scenario: Option<&str>,
-) -> anyhow::Result<(String, String, String, String)> {
+) -> anyhow::Result<InstallOutput> {
     let downloaded = well_known::download_site_skill(site_url, store.proxy_url().as_deref())?;
-    let result = (|| -> anyhow::Result<(String, String, String)> {
+    let result = (|| -> anyhow::Result<(String, String, String, Deployed)> {
         let _lock = RepoLock::acquire_foreground("cli install website skill")?;
         let (skill_id, install_result) = cmd::install_site_skill_dir(
             store,
@@ -2093,15 +2130,17 @@ fn install_well_known_action(
         )
         .map_err(map_app_err)?;
         let central_path = install_result.central_path.to_string_lossy().to_string();
-        Ok((skill_id, install_result.name, central_path))
+        let deployed = deploy_if_synced(store, &skill_id, active_scenario)?;
+        Ok((skill_id, install_result.name, central_path, deployed))
     })();
     well_known::cleanup_temp(&downloaded.temp_dir);
-    let (skill_id, install_name, central_path) = result?;
+    let (skill_id, install_name, central_path, deployed) = result?;
     Ok((
         skill_id,
         install_name,
         central_path,
         "well-known".to_string(),
+        deployed,
     ))
 }
 
@@ -4737,7 +4776,7 @@ mod tests {
     fn install_with_sync_preset(
         tmp: &Path,
         prepare: impl FnOnce(&SkillStore, &Path),
-    ) -> (serde_json::Value, PathBuf) {
+    ) -> (serde_json::Value, PathBuf, SkillStore) {
         let _turn = LIBRARY_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner());
         central_repo::set_runtime_base_dir_override(Some(tmp.join("library")));
         fs::create_dir_all(central_repo::skills_dir()).unwrap();
@@ -4774,7 +4813,7 @@ mod tests {
             SyncTarget::Specific("Work".to_string()),
         );
         central_repo::set_runtime_base_dir_override(None);
-        (serde_json::to_value(report.unwrap()).unwrap(), root)
+        (serde_json::to_value(report.unwrap()).unwrap(), root, store)
     }
 
     /// `install --sync` reported `synced: true` from the request alone, even
@@ -4783,32 +4822,51 @@ mod tests {
     #[test]
     fn install_sync_preset_reports_a_full_deploy() {
         let tmp = tempdir().unwrap();
-        let (report, root) = install_with_sync_preset(tmp.path(), |_, _| {});
+        let (report, root, store) = install_with_sync_preset(tmp.path(), |_, _| {});
 
         assert_eq!(report["synced"], true);
         assert_eq!(report["preset_id"], "preset-work");
         assert!(report.get("not_deployed_to").is_none(), "{report}");
         assert!(root.join("demo/SKILL.md").is_file());
+        let skill_id = report["skill_id"].as_str().unwrap().to_string();
+        assert_eq!(
+            store.get_skill_ids_for_scenario("preset-work").unwrap(),
+            [skill_id]
+        );
     }
 
     #[test]
     fn install_sync_preset_reports_an_agent_it_could_not_deploy_to() {
         let tmp = tempdir().unwrap();
-        // An unmanaged folder where the deploy would go: refused.
-        let (report, root) = install_with_sync_preset(tmp.path(), |_, root| {
+        let second = tmp.path().join("second-skills");
+        // An unmanaged folder where test_agent's deploy would go: refused.
+        // second_agent, listed after it, still gets the skill.
+        let (report, root, _) = install_with_sync_preset(tmp.path(), |store, root| {
             fs::create_dir_all(root.join("demo")).unwrap();
+            fs::create_dir_all(&second).unwrap();
+            let mut tools = tool_service::get_custom_tools(store);
+            tools.push(CustomToolDef {
+                key: "second_agent".to_string(),
+                display_name: "Second Agent".to_string(),
+                skills_dir: second.to_string_lossy().to_string(),
+                project_relative_skills_dir: None,
+                category: ToolCategory::Coding,
+                icon: None,
+            });
+            tool_service::set_custom_tools(store, &tools).unwrap();
         });
 
         assert_eq!(report["ok"], true);
         assert_eq!(report["synced"], false);
         assert_eq!(report["not_deployed_to"], serde_json::json!(["test_agent"]));
         assert!(!root.join("demo/SKILL.md").exists());
+        assert!(second.join("demo/SKILL.md").is_file());
     }
 
     #[test]
     fn install_sync_preset_with_no_enabled_agent_is_not_synced() {
         let tmp = tempdir().unwrap();
-        let (report, _root) = install_with_sync_preset(tmp.path(), |store, _| {
+        let (report, _root, _) = install_with_sync_preset(tmp.path(), |store, _| {
             let mut disabled = tool_service::get_disabled_tools(store);
             disabled.push("test_agent".to_string());
             tool_service::set_disabled_tools(store, &disabled).unwrap();
@@ -5134,6 +5192,37 @@ mod tests {
         store.set_setting("sync_mode", "symlink").unwrap();
         assert_eq!(scenario_service::resync_targets_to_sync_mode(&store).unwrap(), 0);
         assert!(fs::symlink_metadata(&target).unwrap().is_dir());
+    }
+
+    /// An agent pointed elsewhere keeps its records now. Changing the sync
+    /// mode converted its link at the old folder, a folder it no longer reads.
+    #[cfg(unix)]
+    #[test]
+    fn switching_sync_mode_leaves_a_moved_agents_old_link_alone() {
+        let tmp = tempdir().unwrap();
+        let (store, target_root) = sync_mode_fixture(tmp.path(), "symlink");
+        run_skill_deployment(
+            &store,
+            &["demo".to_string()],
+            &["test_agent".to_string()],
+            true,
+            false,
+            false,
+        )
+        .unwrap();
+        let moved = tmp.path().join("moved");
+        fs::create_dir_all(&moved).unwrap();
+        point_test_agent_at(&store, &moved);
+
+        store.set_setting("sync_mode", "copy").unwrap();
+        assert_eq!(
+            scenario_service::resync_targets_to_sync_mode(&store).unwrap(),
+            0
+        );
+
+        let old = target_root.join("demo");
+        assert!(fs::symlink_metadata(&old).unwrap().file_type().is_symlink());
+        assert!(!moved.join("demo").exists());
     }
 
     #[test]

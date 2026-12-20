@@ -109,11 +109,15 @@ pub(crate) fn pending_removals_for(
     }
 
     let effective_new = staged.unwrap_or(library);
-    for target in store
+    let targets = store
         .get_targets_for_skill(&skill.id)
-        .map_err(AppError::db)?
-    {
-        if target.mode != "copy" {
+        .map_err(AppError::db)?;
+    // The copies the update will refresh (`resync_copy_targets`): a dormant
+    // agent's copy is left as it is, so its files are not at stake.
+    let live = scenario_service::live_records(store, &targets);
+    for target in targets {
+        if target.mode != "copy" || !live.contains(&(target.skill_id.clone(), target.tool.clone()))
+        {
             continue;
         }
         for path in
@@ -4082,6 +4086,14 @@ mod tests {
             .exists());
     }
 
+    fn point_agent_at(store: &SkillStore, key: &str, dir: &Path) {
+        crate::core::tool_service::set_custom_tool_paths(
+            store,
+            &HashMap::from([(key.to_string(), dir.to_string_lossy().to_string())]),
+        )
+        .unwrap();
+    }
+
     /// The whole point of the preflight: it must see the user's file in the
     /// library *and* the one in an agent's deployed copy, and say which is
     /// which — a bare filename does not tell anyone where to go and rescue it.
@@ -4095,8 +4107,10 @@ mod tests {
             .insert_skill(&sample_skill("skill-1", "ppt-master", &central))
             .unwrap();
 
-        // A copy-mode deployment the user has also written into.
+        // A copy-mode deployment the user has also written into, in the folder
+        // the agent reads (only those copies are refreshed by an update).
         let target_dir = repo._tmp.path().join("agent/ppt-master");
+        point_agent_at(&repo.store, "claude_code", &repo._tmp.path().join("agent"));
         fs::create_dir_all(&target_dir).unwrap();
         fs::write(target_dir.join("SKILL.md"), "x").unwrap();
         fs::write(target_dir.join("notes.md"), "notes in the agent copy").unwrap();
@@ -4136,6 +4150,43 @@ mod tests {
         );
     }
 
+    /// A disabled agent keeps its records now, and the update leaves its copy
+    /// alone (`resync_copy_targets`). A file only in that copy held the update
+    /// back for a removal that would never happen.
+    #[test]
+    fn a_disabled_agents_copy_does_not_hold_an_update_back() {
+        let repo = test_repo();
+        let central = write_skill_dir("stable");
+        repo.store
+            .insert_skill(&sample_skill("skill-1", "stable", &central))
+            .unwrap();
+        let target_dir = repo._tmp.path().join("agent/stable");
+        point_agent_at(&repo.store, "cursor", &repo._tmp.path().join("agent"));
+        crate::core::tool_service::set_disabled_tools(&repo.store, &["cursor".to_string()])
+            .unwrap();
+        fs::create_dir_all(&target_dir).unwrap();
+        fs::write(target_dir.join("SKILL.md"), "x").unwrap();
+        fs::write(target_dir.join("mine.txt"), "only in the agent copy").unwrap();
+        repo.store
+            .insert_target(&SkillTargetRecord {
+                id: "t1".to_string(),
+                skill_id: "skill-1".to_string(),
+                tool: "cursor".to_string(),
+                target_path: target_dir.to_string_lossy().to_string(),
+                mode: "copy".to_string(),
+                status: "ok".to_string(),
+                synced_at: Some(1),
+                last_error: None,
+                source_hash: None,
+            })
+            .unwrap();
+
+        let skill = repo.store.get_skill_by_id("skill-1").unwrap().unwrap();
+        let pending = pending_removals_for(&repo.store, &skill, None).unwrap();
+
+        assert!(pending.is_empty(), "{pending:?}");
+    }
+
     /// With no content change nothing is swapped, so the library keeps what it
     /// has — but the deployments are still rebuilt from it, which is its own way
     /// to lose a file.
@@ -4148,6 +4199,7 @@ mod tests {
             .unwrap();
 
         let target_dir = repo._tmp.path().join("agent/stable");
+        point_agent_at(&repo.store, "cursor", &repo._tmp.path().join("agent"));
         fs::create_dir_all(&target_dir).unwrap();
         fs::write(target_dir.join("SKILL.md"), "x").unwrap();
         fs::write(target_dir.join("mine.txt"), "only in the agent copy").unwrap();

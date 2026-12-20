@@ -1170,6 +1170,81 @@ mod tests {
         );
     }
 
+    /// The agent's path renamed to another spelling of the same folder: the
+    /// restore and batch dialogs see the record as missing (they compare text)
+    /// and deploy again. Its own record still describes the folder, so an
+    /// edited copy whose library is unchanged must be left as it is.
+    #[cfg(unix)]
+    #[test]
+    fn redeploying_through_a_renamed_spelling_keeps_an_edited_copy() {
+        for batch in [false, true] {
+            let tmp = tempdir().unwrap();
+            let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
+            let real = tmp.path().join("real/skills");
+            fs::create_dir_all(&real).unwrap();
+            std::os::unix::fs::symlink(tmp.path().join("real"), tmp.path().join("link")).unwrap();
+            configure_custom_tools(&store, &[("agent_a", &tmp.path().join("link/skills"))]);
+            let dir = write_skill_dir(&tmp.path().join("central"), "demo", "library");
+            let mut skill = sample_skill("s1", "demo", &dir);
+            skill.content_hash = Some("v1".to_string());
+            store.insert_skill(&skill).unwrap();
+            sync_skill_to_tool_internal(&store, "s1", "agent_a").unwrap();
+            fs::write(real.join("demo/unique.txt"), "edited").unwrap();
+            configure_custom_tools(&store, &[("agent_a", &real)]);
+
+            if batch {
+                scenario_service::apply_skills_to_tools(
+                    &store,
+                    &["s1".to_string()],
+                    &["agent_a".to_string()],
+                    scenario_service::BatchApplyMode::Add,
+                )
+                .unwrap();
+            } else {
+                sync_skill_to_tool_internal(&store, "s1", "agent_a").unwrap();
+            }
+
+            assert_eq!(
+                fs::read_to_string(real.join("demo/unique.txt")).unwrap(),
+                "edited",
+                "batch: {batch}"
+            );
+        }
+    }
+
+    /// An agent that reads only its top level, pointed at the parent of its
+    /// old folder, does not read the copy left in that subfolder: the record
+    /// is dormant and authorizes no batch overwrite for the agent there now.
+    #[test]
+    fn a_copy_left_below_an_agents_new_folder_is_dormant() {
+        let tmp = tempdir().unwrap();
+        let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
+        let parent = tmp.path().join("skills");
+        let archive = parent.join("archive");
+        fs::create_dir_all(&archive).unwrap();
+        configure_custom_tools(&store, &[("agent_a", &archive)]);
+        let dir = write_skill_dir(&tmp.path().join("central"), "demo", "library");
+        store
+            .insert_skill(&sample_skill("s1", "demo", &dir))
+            .unwrap();
+        sync_skill_to_tool_internal(&store, "s1", "agent_a").unwrap();
+        fs::write(archive.join("demo/.gitignore"), "edited\n").unwrap();
+        configure_custom_tools(&store, &[("agent_a", &parent), ("agent_b", &archive)]);
+
+        let batch = scenario_service::apply_skills_to_tools(
+            &store,
+            &["s1".to_string()],
+            &["agent_b".to_string()],
+            scenario_service::BatchApplyMode::Add,
+        );
+
+        assert!(batch.is_err(), "the edited copy was replaced");
+        assert_eq!(
+            fs::read_to_string(archive.join("demo/.gitignore")).unwrap(),
+            "edited\n"
+        );
+    }
+
     /// The same directory spelled through a symlinked parent is the kept
     /// deployment, not a leaving one: its record must survive.
     #[cfg(unix)]

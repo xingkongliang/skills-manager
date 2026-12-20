@@ -789,6 +789,34 @@ mod tests {
             nested_skill.to_string_lossy()
         );
 
+        // Hermes pointed at another spelling of the same folder: the nested
+        // deployment is still where it reads, so a sync keeps it in place
+        // instead of moving it out and redeploying at the top level.
+        #[cfg(unix)]
+        {
+            let alias = temp.path().join("hermes-alias");
+            std::os::unix::fs::symlink(&skills_root, &alias).unwrap();
+            store
+                .set_setting(
+                    "custom_tool_paths",
+                    &serde_json::json!({ "hermes": alias.to_string_lossy() }).to_string(),
+                )
+                .unwrap();
+            let desired =
+                scenario_service::collect_scenario_sync_targets(&store, "active").unwrap();
+            let refused = scenario_service::sync_desired_targets(&store, &desired).unwrap();
+            assert!(refused.is_empty(), "{refused:?}");
+            let outcome =
+                scenario_service::deploy_skill_to_enabled_agents(&store, &skill_id).unwrap();
+            assert!(outcome.failed.is_empty(), "{outcome:?}");
+            assert!(nested_skill.join("SKILL.md").exists());
+            assert!(!skills_root.join("github").join("SKILL.md").exists());
+            assert_eq!(
+                std::fs::read_to_string(other_skill.join("mine.txt")).unwrap(),
+                "keep this category"
+            );
+        }
+
         central_repo::set_test_base_dir_override(None);
     }
 

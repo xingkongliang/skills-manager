@@ -94,8 +94,39 @@ fn deployment_target(
         .iter()
         .find(|target| target.skill_id == skill_id && target.tool == adapter.key)
         .map(|target| PathBuf::from(&target.target_path))
-        .filter(|path| is_skill_path_within_root(path, &root))
+        // Keep the recorded place (a Hermes category, an imported folder
+        // name) while the agent still reads it, spelled as recorded or not.
+        .filter(|path| {
+            in_reading_place(adapter, &root, path)
+                || agent_reads(adapter, &canonical_root(&root), path, &mut HashMap::new())
+        })
         .unwrap_or_else(|| root.join(target_name))
+}
+
+/// `root` resolved, for comparing with `ownership_key`s.
+fn canonical_root(root: &Path) -> PathBuf {
+    root.canonicalize().unwrap_or_else(|_| root.to_path_buf())
+}
+
+/// Where an agent reads skills: directly in its skills directory, or in a
+/// category below it when it scans recursively (Hermes).
+fn in_reading_place(adapter: &tool_adapters::ToolAdapter, root: &Path, path: &Path) -> bool {
+    if adapter.recursive_scan {
+        is_skill_path_within_root(path, root)
+    } else {
+        path.parent() == Some(root) && path.file_name().is_some()
+    }
+}
+
+/// `in_reading_place` by physical location: the same folder under another
+/// spelling counts, a category folder linked out of the root does not.
+fn agent_reads(
+    adapter: &tool_adapters::ToolAdapter,
+    canonical_root: &Path,
+    path: &Path,
+    memo: &mut HashMap<PathBuf, PathBuf>,
+) -> bool {
+    in_reading_place(adapter, canonical_root, &ownership_key(path, memo))
 }
 
 pub fn is_skill_path_within_root(path: &Path, root: &Path) -> bool {
@@ -544,30 +575,28 @@ pub(crate) fn ownership_key(path: &Path, memo: &mut HashMap<PathBuf, PathBuf>) -
     canonical_parent.join(name)
 }
 
-/// The records whose agent is enabled, installed and still reads that path.
-/// The rest are dormant: their agent was disabled, removed or pointed
-/// elsewhere, and its records are kept. A dormant record keeps its folder from
-/// being deleted or moved, but never authorizes writing into it.
+/// The records whose agent is enabled, installed and still reads that path
+/// (`agent_reads`, by physical location only). The rest are dormant: their
+/// agent was disabled, removed or pointed elsewhere, and its records are kept.
+/// A dormant record keeps its folder from being deleted or moved, but never
+/// authorizes writing into it.
 pub(crate) fn live_records(
     store: &SkillStore,
     rows: &[SkillTargetRecord],
 ) -> HashSet<(String, String)> {
-    let roots: HashMap<String, (PathBuf, PathBuf)> =
+    let agents: HashMap<String, (tool_adapters::ToolAdapter, PathBuf)> =
         tool_adapters::enabled_installed_adapters(store)
             .into_iter()
             .map(|adapter| {
-                let root = adapter.skills_dir();
-                let canonical = root.canonicalize().unwrap_or_else(|_| root.clone());
-                (adapter.key, (root, canonical))
+                let root = canonical_root(&adapter.skills_dir());
+                (adapter.key.clone(), (adapter, root))
             })
             .collect();
     let mut memo = HashMap::new();
     rows.iter()
         .filter(|row| {
-            roots.get(&row.tool).is_some_and(|(root, canonical)| {
-                let path = Path::new(&row.target_path);
-                is_skill_path_within_root(path, root)
-                    || is_skill_path_within_root(&ownership_key(path, &mut memo), canonical)
+            agents.get(&row.tool).is_some_and(|(adapter, root)| {
+                agent_reads(adapter, root, Path::new(&row.target_path), &mut memo)
             })
         })
         .map(|row| (row.skill_id.clone(), row.tool.clone()))

@@ -117,12 +117,17 @@ describe("RestoreDeployDialog", () => {
   });
 
   it("counts a record at an agent's old folder as missing", async () => {
-    // codex was pointed elsewhere after "review" was deployed to it.
-    app.current = { ...app.current, tools: [{ ...tool("codex"), skills_dir: "/moved/codex" }] };
+    // codex was pointed elsewhere after "review" was deployed to it; nothing
+    // else is missing, so the row is only offered if that record is ignored.
+    app.current = {
+      ...app.current,
+      managedSkills: [skill("review", ["work"], ["codex"])],
+      tools: [{ ...tool("codex"), skills_dir: "/moved/codex" }],
+    };
     await render();
     await act(async () => button("codex").click());
     await act(async () => button("mySkills.batchSyncDialog.apply").click());
-    expect(vi.mocked(api.syncSkillToTool).mock.calls.map(([id]) => id).sort()).toEqual(["deploy", "notes", "review"]);
+    expect(vi.mocked(api.syncSkillToTool).mock.calls).toEqual([["review", "codex"]]);
   });
 
   it("offers the whole library by default", async () => {
