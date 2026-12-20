@@ -8,8 +8,9 @@ const normalize = (path: string) => path.replace(/\\/g, "/").replace(/\/+$/, "")
 /**
  * Whether the skill is deployed where the agent reads it now. A record left
  * at the agent's old folder, after it was pointed elsewhere, does not count.
- * Compared as text: a folder reached through a symlink counts as missing, and
- * deploying it again only rewrites the same folder.
+ * Compared as text: a folder reached under another spelling counts as
+ * missing, and deploying it again keeps it where it is, as it is if it matches
+ * the library's current version, refreshed if not.
  */
 export function isDeployedTo(
   skill: ManagedSkill,

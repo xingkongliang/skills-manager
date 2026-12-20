@@ -1212,6 +1212,77 @@ mod tests {
         }
     }
 
+    /// Hermes reads categories below its folder. A category replaced by a link
+    /// to another folder that holds a same-named skill of the user's: the
+    /// record still names the path, but not the folder now there, so neither a
+    /// redeploy nor a batch deploy may replace it.
+    #[cfg(unix)]
+    #[test]
+    fn a_category_linked_elsewhere_is_not_hermes_own_folder() {
+        for batch in [false, true] {
+            let tmp = tempdir().unwrap();
+            let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
+            let root = tmp.path().join("hermes-skills");
+            fs::create_dir_all(root.join("tools")).unwrap();
+            configure_custom_tools(&store, &[]);
+            store
+                .set_setting(
+                    "custom_tool_paths",
+                    &serde_json::json!({ "hermes": root.to_string_lossy() }).to_string(),
+                )
+                .unwrap();
+            let others: Vec<String> = tool_adapters::default_tool_adapters()
+                .into_iter()
+                .map(|adapter| adapter.key)
+                .filter(|key| key != "hermes")
+                .collect();
+            crate::core::tool_service::set_disabled_tools(&store, &others).unwrap();
+            let dir = write_skill_dir(&tmp.path().join("central"), "demo", "library");
+            // The library moved on since the recorded deploy (v1).
+            let mut skill = sample_skill("s1", "demo", &dir);
+            skill.content_hash = Some("v2".to_string());
+            store.insert_skill(&skill).unwrap();
+            let recorded = root.join("tools/demo");
+            write_skill_dir(&root.join("tools"), "demo", "library");
+            store
+                .insert_target(&SkillTargetRecord {
+                    id: "t1".to_string(),
+                    skill_id: "s1".to_string(),
+                    tool: "hermes".to_string(),
+                    target_path: recorded.to_string_lossy().to_string(),
+                    mode: "copy".to_string(),
+                    status: "ok".to_string(),
+                    synced_at: Some(1),
+                    last_error: None,
+                    source_hash: Some("v1".to_string()),
+                })
+                .unwrap();
+            let elsewhere = tmp.path().join("elsewhere");
+            write_skill_dir(&elsewhere, "demo", "the user's own");
+            fs::remove_dir_all(root.join("tools")).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, root.join("tools")).unwrap();
+
+            let result = if batch {
+                scenario_service::apply_skills_to_tools(
+                    &store,
+                    &["s1".to_string()],
+                    &["hermes".to_string()],
+                    scenario_service::BatchApplyMode::Add,
+                )
+                .map(drop)
+            } else {
+                sync_skill_to_tool_internal(&store, "s1", "hermes").map(drop)
+            };
+
+            assert!(result.is_err(), "batch: {batch}");
+            assert_eq!(
+                fs::read_to_string(elsewhere.join("demo/unique.txt")).unwrap(),
+                "the user's own",
+                "batch: {batch}"
+            );
+        }
+    }
+
     /// An agent that reads only its top level, pointed at the parent of its
     /// old folder, does not read the copy left in that subfolder: the record
     /// is dormant and authorizes no batch overwrite for the agent there now.

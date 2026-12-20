@@ -774,7 +774,13 @@ impl PathEvidence {
         {
             return Evidence::Unvouched;
         }
-        if rows.iter().any(|(_, row_tool, _, _)| row_tool == tool) {
+        // The agent's own record vouches only while the agent still reads that
+        // folder: a Hermes category swapped for a link to somewhere else holds
+        // someone else's folder under the recorded name.
+        if rows
+            .iter()
+            .any(|(_, row_tool, _, live)| row_tool == tool && *live)
+        {
             Evidence::Own(first_mode.clone())
         } else if rows.iter().any(|(_, _, _, live)| *live) {
             Evidence::Borrowed(first_mode.clone())
