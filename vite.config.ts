@@ -8,7 +8,10 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
     watch: {
-      ignored: ["**/src-tauri/target/**"],
+      // dev.ps1 puts TMP/TEMP in .tmpbuild, where skill update clones are
+      // created. Watching them reloads the page mid-update and restarts the
+      // startup update round.
+      ignored: ["**/src-tauri/target/**", "**/.tmpbuild/**"],
     },
   },
   preview: {
