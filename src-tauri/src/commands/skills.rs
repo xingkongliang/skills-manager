@@ -70,6 +70,7 @@ pub struct PendingRemoval {
 pub const LIBRARY_LOCATION: &str = "library";
 
 enum UpdateOutcome {
+    SourceGone,
     Applied {
         content_changed: bool,
     },
@@ -108,11 +109,15 @@ pub(crate) fn pending_removals_for(
     }
 
     let effective_new = staged.unwrap_or(library);
-    for target in store
+    let targets = store
         .get_targets_for_skill(&skill.id)
-        .map_err(AppError::db)?
-    {
-        if target.mode != "copy" {
+        .map_err(AppError::db)?;
+    // The copies the update will refresh (`resync_copy_targets`): a dormant
+    // agent's copy is left as it is, so its files are not at stake.
+    let live = scenario_service::live_records(store, &targets);
+    for target in targets {
+        if target.mode != "copy" || !live.contains(&(target.skill_id.clone(), target.tool.clone()))
+        {
             continue;
         }
         for path in
@@ -178,6 +183,7 @@ impl Drop for StagedPathGuard<'_> {
 
 #[derive(Debug, Serialize)]
 pub struct BatchUpdateSkillsResult {
+    pub source_gone: Vec<String>,
     pub refreshed: usize,
     pub unchanged: usize,
     pub failed: Vec<String>,
@@ -222,6 +228,8 @@ pub struct ManagedSkillDto {
     pub targets: Vec<TargetDto>,
     pub preset_ids: Vec<String>,
     pub tags: Vec<String>,
+    /// Local user-authored note, stored in skill_notes (never in SKILL.md).
+    pub note: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -389,10 +397,11 @@ pub async fn get_managed_skills(
         let skills = store.get_all_skills().map_err(AppError::db)?;
         let all_targets = store.get_all_targets().map_err(AppError::db)?;
         let tags_map = store.get_tags_map().map_err(AppError::db)?;
+        let notes_map = store.get_notes_map().map_err(AppError::db)?;
         let count = skills.len();
         let dtos: Vec<ManagedSkillDto> = skills
             .into_iter()
-            .map(|skill| managed_skill_to_dto(&store, skill, &all_targets, &tags_map))
+            .map(|skill| managed_skill_to_dto(&store, skill, &all_targets, &tags_map, &notes_map))
             .collect();
         let elapsed_ms = start.elapsed().as_millis();
         if should_log_first_or_slow(&GET_MANAGED_SKILLS_FIRST_CALL, elapsed_ms, 100) {
@@ -415,10 +424,11 @@ pub async fn get_skills_for_preset(
             .map_err(AppError::db)?;
         let all_targets = store.get_all_targets().map_err(AppError::db)?;
         let tags_map = store.get_tags_map().map_err(AppError::db)?;
+        let notes_map = store.get_notes_map().map_err(AppError::db)?;
 
         Ok(skills
             .into_iter()
-            .map(|skill| managed_skill_to_dto(&store, skill, &all_targets, &tags_map))
+            .map(|skill| managed_skill_to_dto(&store, skill, &all_targets, &tags_map, &notes_map))
             .collect())
     })
     .await?
@@ -1045,6 +1055,7 @@ pub fn delete_managed_skills_by_ids(
             }
 
             store.delete_skill(skill_id)?;
+            store.set_note_for_skill(skill_id, "")?;
             store.log_audit(
                 AuditDraft::new("remove")
                     .skill(skill_id.clone(), skill.name.clone())
@@ -2159,6 +2170,7 @@ pub async fn batch_update_skills(
     tauri::async_runtime::spawn_blocking(move || {
         let mut refreshed = 0usize;
         let mut unchanged = 0usize;
+        let mut source_gone = Vec::new();
         let mut failed = Vec::new();
         let mut held_back = Vec::new();
 
@@ -2173,10 +2185,18 @@ pub async fn batch_update_skills(
 
             match skill.source_type.as_str() {
                 "git" | "skillssh" => {
-                    let outcome =
-                        update_git_skill_internal(&store, &skill_id, proxy_url.as_deref(), None, None);
+                    let outcome = update_git_skill_internal(
+                        &store,
+                        &skill_id,
+                        proxy_url.as_deref(),
+                        None,
+                        None,
+                    );
                     log_update_outcome(&store, &skill_id, "git", outcome.as_ref());
                     match outcome {
+                        Ok(result) if result.skill.update_status == "source_gone" => {
+                            source_gone.push(skill.name.clone());
+                        }
                         Ok(result) if !result.pending_removals.is_empty() => {
                             // Held back rather than applied: it would have taken
                             // away files the new version does not have, and a
@@ -2209,6 +2229,7 @@ pub async fn batch_update_skills(
         }
 
         Ok(BatchUpdateSkillsResult {
+            source_gone,
             refreshed,
             unchanged,
             failed,
@@ -2375,6 +2396,7 @@ fn managed_skill_to_dto(
     skill: SkillRecord,
     all_targets: &[SkillTargetRecord],
     tags_map: &std::collections::HashMap<String, Vec<String>>,
+    notes_map: &std::collections::HashMap<String, String>,
 ) -> ManagedSkillDto {
     let targets = all_targets
         .iter()
@@ -2392,6 +2414,7 @@ fn managed_skill_to_dto(
 
     let preset_ids = store.get_scenarios_for_skill(&skill.id).unwrap_or_default();
     let tags = tags_map.get(&skill.id).cloned().unwrap_or_default();
+    let note = notes_map.get(&skill.id).cloned().unwrap_or_default();
 
     // Prefer description from SKILL.md so the list view reflects edits made
     // directly on disk (file watcher emits a change event; this read serves
@@ -2424,6 +2447,7 @@ fn managed_skill_to_dto(
         targets,
         preset_ids,
         tags,
+        note,
     }
 }
 
@@ -2437,7 +2461,8 @@ pub fn managed_skill_by_id(
         .ok_or_else(|| AppError::not_found("Skill not found"))?;
     let all_targets = store.get_all_targets().map_err(AppError::db)?;
     let tags_map = store.get_tags_map().map_err(AppError::db)?;
-    Ok(managed_skill_to_dto(store, skill, &all_targets, &tags_map))
+    let notes_map = store.get_notes_map().map_err(AppError::db)?;
+    Ok(managed_skill_to_dto(store, skill, &all_targets, &tags_map, &notes_map))
 }
 
 /// Update an installed git-sourced skill.
@@ -2499,18 +2524,123 @@ pub fn update_git_skill_internal(
         None,
     )
     .map_err(AppError::classify_git_error)?;
+    let result = apply_git_skill_update(
+        store,
+        &skill,
+        &git_source,
+        &temp_dir,
+        &remote_revision,
+        approved_removals,
+    );
+    git_fetcher::cleanup_temp(&temp_dir);
+    result
+}
+
+/// Only a completed lookup in a readable checkout proves removal. In
+/// particular, an unsupported or broken symlink is not evidence of deletion.
+/// Read Git modes rather than filesystem types: Windows may materialize a
+/// 120000 entry as an ordinary file. Locator lookup can follow a moved skill,
+/// so a link on one of its candidate paths keeps this a retryable error.
+fn upstream_absence_is_certain(repo_dir: &Path, source: &GitSkillSource, err: &AppError) -> bool {
+    use crate::core::error::ErrorKind;
+    if !matches!(err.kind, ErrorKind::NotFound | ErrorKind::Git) {
+        return false;
+    }
+    let inspect = || -> Option<bool> {
+        let repo = git2::Repository::open(repo_dir).ok()?;
+        let tree = repo.head().ok()?.peel_to_tree().ok()?;
+        if let Some(id) = source.locator_skill_id.as_deref() {
+            // These are the link-following candidates used by resolve_skill_dir
+            // and find_skill_dir. Recursive fallback does not follow links.
+            let mut candidates = vec![
+                id.to_string(),
+                format!("skills/{id}"),
+                format!(".agents/skills/{id}"),
+            ];
+            candidates.extend(source.subpath.clone());
+            for candidate in candidates {
+                let candidate = candidate.replace('\\', "/");
+                let mut prefix = PathBuf::new();
+                for part in Path::new(&candidate).components() {
+                    if !matches!(part, std::path::Component::Normal(_)) {
+                        return Some(false);
+                    }
+                    prefix.push(part);
+                    match tree.get_path(&prefix) {
+                        Ok(entry) if entry.filemode() == 0o120000 => return Some(false),
+                        Ok(_) => {}
+                        Err(e) if e.code() == git2::ErrorCode::NotFound => break,
+                        Err(_) => return None,
+                    }
+                }
+            }
+            // find_skill_dir historically discards walk errors. Do not turn an
+            // incomplete search into a permanent classification.
+            if WalkDir::new(repo_dir)
+                .max_depth(6)
+                .into_iter()
+                .any(|e| e.is_err())
+            {
+                return Some(false);
+            }
+            return Some(true);
+        }
+        // Stored paths may come from a Windows install; Git tree paths use /.
+        let subpath = source.subpath.as_deref()?.replace('\\', "/");
+        let mut path = PathBuf::new();
+        for part in Path::new(&subpath).components() {
+            if !matches!(part, std::path::Component::Normal(_)) {
+                return Some(false);
+            }
+            path.push(part);
+            match tree.get_path(&path) {
+                Ok(entry) if entry.filemode() == 0o120000 => return Some(false),
+                Ok(entry) if entry.kind() != Some(git2::ObjectType::Tree) => return Some(true),
+                Ok(_) => {}
+                Err(e) if e.code() == git2::ErrorCode::NotFound => return Some(true),
+                Err(_) => return None,
+            }
+        }
+        // A tracked directory that failed to materialize is an I/O problem.
+        Some(false)
+    };
+    inspect().unwrap_or(false)
+}
+
+/// Apply a fetched revision; separated from transport so local Git fixtures
+/// exercise the same resolution, status writes and file guards as an update.
+fn apply_git_skill_update(
+    store: &SkillStore,
+    skill: &SkillRecord,
+    git_source: &GitSkillSource,
+    temp_dir: &Path,
+    remote_revision: &str,
+    approved_removals: Option<&str>,
+) -> Result<UpdateSkillResult, AppError> {
+    let skill_id = &skill.id;
     let update_result = (|| -> Result<UpdateOutcome, AppError> {
-        git_fetcher::checkout_revision(&temp_dir, &remote_revision).map_err(AppError::git)?;
-        let skill_dir = resolve_skill_dir(
-            &temp_dir,
+        git_fetcher::checkout_revision(temp_dir, remote_revision).map_err(AppError::git)?;
+        let skill_dir = match resolve_skill_dir(
+            temp_dir,
             git_source.subpath.as_deref(),
             git_source.locator_skill_id.as_deref(),
-        )?;
+        ) {
+            Ok(dir) => dir,
+            Err(err) if upstream_absence_is_certain(temp_dir, git_source, &err) => {
+                let _lock =
+                    RepoLock::acquire_foreground("record removed source").map_err(AppError::db)?;
+                store
+                    .update_skill_check_state(skill_id, Some(remote_revision), "source_gone", None)
+                    .map_err(AppError::db)?;
+                return Ok(UpdateOutcome::SourceGone);
+            }
+            Err(err) => return Err(err),
+        };
 
         let new_hash =
             crate::core::content_hash::hash_directory(&skill_dir).map_err(AppError::io)?;
         let content_changed = skill.content_hash.as_deref() != Some(new_hash.as_str());
-        let source_subpath = git_fetcher::relative_subpath(&temp_dir, &skill_dir);
+        let source_subpath = git_fetcher::relative_subpath(temp_dir, &skill_dir);
         let _lock = RepoLock::acquire_foreground("update installed skill").map_err(AppError::db)?;
 
         // Stage first, then compare. The tree that lands in the library is the
@@ -2531,7 +2661,11 @@ pub fn update_git_skill_internal(
         };
         let staged_guard = StagedPathGuard::new(&staged_path, install_result.is_some());
 
-        let pending = pending_removals_for(store, &skill, install_result.is_some().then_some(staged_path.as_path()))?;
+        let pending = pending_removals_for(
+            store,
+            &skill,
+            install_result.is_some().then_some(staged_path.as_path()),
+        )?;
 
         // A confirmation answers one exact question: this revision, this list
         // as shown. It closes the window while the dialog is open — a push, or
@@ -2542,7 +2676,7 @@ pub fn update_git_skill_internal(
         // Skills Manager, not the agent processes writing into these very
         // directories. Narrowing that further needs the directories frozen
         // before the scan, not another scan.
-        let approval = removal_approval_token(&remote_revision, &pending);
+        let approval = removal_approval_token(remote_revision, &pending);
         if !pending.is_empty() && approved_removals != Some(approval.as_str()) {
             // Declining is not a failure: nothing was touched and the update is
             // still waiting. Clear the `updating` marker here, inside the lock,
@@ -2552,7 +2686,7 @@ pub fn update_git_skill_internal(
             store
                 .update_skill_check_state(
                     &skill.id,
-                    Some(&remote_revision),
+                    Some(remote_revision),
                     "update_available",
                     None,
                 )
@@ -2572,7 +2706,7 @@ pub fn update_git_skill_internal(
                     Some(&git_source.clone_url),
                     source_subpath.as_deref(),
                     git_source.branch.as_deref(),
-                    Some(&remote_revision),
+                    Some(remote_revision),
                 )
                 .map_err(AppError::db)?;
             store
@@ -2580,8 +2714,8 @@ pub fn update_git_skill_internal(
                     &skill.id,
                     &skill.name,
                     install_result.description.as_deref(),
-                    Some(&remote_revision),
-                    Some(&remote_revision),
+                    Some(remote_revision),
+                    Some(remote_revision),
                     Some(&install_result.content_hash),
                     "up_to_date",
                 )
@@ -2595,23 +2729,23 @@ pub fn update_git_skill_internal(
                     Some(&git_source.clone_url),
                     source_subpath.as_deref(),
                     git_source.branch.as_deref(),
-                    Some(&remote_revision),
+                    Some(remote_revision),
                 )
                 .map_err(AppError::db)?;
             store
-                .update_skill_check_state(&skill.id, Some(&remote_revision), "up_to_date", None)
+                .update_skill_check_state(&skill.id, Some(remote_revision), "up_to_date", None)
                 .map_err(AppError::db)?;
             resync_copy_targets(store, &skill.id)?;
             sync_metadata::write_all_from_db_unlocked(store).map_err(AppError::db)?;
         }
         Ok(UpdateOutcome::Applied { content_changed })
     })();
-    git_fetcher::cleanup_temp(&temp_dir);
 
     match update_result {
         Ok(outcome) => {
             let (content_changed, pending_removals, removal_approval) = match outcome {
                 UpdateOutcome::Applied { content_changed } => (content_changed, Vec::new(), None),
+                UpdateOutcome::SourceGone => (false, Vec::new(), None),
                 UpdateOutcome::Held { pending, approval } => (false, pending, Some(approval)),
             };
             let skill = managed_skill_by_id(store, skill_id)?;
@@ -2625,7 +2759,7 @@ pub fn update_git_skill_internal(
         Err(e) => {
             let _ = store.update_skill_check_state(
                 skill_id,
-                Some(&remote_revision),
+                Some(remote_revision),
                 "error",
                 Some(&e.message),
             );
@@ -2995,11 +3129,14 @@ pub fn reimport_local_skill_internal(
     }
 }
 
+/// Record an installed skill. With `add_to_preset` (only the CLI's
+/// `install --sync` / `--sync-preset`), also add it to that preset; the CLI
+/// deploys it afterwards and reports what landed.
 pub fn store_installed_skill_unlocked(
     store: &SkillStore,
     result: &installer::InstallResult,
     metadata: &InstallSourceMetadata,
-    active_scenario_id: Option<&str>,
+    add_to_preset: Option<&str>,
 ) -> Result<String, AppError> {
     let now = chrono::Utc::now().timestamp_millis();
     let central_path = result.central_path.to_string_lossy().to_string();
@@ -3024,20 +3161,12 @@ pub fn store_installed_skill_unlocked(
                 &metadata.update_status,
             )
             .map_err(AppError::db)?;
-        if let Some(scenario_id) = active_scenario_id {
+        if let Some(scenario_id) = add_to_preset {
             store
                 .add_skill_to_scenario(scenario_id, &existing.id)
                 .map_err(AppError::db)?;
         }
         sync_metadata::write_all_from_db_unlocked(store).map_err(AppError::db)?;
-
-        if let Some(scenario_id) = active_scenario_id {
-            if let Err(e) =
-                super::presets::sync_skill_to_active_preset(store, scenario_id, &existing.id)
-            {
-                log::warn!("Failed to sync reinstalled skill to preset: {e}");
-            }
-        }
 
         return Ok(existing.id);
     }
@@ -3067,18 +3196,12 @@ pub fn store_installed_skill_unlocked(
     };
 
     store.insert_skill(&record).map_err(AppError::db)?;
-    if let Some(scenario_id) = active_scenario_id {
+    if let Some(scenario_id) = add_to_preset {
         store
             .add_skill_to_scenario(scenario_id, &id)
             .map_err(AppError::db)?;
     }
     sync_metadata::write_all_from_db_unlocked(store).map_err(AppError::db)?;
-
-    if let Some(scenario_id) = active_scenario_id {
-        if let Err(e) = super::presets::sync_skill_to_active_preset(store, scenario_id, &id) {
-            log::warn!("Failed to sync newly installed skill to preset: {e}");
-        }
-    }
 
     Ok(id)
 }
@@ -3308,6 +3431,9 @@ fn should_skip_update_check(
     skill: &SkillRecord,
     force: bool,
 ) -> Result<bool, AppError> {
+    if !force && skill.update_status == "source_gone" {
+        return Ok(true);
+    }
     if force {
         return Ok(false);
     }
@@ -3848,9 +3974,20 @@ pub fn resync_copy_targets(store: &SkillStore, skill_id: &str) -> Result<(), App
     let targets = store
         .get_targets_for_skill(skill_id)
         .map_err(AppError::db)?;
+    // A dormant record's agent was disabled, removed or pointed elsewhere:
+    // the copy stays as it is, edits included.
+    let live = scenario_service::live_records(store, &targets);
 
     for target in targets {
         if target.mode != "copy" {
+            continue;
+        }
+        if !live.contains(&(target.skill_id.clone(), target.tool.clone())) {
+            log::info!(
+                "Not updating {}: {} no longer reads it",
+                target.target_path,
+                target.tool
+            );
             continue;
         }
         // An update that changed no content leaves the copies alone.
@@ -3930,6 +4067,24 @@ pub fn set_skill_tags_internal(
         sync_metadata::ensure_skill_metadata_unlocked(store, skill_id)
     })
     .map_err(AppError::db)
+}
+
+/// Set a local user-authored note for a skill. The note lives only in
+/// `skill_notes` and is never written into SKILL.md, so git skill updates
+/// cannot overwrite it.
+#[tauri::command]
+pub async fn set_skill_note(
+    skill_id: String,
+    note: String,
+    store: State<'_, Arc<SkillStore>>,
+) -> Result<(), AppError> {
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store
+            .set_note_for_skill(&skill_id, &note)
+            .map_err(AppError::db)
+    })
+    .await?
 }
 
 /// Globally rename a tag across all skills (used by the tag filter bar). If the
@@ -4234,6 +4389,14 @@ mod tests {
             .exists());
     }
 
+    fn point_agent_at(store: &SkillStore, key: &str, dir: &Path) {
+        crate::core::tool_service::set_custom_tool_paths(
+            store,
+            &HashMap::from([(key.to_string(), dir.to_string_lossy().to_string())]),
+        )
+        .unwrap();
+    }
+
     /// The whole point of the preflight: it must see the user's file in the
     /// library *and* the one in an agent's deployed copy, and say which is
     /// which — a bare filename does not tell anyone where to go and rescue it.
@@ -4247,8 +4410,10 @@ mod tests {
             .insert_skill(&sample_skill("skill-1", "ppt-master", &central))
             .unwrap();
 
-        // A copy-mode deployment the user has also written into.
+        // A copy-mode deployment the user has also written into, in the folder
+        // the agent reads (only those copies are refreshed by an update).
         let target_dir = repo._tmp.path().join("agent/ppt-master");
+        point_agent_at(&repo.store, "claude_code", &repo._tmp.path().join("agent"));
         fs::create_dir_all(&target_dir).unwrap();
         fs::write(target_dir.join("SKILL.md"), "x").unwrap();
         fs::write(target_dir.join("notes.md"), "notes in the agent copy").unwrap();
@@ -4288,6 +4453,43 @@ mod tests {
         );
     }
 
+    /// A disabled agent keeps its records now, and the update leaves its copy
+    /// alone (`resync_copy_targets`). A file only in that copy held the update
+    /// back for a removal that would never happen.
+    #[test]
+    fn a_disabled_agents_copy_does_not_hold_an_update_back() {
+        let repo = test_repo();
+        let central = write_skill_dir("stable");
+        repo.store
+            .insert_skill(&sample_skill("skill-1", "stable", &central))
+            .unwrap();
+        let target_dir = repo._tmp.path().join("agent/stable");
+        point_agent_at(&repo.store, "cursor", &repo._tmp.path().join("agent"));
+        crate::core::tool_service::set_disabled_tools(&repo.store, &["cursor".to_string()])
+            .unwrap();
+        fs::create_dir_all(&target_dir).unwrap();
+        fs::write(target_dir.join("SKILL.md"), "x").unwrap();
+        fs::write(target_dir.join("mine.txt"), "only in the agent copy").unwrap();
+        repo.store
+            .insert_target(&SkillTargetRecord {
+                id: "t1".to_string(),
+                skill_id: "skill-1".to_string(),
+                tool: "cursor".to_string(),
+                target_path: target_dir.to_string_lossy().to_string(),
+                mode: "copy".to_string(),
+                status: "ok".to_string(),
+                synced_at: Some(1),
+                last_error: None,
+                source_hash: None,
+            })
+            .unwrap();
+
+        let skill = repo.store.get_skill_by_id("skill-1").unwrap().unwrap();
+        let pending = pending_removals_for(&repo.store, &skill, None).unwrap();
+
+        assert!(pending.is_empty(), "{pending:?}");
+    }
+
     /// With no content change nothing is swapped, so the library keeps what it
     /// has — but the deployments are still rebuilt from it, which is its own way
     /// to lose a file.
@@ -4300,6 +4502,7 @@ mod tests {
             .unwrap();
 
         let target_dir = repo._tmp.path().join("agent/stable");
+        point_agent_at(&repo.store, "cursor", &repo._tmp.path().join("agent"));
         fs::create_dir_all(&target_dir).unwrap();
         fs::write(target_dir.join("SKILL.md"), "x").unwrap();
         fs::write(target_dir.join("mine.txt"), "only in the agent copy").unwrap();
@@ -5161,6 +5364,152 @@ mod tests {
         store
             .update_skill_source_metadata(id, Some(url), subpath, None, Some(revision))
             .unwrap();
+    }
+
+    #[test]
+    fn upstream_lookup_follows_locator_before_declaring_removal() {
+        let repo = test_repo();
+        let (dir, url, first) = monorepo(&repo);
+        insert_monorepo_skill(&repo.store, "a", &url, Some("skills/a"), &first);
+        git_in(&dir, &["mv", "skills/a", "skills/moved"]);
+        git_in(&dir, &["commit", "-qm", "move a"]);
+        let stored = repo.store.get_skill_by_id("a").unwrap().unwrap();
+        let mut source = git_source_from_skill(&stored).unwrap();
+        source.locator_skill_id = Some("a".to_string());
+        let head = git_in(&dir, &["rev-parse", "HEAD"]);
+        let result =
+            apply_git_skill_update(&repo.store, &stored, &source, &dir, &head, None).unwrap();
+        assert_eq!(result.skill.update_status, "up_to_date");
+        assert_eq!(result.skill.source_subpath.as_deref(), Some("skills/moved"));
+
+        git_in(&dir, &["rm", "-r", "skills/moved"]);
+        git_in(&dir, &["commit", "-qm", "retire a"]);
+        let head = git_in(&dir, &["rev-parse", "HEAD"]);
+        let result =
+            apply_git_skill_update(&repo.store, &stored, &source, &dir, &head, None).unwrap();
+        assert_eq!(result.skill.update_status, "source_gone");
+
+        // An explicit retry can recover the same locator at another location.
+        write_skill(&dir.join("restored"), "a");
+        git_in(&dir, &["add", "restored"]);
+        git_in(&dir, &["commit", "-qm", "restore a"]);
+        let stored = repo.store.get_skill_by_id("a").unwrap().unwrap();
+        let head = git_in(&dir, &["rev-parse", "HEAD"]);
+        let result =
+            apply_git_skill_update(&repo.store, &stored, &source, &dir, &head, None).unwrap();
+        assert_eq!(result.skill.update_status, "up_to_date");
+    }
+
+    #[test]
+    fn upstream_symlink_modes_are_not_removals_even_when_materialized_as_files() {
+        let repo = test_repo();
+        let (dir, url, first) = monorepo(&repo);
+        insert_monorepo_skill(&repo.store, "a", &url, Some("skills/a"), &first);
+        let stored = repo.store.get_skill_by_id("a").unwrap().unwrap();
+        let mut source = git_source_from_skill(&stored).unwrap();
+        source.subpath = Some("skills\\a".to_string());
+        assert!(!upstream_absence_is_certain(&dir, &source, &AppError::not_found("path separator")));
+        source.subpath = Some("skills/a".to_string());
+        // Real Git mode 120000, but a plain file on disk, as on Windows with
+        // core.symlinks=false. Cover both the leaf and its ancestor.
+        git_in(&dir, &["rm", "-r", "skills"]);
+        fs::write(dir.join("target"), "missing-target").unwrap();
+        let blob = git_in(&dir, &["hash-object", "-w", "target"]);
+        for path in ["skills/a", "skills"] {
+            git_in(&dir, &["read-tree", "--empty"]);
+            git_in(
+                &dir,
+                &[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    "120000",
+                    &blob,
+                    path,
+                ],
+            );
+            git_in(&dir, &["commit", "-qm", path]);
+            let err = AppError::not_found("not materialized as a directory");
+            assert!(!upstream_absence_is_certain(&dir, &source, &err), "{path}");
+            source.locator_skill_id = Some("a".to_string());
+            assert!(
+                !upstream_absence_is_certain(&dir, &source, &err),
+                "locator {path}"
+            );
+            source.locator_skill_id = None;
+        }
+        // A regular file replacing the directory really does remove the skill.
+        git_in(&dir, &["read-tree", "--empty"]);
+        git_in(
+            &dir,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                "100644",
+                &blob,
+                "skills",
+            ],
+        );
+        git_in(&dir, &["commit", "-qm", "ordinary file"]);
+        assert!(upstream_absence_is_certain(
+            &dir,
+            &source,
+            &AppError::not_found("gone")
+        ));
+        assert!(!upstream_absence_is_certain(
+            &dir,
+            &source,
+            &AppError::invalid_input("unsafe path")
+        ));
+        assert!(!upstream_absence_is_certain(
+            &dir,
+            &source,
+            &AppError::io("unreadable")
+        ));
+    }
+
+    #[test]
+    fn deleted_upstream_skill_becomes_terminal_without_touching_library() {
+        let repo = test_repo();
+        let (dir, url, first) = monorepo(&repo);
+        insert_monorepo_skill(&repo.store, "a", &url, Some("skills/a"), &first);
+        let central = central_repo::skills_dir().join("a");
+        fs::write(central.join("mine.txt"), "keep me").unwrap();
+        git_in(&dir, &["rm", "-r", "skills/a"]);
+        git_in(&dir, &["commit", "-qm", "retire a"]);
+
+        let stored = repo.store.get_skill_by_id("a").unwrap().unwrap();
+        let source = git_source_from_skill(&stored).unwrap();
+        let head = git_in(&dir, &["rev-parse", "HEAD"]);
+        let result =
+            apply_git_skill_update(&repo.store, &stored, &source, &dir, &head, None).unwrap();
+        assert_eq!(result.skill.update_status, "source_gone");
+        assert!(!result.content_changed);
+        assert!(result.pending_removals.is_empty());
+        assert_eq!(
+            fs::read_to_string(central.join("mine.txt")).unwrap(),
+            "keep me"
+        );
+        assert_eq!(result.skill.source_ref.as_deref(), Some(url.as_str()));
+        assert_eq!(
+            result.skill.source_revision.as_deref(),
+            Some(first.as_str())
+        );
+        assert!(prefetch_skill_remote(&repo.store, "a", false, None).is_none());
+        let dto = check_skill_update_internal_with_remote(
+            &repo.store,
+            "a",
+            false,
+            prefetch(&url, "another-head"),
+        )
+        .unwrap();
+        assert_eq!(dto.update_status, "source_gone");
+        let stored = repo.store.get_skill_by_id("a").unwrap().unwrap();
+        assert!(!should_skip_update_check(&repo.store, &stored, true).unwrap());
+        sync_metadata::write_all_from_db(&repo.store).unwrap();
+        sync_metadata::reindex_from_metadata(&repo.store).unwrap();
+        assert_eq!(repo.store.get_skill_by_id("a").unwrap().unwrap().update_status, "source_gone");
     }
 
     /// The reported bug, end to end through the real check: a commit that only

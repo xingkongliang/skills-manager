@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.47.0] - 2026-12-21
+
+### Release Overview
+- Merges upstream main 1.46.0: local notes on skills, deployments only on explicit actions, and a confirmation before undeploying an edited agent copy. Keeps this branch's skill library sorting, Git install history and fork updater configuration.
+
+### User-facing
+- **Notes on skills** — Add a one-line local note to any skill from its card or detail sheet; it appears under the description. Notes are not written into SKILL.md or the Git backup, and updates never touch them (#736).
+- **Deployments only happen on explicit actions** — Launching the app, enabling or disabling an agent, changing an agent's path or restoring a backup no longer replays preset deployments or removals. After a restore the app offers a skippable deployment step (#761).
+- **Confirm before undeploying an edited copy** — If the agent's copy contains content that is not in the library, undeploying asks first; automatic removals keep the edited copy (#759).
+- **Cursor is now shown as Grok Build** — The `grok` terminal agent is shown as **Grok Build CLI**; only the names change and the folders stay the same (#747).
+- **Antigravity installed as CLI only is detected** — A machine with just the `agy` CLI no longer shows Antigravity as not installed (#726).
+- **Skills removed upstream stop being retried** — They are marked as removed upstream and skipped by automatic checks; the local copy and source are kept, and a manual update still looks again (#655, #608).
+- **A name chosen at install survives** — It no longer reverts to the name in SKILL.md after a restart or a restore (#711).
+- **Updates no longer loop at startup** — Fixes repeated check-and-update rounds and piling notifications while the file watcher is busy.
+- **Git backups shared with Windows** — Paths inside the repository now use `/`, and the one-time rewrite of older records no longer conflicts with an edit made on another device (#720, #745).
+- **CLI and accessibility** — CLI deploys count and verify targets left at an agent's old directory; a skill card's drag handle owns sorting and Update / More remain individually focusable; command-palette labels and similar text are translated; the Linux AppImage uses the newer Tauri bundler.
+
+### Developer & Governance
+- Merged `origin/main` (7d604ba, upstream 1.46.0) into this branch. Database schema v10 adds the `skill_notes` table (#736).
+- The CLI gains `skills note <skill> [text] [--dry-run]`; `skills show` gains a `note` field.
+- Upstream's 1.46.0 collides with this fork's published 1.46.0, so the merged build is versioned 1.47.0.
+- `@tauri-apps/cli` is upgraded to 2.13.1; sync metadata now stores the installed name (#711).
+
 ## [1.46.2] - 2026-12-01
 
 ### Release Overview

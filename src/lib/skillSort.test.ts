@@ -27,6 +27,7 @@ const skill = (id: string, overrides: Partial<ManagedSkill> = {}): ManagedSkill 
   last_check_error: null,
   central_path: `/fixture/${id}`,
   enabled: true,
+  note: "",
   created_at: 0,
   updated_at: 0,
   status: "ok",

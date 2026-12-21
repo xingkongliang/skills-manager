@@ -142,8 +142,23 @@ fn initialize_store_inner(
     let store = Arc::new(SkillStore::new(&db_path).context("Failed to initialize database")?);
     timings.open_store_ms = step.elapsed().as_millis();
 
+    prepare_store(&store, apply_startup_default, allow_migration, &mut timings)?;
+
+    timings.total_ms = total_start.elapsed().as_millis();
+    Ok((store, timings))
+}
+
+/// Everything a launch does once the database is open. The tests' restarts
+/// run this too, so what a launch writes is what they check: from presets,
+/// nothing is deployed (`ensure_default_scenario`).
+pub(crate) fn prepare_store(
+    store: &SkillStore,
+    apply_startup_default: bool,
+    allow_migration: bool,
+    timings: &mut StartupTimings,
+) -> Result<()> {
     let step = Instant::now();
-    tool_service::migrate_legacy_tool_keys(&store)
+    tool_service::migrate_legacy_tool_keys(store)
         .map_err(|e| anyhow::anyhow!(e.to_string()))
         .context("Failed to migrate legacy tool keys")?;
     timings.migrate_legacy_tool_keys_ms = step.elapsed().as_millis();
@@ -152,7 +167,7 @@ fn initialize_store_inner(
         if let Some((from, to)) = central_repo::take_repoint_from() {
             // Never fatal: the library itself is intact at `to`. Keep the
             // marker while anything failed, so the next launch retries.
-            let done = match repoint_after_move(&store, &from, &to) {
+            let done = match repoint_after_move(store, &from, &to) {
                 Ok(failures) => failures == 0,
                 Err(err) => {
                     central_repo::record_startup_error(format!(
@@ -175,34 +190,35 @@ fn initialize_store_inner(
 
     if sync_metadata::metadata_exists() {
         let step = Instant::now();
-        reindex_or_rebuild_metadata(&store)?;
+        reindex_or_rebuild_metadata(store)?;
         timings.reindex_from_metadata_ms = Some(step.elapsed().as_millis());
     }
 
     let step = Instant::now();
-    let changed = scenario_service::restore_all_skills_sync_included(&store)
+    let changed = scenario_service::restore_all_skills_sync_included(store)
         .map_err(|e| anyhow::anyhow!(e.to_string()))
         .context("Failed to restore skill sync inclusion")?;
     timings.restore_sync_included_ms = step.elapsed().as_millis();
     timings.restore_sync_included_changed = changed;
     if changed {
         let step = Instant::now();
-        sync_metadata::write_all_from_db(&store)
+        sync_metadata::write_all_from_db(store)
             .context("Failed to persist restored skill sync inclusion")?;
         timings.write_all_from_db_ms = Some(step.elapsed().as_millis());
     }
 
     let step = Instant::now();
+    // A launch deploys nothing from presets (`ensure_default_scenario`).
+    scenario_service::ensure_default_scenario(store)
+        .map_err(|e| anyhow::anyhow!(e.to_string()))
+        .context("Failed to initialize the default preset")?;
     if apply_startup_default {
-        scenario_service::ensure_default_startup_scenario(&store)
-            .map_err(|e| anyhow::anyhow!(e.to_string()))
-            .context("Failed to initialize startup scenario")?;
         timings.apply_scenario_kind = "default_startup";
         // Deployments recorded in a mode an agent no longer gets, such as
         // Antigravity's Windows links from before #653, are converted here;
         // a no-op when every record matches. Never fatal, and whatever failed
         // is still off-mode at the next launch, so it is retried.
-        match scenario_service::resync_targets_to_sync_mode(&store) {
+        match scenario_service::resync_targets_to_sync_mode(store) {
             Ok(0) => {}
             Ok(converted) => log::info!("startup: converted {converted} deployment(s) to their sync mode"),
             Err(err) => central_repo::record_startup_error(format!(
@@ -210,15 +226,11 @@ fn initialize_store_inner(
             )),
         }
     } else {
-        scenario_service::ensure_cli_scenario_state(&store)
-            .map_err(|e| anyhow::anyhow!(e.to_string()))
-            .context("Failed to initialize CLI scenario state")?;
         timings.apply_scenario_kind = "cli";
     }
     timings.apply_scenario_ms = step.elapsed().as_millis();
 
-    timings.total_ms = total_start.elapsed().as_millis();
-    Ok((store, timings))
+    Ok(())
 }
 
 impl StartupTimings {
@@ -423,6 +435,30 @@ mod tests {
             last_checked_at: None,
             last_check_error: None,
         }
+    }
+
+    /// A first launch gives the library a preset to add skills to and makes
+    /// none active, in the app and the CLI alike.
+    #[test]
+    fn a_first_launch_creates_default_without_activating_it() {
+        let _lock = central_repo::test_base_dir_lock();
+        let tmp = tempfile::tempdir().unwrap();
+        central_repo::set_test_base_dir_override(Some(tmp.path().join("repo")));
+        let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
+
+        for app in [true, false] {
+            prepare_store(&store, app, false, &mut StartupTimings::default()).unwrap();
+        }
+        central_repo::set_test_base_dir_override(None);
+
+        let names: Vec<String> = store
+            .get_all_scenarios()
+            .unwrap()
+            .into_iter()
+            .map(|preset| preset.name)
+            .collect();
+        assert_eq!(names, ["Default"]);
+        assert_eq!(store.get_active_scenario_id().unwrap(), None);
     }
 
     /// Central repo with one skill dir and metadata whose skills/ is empty (#421).

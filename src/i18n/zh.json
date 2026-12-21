@@ -55,6 +55,7 @@
     }
   },
   "commandPalette": {
+    "title": "命令面板",
     "placeholder": "跳转到技能、Preset、项目或操作…",
     "empty": "没有匹配项，换个关键词试试。",
     "skills": "技能",
@@ -223,6 +224,14 @@
     "credentialsMigrated": "检测到备份地址中包含访问令牌，已将其转移至系统钥匙串，不再出现在任何文件中。",
     "restoreSafetyPoint": "恢复前的状态已保存为备份点 {{tag}}，可随时从历史中恢复。"
   },
+  "restoreDeploy": {
+    "title": "部署恢复的 Skill？",
+    "description": "恢复没有改动 Agent 目录。选择要添加的 Skill 和 Agent，Agent 已有的保持不变。也可以跳过，之后再部署。",
+    "skillsLabel": "要部署的 Skill",
+    "allSkills": "全部 Skill（{{count}}）",
+    "preset": "Preset {{name}}（{{count}}）",
+    "skip": "跳过"
+  },
   "firstRun": {
     "title": "全新开始，还是从备份恢复？",
     "subtitle": "你的技能库还是空的。如果你在其他设备上已有备份，粘贴备份仓库地址即可把所有技能同步过来。",
@@ -357,12 +366,8 @@
     "agentCount": "{{count}} 个 Agent",
     "ready": "已就绪",
     "standby": "待启用",
-    "agentToggleEnabled": "{{agent}} 已开启",
-    "agentToggleDisabled": "{{agent}} 已关闭",
     "agentToggleNotInstalled": "未安装",
     "agentToggleDisabledGlobally": "已在设置中禁用",
-    "agentTogglePendingSync": "待同步",
-    "agentTogglePendingSyncHint": "已在此 Preset 中启用，但还没有部署到这个 Agent。点击即部署。",
     "agentUnavailableCount": "{{count}} 个不可用",
     "updateStatus": {
       "unknown": "未知",
@@ -372,7 +377,8 @@
       "available": "可更新",
       "error": "检查失败",
       "localOnly": "本地来源",
-      "sourceMissing": "原路径丢失"
+      "sourceMissing": "原路径丢失",
+      "sourceGone": "上游已删除"
     },
     "updateActions": {
       "check": "检查",
@@ -424,6 +430,8 @@
       "clear": "清除来源筛选",
       "unknownSource": "未分类"
     },
+    "notePlaceholder": "添加备注…",
+    "noteLocalOnly": "备注只保存在本机，不会进入 Git 备份。",
     "tags": {
       "filter": "标签",
       "allTags": "全部标签",
@@ -450,6 +458,7 @@
     "selectHint": "点击 Skill 开始选择",
     "batchUpdate": "更新 {{count}} 个",
     "batchUpdated": "已批量更新 {{count}} 个 Skill",
+    "batchSourceGone": "{{count}} 个 Skill 上游已删除，已保留本地副本",
     "batchAlreadyUpToDate": "{{count}} 个 Skill 已是最新",
     "batchUpdateFailed": "{{count}} 个 Skill 更新失败",
     "deleteSelected": "删除 {{count}} 个",
@@ -655,7 +664,7 @@
     "customAgent": "自定义",
     "addCustomAgent": "新增 Agent",
     "removeCustomAgent": "移除自定义 Agent",
-    "removeCustomAgentConfirm": "确定移除自定义 Agent \"{{name}}\" 吗？已同步的 Skills 将被解除关联。",
+    "removeCustomAgentConfirm": "确定移除自定义 Agent \"{{name}}\" 吗？它目录里已有的 Skill 会保留。",
     "agentName": "Agent 名称",
     "agentKey": "Agent 标识",
     "skillsPath": "Skills 路径",
@@ -872,6 +881,7 @@
     "remember": "记住我的选择，下次不再提示"
   },
   "common": {
+    "noContentChanges": "内容没有变化",
     "loading": "加载中...",
     "error": "出错了",
     "requestFailed": "请求失败",
@@ -1215,5 +1225,11 @@
     "gotIt": "知道了",
     "fullChangelog": "查看完整更新日志",
     "close": "关闭"
+  },
+  "editedCopy": {
+    "title": "删除 Agent 里改过的副本？",
+    "message": "这个 Agent 里的 Skill 副本有技能库里没有的改动。移除这个 Skill 会把副本连同这些改动一起删掉。想保留，请先取消，把需要的内容从下面这个文件夹里复制出来。",
+    "confirm": "仍然删除",
+    "kept": "已保留 {{path}}：它有技能库里没有的改动。单独移除这个 Skill 才会删除它。"
   }
 }

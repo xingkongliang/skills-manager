@@ -37,7 +37,6 @@ import {
   type SkillFileContent,
   type SourceSkillDocument,
   type SkillSourceDiff,
-  type SkillToolToggle,
   type ToolInfo,
 } from "../lib/tauri";
 import { SkillSourceDiffViewer } from "./SkillSourceDiffViewer";
@@ -49,6 +48,7 @@ import { SyncDots } from "./SyncDots";
 import { SegmentedTabs, type SegmentedTab } from "./SegmentedTabs";
 import { CardActionMenu, type CardAction } from "./CardActionMenu";
 import { SkillTagEditor } from "./SkillTagEditor";
+import { SkillNoteEditor } from "./SkillNoteEditor";
 import { resolveRelativePath } from "../lib/relativeLink";
 import { DetailEmptyPaper, DetailEmptyState, DetailPaper } from "./DetailPaper";
 import { ToggleSwitch } from "./ToggleSwitch";
@@ -59,11 +59,9 @@ interface Props {
   skill: ManagedSkill | null;
   onClose: () => void;
   tools?: ToolInfo[];
-  toolToggles?: SkillToolToggle[] | null;
   togglingTool?: string | null;
+  /** Deploys the skill to the agent, or undeploys it. */
   onToggleTool?: (tool: string, enabled: boolean) => void;
-  /** Whether `toolToggles` belong to the active preset, the only one that deploys. */
-  isActivePreset: boolean;
   projects?: Project[];
   onProjectsChanged?: () => void;
   /** Name of the preset being viewed; null when none is. */
@@ -87,6 +85,8 @@ interface Props {
   /** Resolves true once the tag is added. */
   onAddTag?: (tag: string) => Promise<boolean>;
   onRemoveTag?: (tag: string) => void;
+  /** Persist the local note (stored in skill_notes, never in SKILL.md). */
+  onSaveNote?: (value: string) => void;
 }
 
 export function SkillDetailPanel(props: Props) {
@@ -98,10 +98,8 @@ function SkillDetailPanelContent({
   skill,
   onClose,
   tools,
-  toolToggles,
   togglingTool,
   onToggleTool,
-  isActivePreset,
   projects,
   onProjectsChanged,
   viewedPresetName,
@@ -119,6 +117,7 @@ function SkillDetailPanelContent({
   allTags,
   onAddTag,
   onRemoveTag,
+  onSaveNote,
 }: Props & { skill: ManagedSkill }) {
   const { t, i18n } = useTranslation();
   const [requestedTab, setContentTab] = useState<ContentTab>("local");
@@ -138,6 +137,8 @@ function SkillDetailPanelContent({
   const [loading, setLoading] = useState(true);
   const [tagEditing, setTagEditing] = useState(false);
   const [tagValue, setTagValue] = useState("");
+  const [noteEditing, setNoteEditing] = useState(false);
+  const [noteValue, setNoteValue] = useState("");
   const localRequestIdRef = useRef(0);
   const sourceRequestedRef = useRef<string | null>(null);
   const diffRequestedRef = useRef<string | null>(null);
@@ -268,32 +269,56 @@ function SkillDetailPanelContent({
   const activeSourceDiff = currentDiff?.diff ?? null;
   const sourceFailed = currentSource !== null && currentSource.doc === null;
   const sourceDiffFailed = currentDiff !== null && currentDiff.diff === null;
-  const toggleItems: AgentToggleItem[] = (toolToggles ?? []).map((toggle) => ({
-    key: toggle.tool,
-    displayName: toggle.display_name,
-    enabled: toggle.enabled,
-    deployed: toggle.deployed,
-    isAvailable: toggle.installed && toggle.globally_enabled,
-    disabled: !toggle.installed || !toggle.globally_enabled,
-    badgeLabel: !toggle.installed
-      ? t("mySkills.agentToggleNotInstalled")
-      : !toggle.globally_enabled
-        ? t("mySkills.agentToggleDisabledGlobally")
-        : null,
-  }));
+  const deployedTools = new Set(skill.targets.map((target) => target.tool));
+  const knownTools = new Set((tools ?? []).map((tool) => tool.key));
+  const toggleItems: AgentToggleItem[] = [
+    ...(tools ?? []).map((tool) => {
+      const deployed = deployedTools.has(tool.key);
+      const available = tool.installed && tool.enabled;
+      return {
+        key: tool.key,
+        displayName: tool.display_name,
+        deployed,
+        isAvailable: available,
+        // Undeploying needs only the record, so a deployed row stays switchable.
+        disabled: !deployed && !available,
+        badgeLabel: !tool.installed
+          ? t("mySkills.agentToggleNotInstalled")
+          : !tool.enabled
+            ? t("mySkills.agentToggleDisabledGlobally")
+            : null,
+      };
+    }),
+    // Deployed to an agent that no longer exists (a removed custom agent):
+    // still listed, so it can be undeployed.
+    ...[...deployedTools]
+      .filter((key) => !knownTools.has(key))
+      .map((key) => ({
+        key,
+        displayName: key,
+        deployed: true,
+        isAvailable: false,
+        badgeLabel: t("mySkills.agentToggleNotInstalled"),
+      })),
+  ];
 
   const statusBadge =
-    skill.update_status === "source_missing"
-      ? t("mySkills.updateStatus.sourceMissing")
-      : skill.update_status === "error"
-        ? t("mySkills.updateStatus.error")
-        : null;
+    skill.update_status === "source_gone"
+      ? t("mySkills.updateStatus.sourceGone")
+      : skill.update_status === "source_missing"
+        ? t("mySkills.updateStatus.sourceMissing")
+        : skill.update_status === "error"
+          ? t("mySkills.updateStatus.error")
+          : null;
   const showUpdatePill = skill.update_status === "update_available" && !!canRefresh && !!onRefresh;
 
   const actions = (
     <>
       {statusBadge && (
-        <span className="rounded-full bg-danger-bg px-2 py-0.5 text-[11px] font-medium text-danger">
+        <span className={cn(
+          "rounded-full px-2 py-0.5 text-[11px] font-medium",
+          skill.update_status === "source_gone" ? "bg-surface-active text-muted" : "bg-danger-bg text-danger",
+        )}>
           {statusBadge}
         </span>
       )}
@@ -328,7 +353,14 @@ function SkillDetailPanelContent({
     }
   };
 
-  const meta = onAddTag && onRemoveTag ? (
+  const handleSaveNote = (value: string) => {
+    setNoteEditing(false);
+    setNoteValue("");
+    if (value.trim() === (skill.note ?? "")) return;
+    onSaveNote?.(value);
+  };
+
+  const tagsMeta = onAddTag && onRemoveTag ? (
     <SkillTagEditor
       tags={skill.tags}
       allTags={allTags ?? skill.tags}
@@ -354,36 +386,54 @@ function SkillDetailPanelContent({
     </div>
   ) : null;
 
+  const meta = tagsMeta || onSaveNote ? (
+    <div className="group flex flex-col gap-1.5">
+      {tagsMeta}
+      {onSaveNote && (
+        <SkillNoteEditor
+          note={skill.note ?? ""}
+          placeholder={t("mySkills.notePlaceholder")}
+          editing={noteEditing}
+          value={noteValue}
+          onValueChange={setNoteValue}
+          onStartEditing={() => { setNoteEditing(true); setNoteValue(skill.note ?? ""); }}
+          onStopEditing={() => { setNoteEditing(false); setNoteValue(""); }}
+          onCommit={handleSaveNote}
+        />
+      )}
+      {onSaveNote && (skill.note || noteEditing) && (
+        <p className="text-[12px] text-muted">{t("mySkills.noteLocalOnly")}</p>
+      )}
+    </div>
+  ) : null;
+
   const aside = (
     <div className="divide-y divide-border-faint">
-      <section className="px-5 py-4">
-        <div className="flex min-w-0 items-center justify-between gap-2">
-          <h3 className="app-section-title min-w-0 truncate">
-            {viewedPresetName ? (
-              <>
-                {t("mySkills.detail.preset")} · <span className="normal-case tracking-normal">{viewedPresetName}</span>
-              </>
-            ) : (
-              t("mySkills.detail.agents")
-            )}
-          </h3>
-          {viewedPresetName && onTogglePreset && (
+      {viewedPresetName && onTogglePreset && (
+        <section className="px-5 py-4">
+          <div className="flex min-w-0 items-center justify-between gap-2">
+            <h3 className="app-section-title min-w-0 truncate">
+              {t("mySkills.detail.preset")} · <span className="normal-case tracking-normal">{viewedPresetName}</span>
+            </h3>
             <ToggleSwitch
               checked={inViewedPreset}
               onChange={onTogglePreset}
               title={inViewedPreset ? t("mySkills.enabledButton") : t("mySkills.enable")}
             />
-          )}
-        </div>
-        {/* Rows only while the skill is in the preset: right after it is
-            switched off, the toggles still in hand belong to the old state. */}
-        {toolToggles && onToggleTool && (inViewedPreset || !viewedPresetName) ? (
+          </div>
+        </section>
+      )}
+
+      <section className="px-5 py-4">
+        <h3 className="app-section-title">{t("mySkills.detail.agents")}</h3>
+        {/* What is deployed where, whatever preset is viewed: the switch
+            deploys or undeploys this skill for that agent and nothing else. */}
+        {tools && onToggleTool ? (
           <AgentToggleSection
             className="mt-2"
             items={toggleItems}
             togglingKey={togglingTool}
             onToggle={onToggleTool}
-            showPendingSync={isActivePreset}
           />
         ) : tools ? (
           <div className="mt-2">

@@ -40,6 +40,8 @@ export interface ManagedSkill {
   targets: SkillTarget[];
   preset_ids: string[];
   tags: string[];
+  /** The user's own note, kept only in this device's database ("" when none). */
+  note: string;
 }
 
 export interface SkillTarget {
@@ -50,15 +52,6 @@ export interface SkillTarget {
   mode: string;
   status: string;
   synced_at: number | null;
-}
-
-export interface SkillToolToggle {
-  tool: string;
-  display_name: string;
-  installed: boolean;
-  globally_enabled: boolean;
-  enabled: boolean;
-  deployed: boolean;
 }
 
 export interface SkillDocument {
@@ -403,6 +396,7 @@ export const updateSkill = (skillId: string, approvedRemovals?: string | null) =
   });
 
 export interface BatchUpdateSkillsResult {
+  source_gone: string[];
   refreshed: number;
   unchanged: number;
   /** Skills left alone because updating would have removed files. */
@@ -455,6 +449,9 @@ export const getAllTags = () => invoke<string[]>("get_all_tags");
 export const setSkillTags = (skillId: string, tags: string[]) =>
   invoke<void>("set_skill_tags", { skillId, tags });
 
+export const setSkillNote = (skillId: string, note: string) =>
+  invoke<void>("set_skill_note", { skillId, note });
+
 export const renameTag = (oldName: string, newName: string) =>
   invoke<void>("rename_tag", { oldName, newName });
 
@@ -466,19 +463,10 @@ export const deleteTag = (name: string) =>
 export const syncSkillToTool = (skillId: string, tool: string) =>
   invoke<void>("sync_skill_to_tool", { skillId, tool });
 
-export const unsyncSkillFromTool = (skillId: string, tool: string) =>
-  invoke<void>("unsync_skill_from_tool", { skillId, tool });
-
-export const getSkillToolToggles = (skillId: string, presetId: string) =>
-  invoke<SkillToolToggle[]>("get_skill_tool_toggles", { skillId, presetId });
-
-export const setSkillToolToggle = (
-  skillId: string,
-  presetId: string,
-  tool: string,
-  enabled: boolean
-) =>
-  invoke<void>("set_skill_tool_toggle", { skillId, presetId, tool, enabled });
+/** Refused with a `target_conflict` when the agent's copy holds content the
+ *  library lacks; `force` deletes it anyway (see `useEditedCopyOffer`). */
+export const unsyncSkillFromTool = (skillId: string, tool: string, force = false) =>
+  invoke<void>("unsync_skill_from_tool", { skillId, tool, force });
 
 // ── Scan ──
 

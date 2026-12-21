@@ -1,15 +1,11 @@
 use serde::Serialize;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Instant;
 use tauri::{AppHandle, State};
 
 use crate::core::error::AppError;
-use crate::core::scenario_service;
-use crate::core::scenario_service::sync_scenario_skills;
 use crate::core::skill_store::SkillStore;
-use crate::core::sync_engine;
 use crate::core::timing::should_log_first_or_slow;
 use crate::core::tool_adapters::{self, CustomToolDef, ToolCategory};
 use crate::core::tool_service::{
@@ -32,53 +28,6 @@ pub struct ToolInfoDto {
     pub has_project_path_override: bool,
     pub category: ToolCategory,
     pub icon: Option<String>,
-}
-
-/// Sync active scenario skills to a single tool.
-fn sync_active_scenario_to_tool(store: &SkillStore, tool_key: &str) {
-    scenario_service::sync_active_scenario_to_tool(store, tool_key)
-}
-
-/// Remove all synced skill files and target records for a given tool.
-fn unsync_all_for_tool(store: &SkillStore, tool_key: &str) {
-    release_tool_targets(store, tool_key, None);
-}
-
-/// Drop every target record of `tool_key`. With `new_dir`, the tool has just
-/// moved there: deployments outside it sit at a path the tool no longer reads
-/// and are released (copies moved into the library) rather than removed. Without it, the user is
-/// taking the skills away from the tool, so they are removed.
-fn release_tool_targets(store: &SkillStore, tool_key: &str, new_dir: Option<&Path>) {
-    let targets = store.get_all_targets().unwrap_or_default();
-    for target in targets.iter().filter(|t| t.tool == tool_key) {
-        // Tools can share one skills directory; another tool's live
-        // deployment at this exact path is not ours to remove.
-        let still_referenced = targets
-            .iter()
-            .any(|other| other.tool != tool_key && other.target_path == target.target_path);
-        if !still_referenced {
-            let path = PathBuf::from(&target.target_path);
-            match new_dir {
-                Some(dir) if path.parent() != Some(dir) => {
-                    scenario_service::release_abandoned_target(&path, &target.mode, tool_key);
-                }
-                _ => {
-                    sync_engine::remove_recorded_target_or_warn(&path, &target.mode);
-                }
-            }
-        }
-        store.delete_target(&target.skill_id, tool_key).ok();
-    }
-}
-
-fn reconcile_tool_sync_after_path_change(store: &SkillStore, tool_key: &str) {
-    // Release the deployments at the old path, then re-sync to the current one.
-    let new_dir = tool_adapters::find_adapter_with_store(store, tool_key).map(|a| a.skills_dir());
-    release_tool_targets(store, tool_key, new_dir.as_deref());
-    let disabled = get_disabled_tools(store);
-    if !disabled.contains(&tool_key.to_string()) {
-        sync_active_scenario_to_tool(store, tool_key);
-    }
 }
 
 static GET_TOOL_STATUS_FIRST_CALL: AtomicBool = AtomicBool::new(true);
@@ -151,19 +100,15 @@ pub fn set_tool_enabled_internal(
         return Err(AppError::not_found(format!("Unknown agent: {key}")));
     }
 
+    // Availability only: enabling deploys nothing and disabling removes
+    // nothing. What the agent has stays on disk and in the records.
     let mut disabled = get_disabled_tools(store);
     if enabled {
         disabled.retain(|item| item != key);
-        set_disabled_tools(store, &disabled)?;
-        sync_active_scenario_to_tool(store, key);
-        Ok(())
-    } else {
-        if !disabled.iter().any(|item| item == key) {
-            disabled.push(key.to_string());
-        }
-        unsync_all_for_tool(store, key);
-        set_disabled_tools(store, &disabled)
+    } else if !disabled.iter().any(|item| item == key) {
+        disabled.push(key.to_string());
     }
+    set_disabled_tools(store, &disabled)
 }
 
 #[tauri::command]
@@ -174,28 +119,14 @@ pub async fn set_all_tools_enabled(
 ) -> Result<(), AppError> {
     let store = store.inner().clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
+        // Availability only, as for one agent (`set_tool_enabled_internal`).
         if enabled {
-            set_disabled_tools(&store, &[])?;
-            // Re-sync active scenario skills to all (now-enabled) installed tools
-            if let Ok(Some(active_id)) = store.get_active_scenario_id() {
-                // Enabling the tools succeeded either way; a target we may not
-                // replace is reported, not fatal (#363).
-                match sync_scenario_skills(&store, &active_id) {
-                    Ok(refusals) => {
-                        for refusal in refusals {
-                            log::warn!("enable-all-tools sync skipped a target: {refusal}");
-                        }
-                    }
-                    Err(e) => log::warn!("enable-all-tools sync failed: {e}"),
-                }
-            }
-            Ok(())
+            set_disabled_tools(&store, &[])
         } else {
-            let adapters = tool_adapters::all_tool_adapters(&store);
-            let all_keys: Vec<String> = adapters.iter().map(|a| a.key.clone()).collect();
-            for adapter in &adapters {
-                unsync_all_for_tool(&store, &adapter.key);
-            }
+            let all_keys: Vec<String> = tool_adapters::all_tool_adapters(&store)
+                .into_iter()
+                .map(|a| a.key)
+                .collect();
             set_disabled_tools(&store, &all_keys)
         }
     })
@@ -245,10 +176,14 @@ pub(crate) fn apply_tool_skills_dir(
         return Err(AppError::invalid_input("Key and path are required"));
     }
 
-    let old_adapter = tool_adapters::find_adapter_with_store(store, &key)
-        .ok_or_else(|| AppError::not_found(format!("Unknown tool: {key}")))?;
-    let old_skills_dir = old_adapter.skills_dir();
+    if tool_adapters::find_adapter_with_store(store, &key).is_none() {
+        return Err(AppError::not_found(format!("Unknown tool: {key}")));
+    }
 
+    // Changing the path writes nothing in either folder: what was deployed at
+    // the old path stays there, with its records, until the user undeploys or
+    // redeploys it, and moving the agent back finds it as it was.
+    //
     // Resolution prefers a built-in over a custom tool of the same key
     // (`find_adapter_with_store`), so the write has to agree. A custom agent
     // whose key later became a built-in one otherwise stores the new path on a
@@ -267,11 +202,6 @@ pub(crate) fn apply_tool_skills_dir(
         }
     }
 
-    let new_adapter = tool_adapters::find_adapter_with_store(store, &key)
-        .ok_or_else(|| AppError::not_found(format!("Unknown tool: {key}")))?;
-    if old_skills_dir != new_adapter.skills_dir() {
-        reconcile_tool_sync_after_path_change(store, &key);
-    }
     Ok(())
 }
 
@@ -292,20 +222,13 @@ pub async fn reset_custom_tool_path(
 ) -> Result<(), AppError> {
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let old_adapter = tool_adapters::find_adapter_with_store(&store, &key)
-            .ok_or_else(|| AppError::not_found(format!("Unknown tool: {key}")))?;
-        let old_skills_dir = old_adapter.skills_dir();
-
+        if tool_adapters::find_adapter_with_store(&store, &key).is_none() {
+            return Err(AppError::not_found(format!("Unknown tool: {key}")));
+        }
+        // As in `apply_tool_skills_dir`, no folder is written.
         let mut paths = get_custom_tool_paths(&store);
         paths.remove(&key);
-        set_custom_tool_paths(&store, &paths)?;
-
-        let new_adapter = tool_adapters::find_adapter_with_store(&store, &key)
-            .ok_or_else(|| AppError::not_found(format!("Unknown tool: {key}")))?;
-        if old_skills_dir != new_adapter.skills_dir() {
-            reconcile_tool_sync_after_path_change(&store, &key);
-        }
-        Ok(())
+        set_custom_tool_paths(&store, &paths)
     })
     .await?
 }
@@ -461,9 +384,7 @@ pub fn add_custom_tool_internal(
         category: Default::default(),
         icon,
     });
-    set_custom_tools(store, &customs)?;
-    reconcile_tool_sync_after_path_change(store, &key);
-    Ok(())
+    set_custom_tools(store, &customs)
 }
 
 #[tauri::command]
@@ -489,8 +410,8 @@ pub async fn remove_custom_tool(
 ) -> Result<(), AppError> {
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        // Remove synced targets for this tool
-        unsync_all_for_tool(&store, &key);
+        // Its folder and its deployment records stay: the records show as
+        // orphaned deployments, and adding the agent back finds them.
         // Remove from custom_tools list
         let mut customs = get_custom_tools(&store);
         customs.retain(|c| c.key != key);
@@ -514,9 +435,10 @@ pub fn migrate_legacy_tool_keys(store: &SkillStore) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::central_repo;
-    use crate::core::skill_store::{ScenarioRecord, SkillRecord, SkillTargetRecord};
+    use crate::core::skill_store::{ScenarioRecord, SkillRecord};
+    use crate::core::{central_repo, scenario_service, sync_engine};
     use std::fs;
+    use std::path::{Path, PathBuf};
     use tempfile::tempdir;
 
     /// #378: a user names a custom agent after one that later ships built-in.
@@ -671,7 +593,7 @@ mod tests {
     }
 
     #[test]
-    fn active_scenario_tool_sync_keeps_duplicate_skill_names_separate() {
+    fn preset_skill_sync_keeps_duplicate_skill_names_separate() {
         let tmp = tempdir().unwrap();
         let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
         let source_base = tmp.path().join("central");
@@ -696,7 +618,7 @@ mod tests {
         store.add_skill_to_scenario("active", "first").unwrap();
         store.add_skill_to_scenario("active", "second").unwrap();
 
-        sync_active_scenario_to_tool(&store, "test_agent");
+        deploy_active_preset(&store);
 
         assert_eq!(
             fs::read_to_string(target_base.join("skill123/unique.txt")).unwrap(),
@@ -715,134 +637,49 @@ mod tests {
         }));
     }
 
-    /// Insert a minimal skill row (the `skill_targets` foreign key needs it)
-    /// plus one target row pointing at `target_path`.
-    fn insert_skill_and_target(
-        store: &SkillStore,
-        target_path: &std::path::Path,
-        tool: &str,
-        mode: &str,
-    ) {
-        store
-            .insert_skill(&SkillRecord {
-                id: "s1".to_string(),
-                name: "my-skill".to_string(),
-                description: None,
-                source_type: "import".to_string(),
-                source_ref: None,
-                source_ref_resolved: None,
-                source_subpath: None,
-                source_branch: None,
-                source_revision: None,
-                remote_revision: None,
-                central_path: "unused".to_string(),
-                content_hash: None,
-                enabled: true,
-                created_at: 1,
-                updated_at: 1,
-                status: "ok".to_string(),
-                update_status: "local_only".to_string(),
-                last_checked_at: None,
-                last_check_error: None,
-            })
-            .unwrap();
-        store
-            .insert_target(&SkillTargetRecord {
-                id: "t1".to_string(),
-                skill_id: "s1".to_string(),
-                tool: tool.to_string(),
-                target_path: target_path.to_string_lossy().to_string(),
-                mode: mode.to_string(),
-                status: "ok".to_string(),
-                synced_at: Some(1),
-                last_error: None,
-                source_hash: None,
-            })
-            .unwrap();
+    /// Deploy every member of the "active" preset to its agents, one skill at
+    /// a time, as `install --sync` does.
+    fn deploy_active_preset(store: &SkillStore) {
+        for id in store.get_skill_ids_for_scenario("active").unwrap() {
+            scenario_service::deploy_skill_to_enabled_agents(store, &id).unwrap();
+        }
     }
 
-    /// #435: a `skill_targets` row is a statement about the past. When the
-    /// user replaced our symlink with a real directory of their own,
-    /// disabling the tool must preserve it — the row only authorizes
-    /// removing what still looks like what we deployed.
+    /// Disabling an agent used to remove every skill deployed to it, and
+    /// enabling it deployed the active preset there. Both only change whether
+    /// the agent is offered now: its folder and its records stay as they were.
     #[test]
-    fn disabling_a_tool_preserves_user_content_that_replaced_a_recorded_link() {
-        let tmp = tempdir().unwrap();
-        let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
-        let target = tmp.path().join("agent-skills").join("my-skill");
-        fs::create_dir_all(&target).unwrap();
-        fs::write(target.join("mine.txt"), "DO_NOT_OVERWRITE").unwrap();
-        insert_skill_and_target(&store, &target, "test_agent", "symlink");
-
-        unsync_all_for_tool(&store, "test_agent");
-
-        assert_eq!(
-            fs::read_to_string(target.join("mine.txt")).unwrap(),
-            "DO_NOT_OVERWRITE",
-            "the user's directory must survive the disable"
-        );
-        assert!(
-            store.get_targets_for_skill("s1").unwrap().is_empty(),
-            "the stale record must not survive the disable"
-        );
-    }
-
-    /// A copy-mode row still vouches for a real directory — that is what a
-    /// copy deployment is — so disabling the tool removes it. Guards #435's
-    /// fix against overcorrecting into refusing every real directory.
-    #[test]
-    fn disabling_a_tool_still_removes_a_recorded_copy_deployment() {
-        let tmp = tempdir().unwrap();
-        let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
-        let target = tmp.path().join("agent-skills").join("my-skill");
-        fs::create_dir_all(&target).unwrap();
-        fs::write(target.join("SKILL.md"), "---\nname: my-skill\n---\n").unwrap();
-        insert_skill_and_target(&store, &target, "test_agent", "copy");
-
-        unsync_all_for_tool(&store, "test_agent");
-
-        assert!(
-            !target.exists(),
-            "a recorded copy deployment is ours to remove"
-        );
-        assert!(store.get_targets_for_skill("s1").unwrap().is_empty());
-    }
-
-    /// Two tools resolving to one skills directory share the deployment at a
-    /// path. Disabling one must leave the other's copy in place.
-    #[test]
-    fn disabling_a_tool_keeps_a_deployment_another_tool_shares() {
-        let tmp = tempdir().unwrap();
-        let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
-        let target = tmp.path().join("agent-skills").join("my-skill");
-        fs::create_dir_all(&target).unwrap();
-        fs::write(target.join("SKILL.md"), "---\nname: my-skill\n---\n").unwrap();
-        insert_skill_and_target(&store, &target, "agent_a", "copy");
-        store
-            .insert_target(&SkillTargetRecord {
-                id: "t2".to_string(),
-                skill_id: "s1".to_string(),
-                tool: "agent_b".to_string(),
-                target_path: target.to_string_lossy().to_string(),
-                mode: "copy".to_string(),
-                status: "ok".to_string(),
-                synced_at: Some(1),
-                last_error: None,
-                source_hash: None,
-            })
+    fn disabling_and_enabling_an_agent_changes_nothing_on_disk() {
+        let deployed = deploy_before_the_move("copy");
+        let source_b = write_skill_dir(&central_repo::skills_dir(), "skill-b", "b");
+        deployed
+            .store
+            .insert_skill(&sample_skill("b", "skill-b", &source_b))
             .unwrap();
+        deployed.store.add_skill_to_scenario("active", "b").unwrap();
 
-        unsync_all_for_tool(&store, "agent_a");
-
-        assert!(target.exists(), "agent_b still deploys this path");
-        let remaining = store.get_targets_for_skill("s1").unwrap();
-        assert_eq!(remaining.len(), 1);
-        assert_eq!(remaining[0].tool, "agent_b");
+        for enabled in [false, true] {
+            set_tool_enabled_internal(&deployed.store, "test_agent", enabled).unwrap();
+            assert_eq!(
+                get_disabled_tools(&deployed.store).contains(&"test_agent".to_string()),
+                !enabled
+            );
+            assert_eq!(
+                fs::read_to_string(deployed.old_copy.join("notes.md")).unwrap(),
+                "edited by the user",
+                "enabled={enabled}"
+            );
+            assert!(has_record(&deployed), "enabled={enabled}");
+            assert!(
+                !deployed.old_base.join("skill-b").exists(),
+                "enabled={enabled} deployed the active preset"
+            );
+        }
     }
 
-    /// One skill in the active preset, deployed to `old_base` with `mode`. A
-    /// copy deployment also gets a file the user added to it there. The
-    /// library lives in the temp dir, since kept copies are moved into it.
+    /// One skill in the legacy active preset, deployed to `old_base` with
+    /// `mode`. A copy deployment also gets a file the user added to it there.
+    /// The library lives in the temp dir, since kept copies are moved into it.
     struct MovedTool {
         _tmp: tempfile::TempDir,
         _lock: std::sync::MutexGuard<'static, ()>,
@@ -864,7 +701,8 @@ mod tests {
         let tmp = tempdir().unwrap();
         central_repo::set_test_base_dir_override(Some(tmp.path().join("library")));
         let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
-        let source_base = tmp.path().join("central");
+        // In the library, where a preset toggle's metadata write expects it.
+        let source_base = central_repo::skills_dir();
         let old_base = tmp.path().join("old-skills");
         let new_base = tmp.path().join("new-skills");
         for dir in [&source_base, &old_base, &new_base] {
@@ -881,7 +719,7 @@ mod tests {
             .insert_skill(&sample_skill("a", "skill-a", &source))
             .unwrap();
         store.add_skill_to_scenario("active", "a").unwrap();
-        sync_active_scenario_to_tool(&store, "test_agent");
+        deploy_active_preset(&store);
 
         let old_copy = old_base.join("skill-a");
         if mode == "copy" {
@@ -900,8 +738,8 @@ mod tests {
     }
 
     /// The tool's directory changes underneath the records, as when an app
-    /// update moves a built-in adapter (#593), without the settings-page
-    /// reconcile running.
+    /// update moves a built-in adapter (#593). Changing the path in Settings
+    /// leaves the records alone the same way.
     fn move_tool_without_reconcile(moved: &MovedTool, mode: &str) {
         configure_single_custom_tool(&moved.store, &moved.new_base);
         moved.store.set_setting("sync_mode", mode).unwrap();
@@ -932,47 +770,61 @@ mod tests {
         );
     }
 
-    /// #593: changing a tool's skills directory in Settings must not delete
-    /// the copy left at the old path; the user may have edited it there.
+    /// Adding a custom agent deployed the active preset into its folder.
     #[test]
-    fn moving_a_tool_keeps_an_edited_copy_at_the_old_path() {
-        let moved = deploy_before_the_move("copy");
+    fn adding_a_custom_agent_deploys_nothing() {
+        let deployed = deploy_before_the_move("copy");
 
-        apply_tool_skills_dir(
-            &moved.store,
-            "test_agent",
-            &moved.new_base.to_string_lossy(),
+        add_custom_tool_internal(
+            &deployed.store,
+            "second_agent",
+            "Second Agent",
+            &deployed.new_base.to_string_lossy(),
+            None,
+            None,
         )
         .unwrap();
 
-        assert_kept_and_redeployed(&moved);
+        assert!(!deployed.new_base.join("skill-a").exists());
+        assert!(deployed
+            .store
+            .get_targets_for_skill("a")
+            .unwrap()
+            .iter()
+            .all(|target| target.tool == "test_agent"));
     }
 
-    /// Only copies are kept. A link at the old path carries no data of its
-    /// own, so it is still removed.
+    /// Changing an agent's path in Settings released its old deployments
+    /// (copies moved into the library, links removed) and deployed the active
+    /// preset at the new path. It writes nothing now: both folders and the
+    /// records stay as they were, for copies and links alike.
     #[test]
-    fn moving_a_tool_still_removes_a_link_at_the_old_path() {
-        let moved = deploy_before_the_move("symlink");
-        assert!(
-            fs::symlink_metadata(&moved.old_copy)
-                .unwrap()
-                .file_type()
-                .is_symlink(),
-            "fixture: expected a link deployment"
-        );
+    fn changing_an_agents_path_leaves_both_folders_and_the_records_alone() {
+        for mode in ["copy", "symlink"] {
+            let moved = deploy_before_the_move(mode);
+            let before = fs::symlink_metadata(&moved.old_copy).unwrap().file_type();
 
-        apply_tool_skills_dir(
-            &moved.store,
-            "test_agent",
-            &moved.new_base.to_string_lossy(),
-        )
-        .unwrap();
+            apply_tool_skills_dir(
+                &moved.store,
+                "test_agent",
+                &moved.new_base.to_string_lossy(),
+            )
+            .unwrap();
 
-        assert!(
-            fs::symlink_metadata(&moved.old_copy).is_err(),
-            "the link at the old path was left behind"
-        );
-        assert!(moved.new_base.join("skill-a/unique.txt").exists());
+            assert_eq!(
+                fs::symlink_metadata(&moved.old_copy).unwrap().file_type(),
+                before,
+                "{mode}: the old deployment changed"
+            );
+            if mode == "copy" {
+                assert!(moved.old_copy.join("notes.md").is_file(), "{mode}");
+            }
+            assert!(!moved.new_base.join("skill-a").exists(), "{mode}: deployed");
+            assert!(!moved.kept_root.exists(), "{mode}: moved into the library");
+            let targets = moved.store.get_targets_for_skill("a").unwrap();
+            assert_eq!(targets.len(), 1, "{mode}");
+            assert_eq!(PathBuf::from(&targets[0].target_path), moved.old_copy);
+        }
     }
 
     /// The next full sync after the adapter moved (`sync_desired_targets`).
@@ -987,13 +839,13 @@ mod tests {
     }
 
     /// Re-syncing one skill after the adapter moved
-    /// (`sync_skill_to_active_scenario`).
+    /// (`deploy_skill_to_enabled_agents`).
     #[test]
     fn a_single_skill_sync_after_the_tool_moved_keeps_the_old_copy() {
         let moved = deploy_before_the_move("copy");
         move_tool_without_reconcile(&moved, "copy");
 
-        scenario_service::sync_skill_to_active_scenario(&moved.store, "active", "a").unwrap();
+        scenario_service::deploy_skill_to_enabled_agents(&moved.store, "a").unwrap();
 
         assert_kept_and_redeployed(&moved);
     }
@@ -1010,7 +862,7 @@ mod tests {
             .insert_skill(&sample_skill("b", "skill-b", &source_b))
             .unwrap();
         moved.store.add_skill_to_scenario("active", "b").unwrap();
-        sync_active_scenario_to_tool(&moved.store, "test_agent");
+        deploy_active_preset(&moved.store);
         // Re-syncing at the same path replaces the copy, so the user's edit
         // has to come after it. That replacement is a separate, known gap.
         fs::write(moved.old_copy.join("notes.md"), "edited by the user").unwrap();
@@ -1033,11 +885,11 @@ mod tests {
         );
     }
 
-    /// Moving a tool and then moving it back: the first move must not leave
-    /// an unrecorded directory at the original path, or the way back refuses
-    /// to deploy there while the save reports success.
+    /// Moving an agent away and back: the deployment at the original path is
+    /// found as it was, still recorded, so nothing is in the way of the agent
+    /// and nothing was lost.
     #[test]
-    fn moving_a_tool_away_and_back_redeploys_at_the_original_path() {
+    fn moving_an_agent_away_and_back_finds_its_deployment_as_it_was() {
         let moved = deploy_before_the_move("copy");
         let new_base = moved.new_base.to_string_lossy().to_string();
         let old_base = moved.old_base.to_string_lossy().to_string();
@@ -1046,17 +898,12 @@ mod tests {
         apply_tool_skills_dir(&moved.store, "test_agent", &old_base).unwrap();
 
         assert_eq!(
-            fs::read_to_string(moved.old_copy.join("unique.txt")).unwrap(),
-            "library",
-            "the skill was not redeployed at the original path"
+            fs::read_to_string(moved.old_copy.join("notes.md")).unwrap(),
+            "edited by the user"
         );
         let targets = moved.store.get_targets_for_skill("a").unwrap();
         assert_eq!(targets.len(), 1);
         assert_eq!(PathBuf::from(&targets[0].target_path), moved.old_copy);
-        assert_eq!(
-            fs::read_to_string(moved.kept_root.join("skill-a/notes.md")).unwrap(),
-            "edited by the user"
-        );
     }
 
     /// A copy deployed from the library's current content, with the hash
@@ -1064,7 +911,7 @@ mod tests {
     fn edited_copy() -> MovedTool {
         let deployed = deploy_before_the_move("copy");
         set_library_hash(&deployed);
-        sync_active_scenario_to_tool(&deployed.store, "test_agent");
+        deploy_active_preset(&deployed.store);
         fs::write(
             deployed.old_copy.join("SKILL.md"),
             "edited in the agent's copy",
@@ -1084,8 +931,8 @@ mod tests {
     }
 
     fn copy_still_edited(deployed: &MovedTool) -> bool {
-        fs::read_to_string(deployed.old_copy.join("SKILL.md")).unwrap()
-            == "edited in the agent's copy"
+        fs::read_to_string(deployed.old_copy.join("SKILL.md"))
+            .is_ok_and(|text| text == "edited in the agent's copy")
     }
 
     type Resync = fn(&SkillStore) -> Result<(), AppError>;
@@ -1095,8 +942,8 @@ mod tests {
         ("full sync", |store| {
             scenario_service::sync_scenario_skills(store, "active").map(drop)
         }),
-        ("single skill to the active preset", |store| {
-            scenario_service::sync_skill_to_active_scenario(store, "active", "a")
+        ("single skill to every enabled agent", |store| {
+            scenario_service::deploy_skill_to_enabled_agents(store, "a").map(drop)
         }),
         ("single skill to one agent", |store| {
             scenario_service::sync_single_skill_to_tool(
@@ -1131,6 +978,207 @@ mod tests {
                 copy_still_edited(&deployed),
                 "{name} overwrote the edited copy"
             );
+        }
+    }
+
+    type Undeploy = fn(&SkillStore, bool) -> Result<(), AppError>;
+
+    /// Every way the user takes one skill away from an agent. `true` is "delete
+    /// it anyway", given once they have been shown the edited copy.
+    const ASKED_UNDEPLOYS: [(&str, Undeploy); 2] = [
+        ("toggle off", |store, force| {
+            crate::commands::sync::unsync_skill_from_tool_internal(store, "a", "test_agent", force)
+        }),
+        ("batch or preset removal", |store, force| {
+            scenario_service::apply_skills_to_tools(
+                store,
+                &["a".to_string()],
+                &["test_agent".to_string()],
+                if force {
+                    scenario_service::BatchApplyMode::ForceRemove
+                } else {
+                    scenario_service::BatchApplyMode::Remove
+                },
+            )
+        }),
+    ];
+
+    /// Removals of a whole preset by the legacy commands, nobody asked for
+    /// skill by skill (`presets deactivate`, `presets apply`). They keep an
+    /// edited copy and drop the record.
+    const AUTOMATIC_UNDEPLOYS: [(&str, Resync); 2] = [
+        ("deactivating the preset", |store| {
+            scenario_service::unsync_scenario_skills(store, "active")
+        }),
+        ("switching to a preset without the skill", |store| {
+            store
+                .insert_scenario(&sample_scenario("other", "Other"))
+                .unwrap();
+            scenario_service::apply_scenario_to_default(store, "other").map(drop)
+        }),
+    ];
+
+    /// A copy exactly as copy mode wrote it, with nothing of the user's in it.
+    fn unedited_copy() -> MovedTool {
+        let deployed = deploy_before_the_move("copy");
+        fs::remove_file(deployed.old_copy.join("notes.md")).unwrap();
+        deployed
+    }
+
+    fn has_record(deployed: &MovedTool) -> bool {
+        deployed
+            .store
+            .get_targets_for_skill("a")
+            .unwrap()
+            .iter()
+            .any(|target| target.tool == "test_agent")
+    }
+
+    /// Undeploying deleted a copy the user had written into: the row said
+    /// `copy`, and a real directory was all the check asked for (#593). Now
+    /// the undeploy is refused with the copy's path and nothing changed.
+    #[test]
+    fn an_undeploy_the_user_asked_for_refuses_an_edited_copy() {
+        for (name, undeploy) in ASKED_UNDEPLOYS {
+            let deployed = edited_copy();
+            let err = undeploy(&deployed.store, false).unwrap_err();
+            assert_eq!(
+                err.kind,
+                crate::core::error::ErrorKind::TargetConflict,
+                "{name}"
+            );
+            let paths: Vec<String> = err
+                .details
+                .as_ref()
+                .unwrap()
+                .conflicts
+                .iter()
+                .map(|c| c.path.clone())
+                .collect();
+            assert_eq!(paths, [deployed.old_copy.to_string_lossy()], "{name}");
+            assert!(
+                copy_still_edited(&deployed),
+                "{name} deleted the edited copy"
+            );
+            assert!(has_record(&deployed), "{name} dropped the record");
+        }
+    }
+
+    /// `content_hash` skips `.gitignore`, so a hash comparison would call this
+    /// copy unedited and delete the user's file.
+    #[test]
+    fn a_gitignore_the_hash_cannot_see_still_counts_as_an_edit() {
+        for (name, undeploy) in ASKED_UNDEPLOYS {
+            let deployed = unedited_copy();
+            fs::write(deployed.old_copy.join(".gitignore"), "mine\n").unwrap();
+            assert!(
+                undeploy(&deployed.store, false).is_err(),
+                "{name} was not refused"
+            );
+        }
+        for (name, undeploy) in AUTOMATIC_UNDEPLOYS {
+            let deployed = unedited_copy();
+            fs::write(deployed.old_copy.join(".gitignore"), "mine\n").unwrap();
+            undeploy(&deployed.store).unwrap();
+            assert!(
+                fs::read_to_string(deployed.old_copy.join(".gitignore"))
+                    .is_ok_and(|text| text == "mine\n"),
+                "{name} deleted the edited copy"
+            );
+        }
+    }
+
+    #[test]
+    fn deleting_anyway_removes_the_edited_copy() {
+        for (name, undeploy) in ASKED_UNDEPLOYS {
+            let deployed = edited_copy();
+            undeploy(&deployed.store, true).unwrap();
+            assert!(!deployed.old_copy.exists(), "{name} left the copy");
+            assert!(!has_record(&deployed), "{name} kept the record");
+        }
+    }
+
+    /// The agent folder was replaced by a link into the library after the
+    /// copy was recorded, so the "copy" is the library's own directory. Even
+    /// "delete anyway" must leave the library's skill alone.
+    #[cfg(unix)]
+    #[test]
+    fn deleting_anyway_never_deletes_the_library_itself() {
+        for (name, undeploy) in ASKED_UNDEPLOYS {
+            let deployed = unedited_copy();
+            fs::remove_dir_all(&deployed.old_base).unwrap();
+            std::os::unix::fs::symlink(central_repo::skills_dir(), &deployed.old_base).unwrap();
+            let library_skill = central_repo::skills_dir().join("skill-a/SKILL.md");
+
+            assert!(
+                undeploy(&deployed.store, false).is_err(),
+                "{name} was not refused"
+            );
+            undeploy(&deployed.store, true).unwrap();
+            assert!(
+                library_skill.is_file(),
+                "{name} deleted the library's skill"
+            );
+        }
+
+        // Also when the skill is unknown, so there is no library directory of
+        // its own to compare with: the whole library is checked.
+        let deployed = unedited_copy();
+        fs::remove_dir_all(&deployed.old_base).unwrap();
+        std::os::unix::fs::symlink(central_repo::skills_dir(), &deployed.old_base).unwrap();
+        assert!(
+            !sync_engine::remove_recorded_deployment_anyway(&deployed.old_copy, "copy", None)
+                .unwrap()
+        );
+        assert!(central_repo::skills_dir()
+            .join("skill-a/SKILL.md")
+            .is_file());
+    }
+
+    /// The library's directory for the skill is gone, so the copy cannot be
+    /// compared: undeploy refuses, and "delete anyway" still deletes it.
+    #[test]
+    fn deleting_anyway_works_when_the_library_dir_is_gone() {
+        for (name, undeploy) in ASKED_UNDEPLOYS {
+            let deployed = edited_copy();
+            fs::remove_dir_all(central_repo::skills_dir().join("skill-a")).unwrap();
+
+            assert!(
+                undeploy(&deployed.store, false).is_err(),
+                "{name} was not refused"
+            );
+            undeploy(&deployed.store, true).unwrap();
+            assert!(!deployed.old_copy.exists(), "{name} left the copy");
+            assert!(!has_record(&deployed), "{name} kept the record");
+        }
+    }
+
+    #[test]
+    fn automatic_undeploys_keep_an_edited_copy_and_drop_the_record() {
+        for (name, undeploy) in AUTOMATIC_UNDEPLOYS {
+            let deployed = edited_copy();
+            undeploy(&deployed.store).unwrap();
+            assert!(
+                copy_still_edited(&deployed),
+                "{name} deleted the edited copy"
+            );
+            assert!(!has_record(&deployed), "{name} kept the record");
+        }
+    }
+
+    #[test]
+    fn every_undeploy_still_removes_an_unedited_copy() {
+        for (name, undeploy) in ASKED_UNDEPLOYS {
+            let deployed = unedited_copy();
+            undeploy(&deployed.store, false).unwrap();
+            assert!(!deployed.old_copy.exists(), "{name} left the unedited copy");
+            assert!(!has_record(&deployed), "{name} kept the record");
+        }
+        for (name, undeploy) in AUTOMATIC_UNDEPLOYS {
+            let deployed = unedited_copy();
+            undeploy(&deployed.store).unwrap();
+            assert!(!deployed.old_copy.exists(), "{name} left the unedited copy");
+            assert!(!has_record(&deployed), "{name} kept the record");
         }
     }
 

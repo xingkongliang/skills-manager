@@ -766,18 +766,19 @@ mod tests {
             })
             .unwrap();
         store.add_skill_to_scenario("active", &skill_id).unwrap();
-        for adapter in tool_adapters::enabled_installed_adapters(&store) {
-            if adapter.key != "hermes" {
-                store
-                    .set_scenario_skill_tool_enabled("active", &skill_id, &adapter.key, false)
-                    .unwrap();
-            }
-        }
+        // Hermes is the only agent the deploy below may reach; the others
+        // resolve under the real `$HOME`.
+        let others: Vec<String> = tool_adapters::all_tool_adapters(&store)
+            .into_iter()
+            .map(|adapter| adapter.key)
+            .filter(|key| key != "hermes")
+            .collect();
+        crate::core::tool_service::set_disabled_tools(&store, &others).unwrap();
         store.set_active_scenario("active").unwrap();
         let desired = scenario_service::collect_scenario_sync_targets(&store, "active").unwrap();
         assert_eq!(desired.len(), 1);
         assert_eq!(desired[0].target, nested_skill);
-        scenario_service::sync_skill_to_active_scenario(&store, "active", &skill_id).unwrap();
+        scenario_service::deploy_skill_to_enabled_agents(&store, &skill_id).unwrap();
         assert!(!skills_root.join("github").join("SKILL.md").exists());
         assert_eq!(
             std::fs::read_to_string(other_skill.join("mine.txt")).unwrap(),
@@ -787,6 +788,34 @@ mod tests {
             store.get_all_targets().unwrap()[0].target_path,
             nested_skill.to_string_lossy()
         );
+
+        // Hermes pointed at another spelling of the same folder: the nested
+        // deployment is still where it reads, so a sync keeps it in place
+        // instead of moving it out and redeploying at the top level.
+        #[cfg(unix)]
+        {
+            let alias = temp.path().join("hermes-alias");
+            std::os::unix::fs::symlink(&skills_root, &alias).unwrap();
+            store
+                .set_setting(
+                    "custom_tool_paths",
+                    &serde_json::json!({ "hermes": alias.to_string_lossy() }).to_string(),
+                )
+                .unwrap();
+            let desired =
+                scenario_service::collect_scenario_sync_targets(&store, "active").unwrap();
+            let refused = scenario_service::sync_desired_targets(&store, &desired).unwrap();
+            assert!(refused.is_empty(), "{refused:?}");
+            let outcome =
+                scenario_service::deploy_skill_to_enabled_agents(&store, &skill_id).unwrap();
+            assert!(outcome.failed.is_empty(), "{outcome:?}");
+            assert!(nested_skill.join("SKILL.md").exists());
+            assert!(!skills_root.join("github").join("SKILL.md").exists());
+            assert_eq!(
+                std::fs::read_to_string(other_skill.join("mine.txt")).unwrap(),
+                "keep this category"
+            );
+        }
 
         central_repo::set_test_base_dir_override(None);
     }

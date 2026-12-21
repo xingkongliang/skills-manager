@@ -2,7 +2,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::Connection;
 
 /// Current schema version. Bump this when adding a new migration.
-const LATEST_VERSION: u32 = 9;
+const LATEST_VERSION: u32 = 10;
 
 /// Run all pending migrations on the database.
 ///
@@ -56,6 +56,7 @@ fn migrate_step(conn: &Connection, from_version: u32) -> Result<()> {
         6 => migrate_v6_to_v7(conn),
         7 => migrate_v7_to_v8(conn),
         8 => migrate_v8_to_v9(conn),
+        9 => migrate_v9_to_v10(conn),
         _ => bail!("unknown migration version: {from_version}"),
     }
 }
@@ -338,6 +339,22 @@ fn migrate_v8_to_v9(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// v9 → v10: the user's own notes on skills, kept only in this database
+/// (never in SKILL.md or the Git backup). No foreign key on purpose: restoring
+/// an older snapshot or a reindex can drop a skill row and bring the same id
+/// back later, and the note must survive that. Removing the skill deletes it.
+fn migrate_v9_to_v10(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS skill_notes (
+            skill_id TEXT PRIMARY KEY,
+            note TEXT NOT NULL
+        );
+        ",
+    )?;
+    Ok(())
+}
+
 // ── Helpers ──
 
 fn add_column_if_missing(
@@ -404,8 +421,54 @@ mod tests {
         assert!(tables.contains(&"scenarios".to_string()));
         assert!(tables.contains(&"projects".to_string()));
         assert!(tables.contains(&"skill_tags".to_string()));
+        assert!(tables.contains(&"skill_notes".to_string()));
         assert!(tables.contains(&"scenario_skill_tools".to_string()));
         assert!(tables.contains(&"audit_log".to_string()));
+    }
+
+    #[test]
+    fn test_v9_database_upgrades_with_skill_notes() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+
+        // Build a v9 database: everything except the new skill_notes table.
+        run_migrations(&conn).unwrap();
+        conn.execute("DROP TABLE skill_notes", []).unwrap();
+        conn.pragma_update(None, "user_version", 9).unwrap();
+
+        conn.execute(
+            "INSERT INTO skills (id, name, source_type, central_path) VALUES ('s1','one','local','/one')",
+            [],
+        )
+        .unwrap();
+
+        run_migrations(&conn).unwrap();
+        let version: u32 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, LATEST_VERSION);
+
+        let exists: bool = conn
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='skill_notes'",
+                [],
+                |_| Ok(true),
+            )
+            .unwrap_or(false);
+        assert!(exists, "v9 → v10 must create skill_notes");
+
+        // A note outlives its skill row: a restore or reindex can drop the
+        // row and bring the same id back.
+        conn.execute(
+            "INSERT INTO skill_notes (skill_id, note) VALUES ('s1','hello')",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM skills WHERE id='s1'", []).unwrap();
+        let remaining: i64 = conn
+            .query_row("SELECT COUNT(*) FROM skill_notes", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(remaining, 1, "note must survive its skill row");
     }
 
     #[test]

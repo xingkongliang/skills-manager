@@ -41,6 +41,7 @@ import { normalizeSkillSearch, skillSearchMatches } from "../lib/skillSearch";
 import { getTagActiveColor, getTagColor, pruneStaleTagFilters, UNTAGGED_FILTER } from "../lib/skillTags";
 import { AddSkillsSheet } from "../components/AddSkillsSheet";
 import { useMultiSelect } from "../hooks/useMultiSelect";
+import { undeployFailureMessage, useEditedCopyOffer } from "../hooks/useEditedCopyOffer";
 import { MultiSelectToolbar } from "../components/MultiSelectToolbar";
 import type { WorkspaceConfig } from "./workspaceConfigs";
 
@@ -253,6 +254,7 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
   const [tagFilters, setTagFilters] = useState<Set<string>>(new Set());
   const [addDialogOpen, setAddDialogOpen] = useState(false);
   const [removingLocalSkillId, setRemovingLocalSkillId] = useState<string | null>(null);
+  const { attempt: attemptRemoval, dialog: editedCopyDialog } = useEditedCopyOffer();
   const [localSkills, setLocalSkills] = useState<ProjectSkill[]>([]);
   const [localSkillsLoading, setLocalSkillsLoading] = useState(false);
   const [localActionKey, setLocalActionKey] = useState<string | null>(null);
@@ -537,19 +539,23 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
     if (!agentKey) return;
     setBatchRunning(true);
     let removed = 0;
-    let failed = 0;
+    const failures: string[] = [];
     try {
       for (const skill of selectedUnsyncable) {
         if (!skill.center_skill_id) continue;
         try {
           await api.unsyncSkillFromTool(skill.center_skill_id, agentKey);
           removed++;
-        } catch {
-          failed++;
+        } catch (e) {
+          failures.push(undeployFailureMessage(e, t));
         }
       }
       if (removed > 0) toast.success(t("globalWorkspace.batchRemoved", { count: removed }));
-      if (failed > 0) toast.error(t("globalWorkspace.batchRemoveFailed", { count: failed }));
+      if (failures.length > 0) {
+        toast.error(
+          [t("globalWorkspace.batchRemoveFailed", { count: failures.length }), failures[0]].join(" — ")
+        );
+      }
       await Promise.all([refreshManagedSkills(), refreshTools(), loadLocalSkills()]);
     } finally {
       setBatchRunning(false);
@@ -584,11 +590,16 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
 
   const handleRemoveLocalManagedSkill = async (skill: ProjectSkill) => {
     if (!agentKey || !skill.center_skill_id || !managedLocalIds.has(skill.center_skill_id)) return;
+    const skillId = skill.center_skill_id;
     setRemovingLocalSkillId(skill.relative_path);
     try {
-      await api.unsyncSkillFromTool(skill.center_skill_id, agentKey);
-      await Promise.all([refreshManagedSkills(), refreshTools(), loadLocalSkills()]);
-      toast.success(t("globalWorkspace.removedToast", { name: skill.name }));
+      await attemptRemoval(
+        (force) => api.unsyncSkillFromTool(skillId, agentKey, force),
+        async () => {
+          await Promise.all([refreshManagedSkills(), refreshTools(), loadLocalSkills()]);
+          toast.success(t("globalWorkspace.removedToast", { name: skill.name }));
+        }
+      );
     } catch (e) {
       toast.error(getErrorMessage(e, t("common.error")));
     } finally {
@@ -708,9 +719,15 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
     await api.syncSkillToTool(skill.id, agentK);
   }, []);
 
+  // PresetBar reports the first failure's message; an edited copy is kept,
+  // and this says so in the user's language.
   const handlePresetRemove = useCallback(async (skill: ManagedSkill, agentK: string) => {
-    await api.unsyncSkillFromTool(skill.id, agentK);
-  }, []);
+    try {
+      await api.unsyncSkillFromTool(skill.id, agentK);
+    } catch (e) {
+      throw new Error(undeployFailureMessage(e, t));
+    }
+  }, [t]);
 
   const handlePresetComplete = useCallback(async () => {
     await Promise.all([refreshManagedSkills(), refreshTools(), loadLocalSkills()]);
@@ -1289,6 +1306,7 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
         onClose={() => setDeleteLocalConfirmSkill(null)}
         onConfirm={() => deleteLocalConfirmSkill ? handleDeleteLocalSkill(deleteLocalConfirmSkill) : Promise.resolve()}
       />
+      {editedCopyDialog}
     </div>
   );
 }
