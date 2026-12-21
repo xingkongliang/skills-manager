@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.47.0] - 2026-12-21
+## [1.46.50] - 2026-12-21
 
 ### Release Overview
 - Merges upstream main 1.46.0: local notes on skills, deployments only on explicit actions, and a confirmation before undeploying an edited agent copy. Keeps this branch's skill library sorting, Git install history and fork updater configuration.
@@ -23,9 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **CLI and accessibility** — CLI deploys count and verify targets left at an agent's old directory; a skill card's drag handle owns sorting and Update / More remain individually focusable; command-palette labels and similar text are translated; the Linux AppImage uses the newer Tauri bundler.
 
 ### Developer & Governance
-- Merged `origin/main` (7d604ba, upstream 1.46.0) into this branch. Database schema v10 adds the `skill_notes` table (#736).
+- Merged `upstream/main` (7d604ba, upstream 1.46.0) into this branch. Database schema v10 adds the `skill_notes` table (#736).
 - The CLI gains `skills note <skill> [text] [--dry-run]`; `skills show` gains a `note` field.
-- Upstream's 1.46.0 collides with this fork's published 1.46.0, so the merged build is versioned 1.47.0.
+- Fork versions use the rule "upstream baseline patch + 50": based on upstream 1.46.0, this build is 1.46.50, so it is clear which upstream version has been merged.
 - `@tauri-apps/cli` is upgraded to 2.13.1; sync metadata now stores the installed name (#711).
 
 ## [1.46.2] - 2026-12-01
