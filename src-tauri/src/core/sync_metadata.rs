@@ -677,6 +677,12 @@ fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
         fs::create_dir_all(parent)?;
     }
     let bytes = canonical_json_bytes(value)?;
+    // Every change to one skill passes all of them through here. Writing the
+    // unchanged ones too costs two syncs each, and the watcher reports every
+    // write as a change to the library (#765).
+    if fs::read(path).is_ok_and(|current| current == bytes) {
+        return Ok(());
+    }
     let tmp = path.with_extension(format!("json.tmp.{}", uuid::Uuid::now_v7()));
     {
         let mut file = fs::File::create(&tmp)?;
@@ -1130,6 +1136,39 @@ mod tests {
             .unwrap()
             .set_modified(at)
             .unwrap();
+    }
+
+    /// #765: one changed skill used to rewrite the file of every skill, and the
+    /// watcher reported each of them as a change to the library.
+    #[test]
+    fn only_a_changed_record_is_written_again() {
+        let repo = test_repo();
+        stamped_skill(&repo, "s1");
+        stamped_skill(&repo, "s2");
+        write_all_from_db(&repo.store).unwrap();
+        let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        let files: Vec<PathBuf> = WalkDir::new(metadata_dir())
+            .into_iter()
+            .flatten()
+            .filter(|entry| entry.file_type().is_file())
+            .map(|entry| entry.into_path())
+            .collect();
+        for file in &files {
+            set_mtime(file, long_ago);
+        }
+
+        repo.store
+            .set_tags_for_skill("s1", &["new".to_string()])
+            .unwrap();
+        write_all_from_db(&repo.store).unwrap();
+
+        let written: Vec<_> = files
+            .iter()
+            .filter(|file| fs::metadata(file).unwrap().modified().unwrap() != long_ago)
+            .map(|file| file.file_name().unwrap().to_str().unwrap())
+            .collect();
+        assert_eq!(written, ["s1.json"]);
+        assert!(files.len() > 2);
     }
 
     /// #623: an unchanged skill is not read again on the next launch.
