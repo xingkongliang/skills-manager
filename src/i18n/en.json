@@ -1018,6 +1018,7 @@
     "searchCenterSkills": "Search skills in the central library...",
     "targetAgent": "Target agent",
     "targetAgents": "Target agents",
+    "presetAgents": "Use presets for",
     "selectTargetAgents": "Select at least one target agent",
     "agentPickerHint": "Enabled agents are shown first; others stay collapsed",
     "saveDefaultAgents": "Save as default",
