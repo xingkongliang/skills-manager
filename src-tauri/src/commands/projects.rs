@@ -2075,6 +2075,48 @@ pub fn plan_project_undeploy(
     Ok(plan)
 }
 
+/// The planned removals in a folder that installed agents outside `agents`
+/// read as well, and who they are.
+///
+/// Folders are compared by physical location: repositories link one agent's
+/// folder to another's. An agent that also scans `~/.agents/skills` reads the
+/// folder of that name in a project too.
+pub fn project_removals_shared_with_others(
+    store: &SkillStore,
+    rec: &ProjectRecord,
+    plan: &[ProjectRemovalTarget],
+    agents: &[String],
+) -> Vec<(String, Vec<String>)> {
+    let resolved = |dir: &Path| dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let project = Path::new(&rec.path);
+    let others: Vec<(String, Vec<PathBuf>)> = tool_adapters::all_tool_adapters(store)
+        .into_iter()
+        .filter(|adapter| adapter.is_installed() && !agents.contains(&adapter.key))
+        .map(|adapter| {
+            let own = std::iter::once(adapter.project_relative_skills_dir());
+            let dirs = own
+                .chain(adapter.additional_scan_dirs.iter().map(String::as_str))
+                // A custom agent may have no project folder.
+                .filter(|dir| !dir.is_empty())
+                .map(|dir| resolved(&project.join(dir)))
+                .collect();
+            (adapter.key, dirs)
+        })
+        .collect();
+    plan.iter()
+        .filter_map(|target| {
+            // A disabled copy is in nobody's folder.
+            let place = resolved(Path::new(&target.path).parent()?);
+            let readers: Vec<String> = others
+                .iter()
+                .filter(|(_, dirs)| dirs.iter().any(|dir| place.starts_with(dir)))
+                .map(|(key, _)| key.clone())
+                .collect();
+            (!readers.is_empty()).then(|| (target.path.clone(), readers))
+        })
+        .collect()
+}
+
 /// The refusal for removals that could lose content. `None` when all are safe.
 pub fn project_removal_conflicts(plan: &[ProjectRemovalTarget]) -> Option<AppError> {
     let conflicts: Vec<TargetConflictDetail> = plan

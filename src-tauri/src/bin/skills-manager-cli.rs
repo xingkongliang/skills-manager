@@ -193,6 +193,10 @@ enum SkillsCommand {
         /// or holding files or links the library copy lacks.
         #[arg(long)]
         force: bool,
+        /// Also when other agents read the same folder: the skill is taken
+        /// from all of them.
+        #[arg(long)]
+        shared: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -374,6 +378,10 @@ enum PresetCommand {
         /// or holding files or links the library copy lacks.
         #[arg(long)]
         force: bool,
+        /// Also when other agents read the same folder: the skill is taken
+        /// from all of them.
+        #[arg(long)]
+        shared: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -454,6 +462,10 @@ enum ProjectsCommand {
         /// Also remove copies that are not in sync with the library.
         #[arg(long)]
         force: bool,
+        /// Also when other agents read the same folder: the skill is taken
+        /// from all of them.
+        #[arg(long)]
+        shared: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -1099,9 +1111,10 @@ fn run_skills(args: SkillsArgs, store: &SkillStore, json: bool) -> anyhow::Resul
             references,
             agents,
             force,
+            shared,
             dry_run,
         } => {
-            let report = run_skill_deployment(store, &references, &agents, false, dry_run, force)?;
+            let report = undeploy_skills(store, &references, &agents, dry_run, force, shared)?;
             print_json(&report, json);
         }
         SkillsCommand::Status { reference } => {
@@ -1423,6 +1436,81 @@ fn existing_pairs(
         .into_iter()
         .map(|target| (target.skill_id, target.tool))
         .collect())
+}
+
+fn undeploy_skills(
+    store: &SkillStore,
+    references: &[String],
+    agents: &[String],
+    dry_run: bool,
+    force: bool,
+    shared: bool,
+) -> anyhow::Result<SkillDeploymentReport> {
+    let skill_ids: Vec<String> = resolve_skill_references(store, references)?
+        .into_iter()
+        .map(|skill| skill.id)
+        .collect();
+    let agents = agents_losing_skills(store, &skill_ids, agents, shared)?;
+    run_skill_deployment(store, references, &agents, false, dry_run, force)
+}
+
+fn undeploy_preset(
+    store: &SkillStore,
+    reference: &str,
+    agents: &[String],
+    dry_run: bool,
+    force: bool,
+    shared: bool,
+) -> anyhow::Result<PresetDeploymentReport> {
+    let skill_ids = store.get_skill_ids_for_scenario(&resolve_scenario(store, reference)?.id)?;
+    // Without agents the preset is removed everywhere: nobody is left out.
+    let agents = if agents.is_empty() {
+        Vec::new()
+    } else {
+        agents_losing_skills(store, &skill_ids, agents, shared)?
+    };
+    run_preset_deployment(store, reference, &agents, false, dry_run, force)
+}
+
+/// The agents an undeploy names, plus those recorded in a folder it shares
+/// with them. Dropping the named agent's record alone would call it undeployed
+/// while it still loads the skill, so without `shared` this is refused.
+fn agents_losing_skills(
+    store: &SkillStore,
+    skill_ids: &[String],
+    agents: &[String],
+    shared: bool,
+) -> anyhow::Result<Vec<String>> {
+    let folders =
+        scenario_service::shared_folders(store, skill_ids, agents).map_err(map_app_err)?;
+    if !shared && !folders.is_empty() {
+        return Err(map_app_err(scenario_service::shared_folder_refusal(
+            folders
+                .into_iter()
+                .map(|folder| (folder.path, folder.others))
+                .collect(),
+        )));
+    }
+    let recorded: Vec<_> = folders.into_iter().flat_map(|folder| folder.recorded).collect();
+    // The removal takes every skill from every agent listed. An agent added
+    // here must not lose what it has elsewhere.
+    if let Some(elsewhere) = store.get_all_targets()?.iter().find(|row| {
+        skill_ids.contains(&row.skill_id)
+            && !agents.contains(&row.tool)
+            && recorded.iter().any(|other| other.tool == row.tool)
+            && !recorded.iter().any(|other| other.id == row.id)
+    }) {
+        bail!(
+            "{} also has one of these skills outside the shared folder, at {}. \
+             Nothing was changed. Undeploy the skills one at a time",
+            elsewhere.tool,
+            elsewhere.target_path
+        );
+    }
+    let added = recorded.into_iter().map(|row| row.tool);
+    Ok(dedup_keys(
+        &agents.iter().cloned().chain(added).collect::<Vec<_>>(),
+    ))
 }
 
 /// `force` only matters for an undeploy: it deletes copies that hold content
@@ -3122,9 +3210,10 @@ fn run_presets(args: PresetArgs, store: &SkillStore, json: bool) -> anyhow::Resu
             reference,
             agents,
             force,
+            shared,
             dry_run,
         } => {
-            let report = run_preset_deployment(store, &reference, &agents, false, dry_run, force)?;
+            let report = undeploy_preset(store, &reference, &agents, dry_run, force, shared)?;
             print_json(&report, json);
         }
         PresetCommand::Status { reference, agents } => {
@@ -3649,6 +3738,7 @@ fn run_projects(args: ProjectsArgs, store: &SkillStore, json: bool) -> anyhow::R
             preset,
             agents,
             force,
+            shared,
             dry_run,
         } => print_json(
             &undeploy_from_project(
@@ -3658,6 +3748,7 @@ fn run_projects(args: ProjectsArgs, store: &SkillStore, json: bool) -> anyhow::R
                 preset.as_deref(),
                 &agents,
                 force,
+                shared,
                 dry_run,
             )?,
             json,
@@ -3910,6 +4001,7 @@ fn undeploy_from_project(
     preset: Option<&str>,
     agents: &[String],
     force: bool,
+    shared: bool,
     dry_run: bool,
 ) -> anyhow::Result<ProjectDeploymentReport> {
     let record = resolve_project(store, reference)?;
@@ -3919,6 +4011,13 @@ fn undeploy_from_project(
 
     let plan = project_cmd::plan_project_undeploy(store, &record.id, &skill_ids, &agents)
         .map_err(map_app_err)?;
+    if !shared && !agents.is_empty() {
+        let folders =
+            project_cmd::project_removals_shared_with_others(store, &record, &plan, &agents);
+        if !folders.is_empty() {
+            return Err(map_app_err(scenario_service::shared_folder_refusal(folders)));
+        }
+    }
     if !force {
         if let Some(conflict) = project_cmd::project_removal_conflicts(&plan) {
             return Err(map_app_err(conflict));
@@ -4557,6 +4656,178 @@ mod tests {
         store
             .set_setting("disabled_tools", &serde_json::to_string(&builtins).unwrap())
             .unwrap();
+    }
+
+    /// Undeploying one of two agents that read a folder either dropped its
+    /// record while it still loaded the skill, or took the skill from the other
+    /// one without a word.
+    #[test]
+    fn an_undeploy_from_a_shared_folder_needs_shared() {
+        let tmp = tempdir().unwrap();
+        let (store, root) = sync_mode_fixture(tmp.path(), "copy");
+        let mut agents = tool_service::get_custom_tools(&store);
+        agents.push(CustomToolDef {
+            key: "neighbour".to_string(),
+            display_name: "Neighbour".to_string(),
+            ..agents[0].clone()
+        });
+        tool_service::set_custom_tools(&store, &agents).unwrap();
+        // A disabled agent still reads its folder.
+        let mut disabled = tool_service::get_disabled_tools(&store);
+        disabled.push("neighbour".to_string());
+        store
+            .set_setting("disabled_tools", &serde_json::to_string(&disabled).unwrap())
+            .unwrap();
+        store
+            .insert_scenario(&ScenarioRecord {
+                id: "web".to_string(),
+                name: "Web".to_string(),
+                description: None,
+                icon: None,
+                sort_order: 0,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .unwrap();
+        store.add_skill_to_scenario("web", "skill-demo").unwrap();
+        let copy = root.join("demo");
+        let deploy = |agents: &[&str]| {
+            let agents: Vec<String> = agents.iter().map(|key| key.to_string()).collect();
+            scenario_service::add_skills_to_tools(&store, &["skill-demo".to_string()], &agents)
+                .unwrap();
+        };
+        let undeploy = |preset: bool, agents: &[&str], dry_run: bool, shared: bool| {
+            let agents: Vec<String> = agents.iter().map(|key| key.to_string()).collect();
+            if preset {
+                undeploy_preset(&store, "web", &agents, dry_run, false, shared).map(|r| r.agents)
+            } else {
+                undeploy_skills(&store, &["demo".to_string()], &agents, dry_run, false, shared)
+                    .map(|r| r.agents)
+            }
+        };
+        let refused = |result: anyhow::Result<Vec<String>>| {
+            let envelope = error_envelope(&result.unwrap_err());
+            assert_eq!(envelope["code"], "TARGET_CONFLICT");
+            let conflicts = envelope["details"]["conflicts"].as_array().unwrap().clone();
+            assert_eq!(conflicts.len(), 1);
+            assert_eq!(conflicts[0]["path"], copy.to_string_lossy().as_ref());
+            assert_eq!(conflicts[0]["reason"], "is also read by neighbour");
+            assert!(copy.join("SKILL.md").is_file());
+        };
+
+        // The skill is there for both, whichever of them it was deployed to.
+        deploy(&["test_agent"]);
+        let conflict = undeploy(false, &["neighbour"], false, false).unwrap_err();
+        assert!(format!("{conflict:#}").contains("is also read by test_agent"));
+        undeploy(false, &["neighbour"], false, true).unwrap();
+        assert!(!copy.exists());
+
+        for preset in [false, true] {
+            deploy(&["test_agent"]);
+            // The neighbour has a record there, or only reads the folder.
+            for neighbour_recorded in [false, true] {
+                if neighbour_recorded {
+                    let row = store.get_all_targets().unwrap().remove(0);
+                    store
+                        .insert_target(&app_lib::core::skill_store::SkillTargetRecord {
+                            id: "neighbour".to_string(),
+                            tool: "neighbour".to_string(),
+                            ..row
+                        })
+                        .unwrap();
+                }
+                let rows = store.get_all_targets().unwrap().len();
+                refused(undeploy(preset, &["test_agent"], true, false));
+                refused(undeploy(preset, &["test_agent"], false, false));
+                assert_eq!(store.get_all_targets().unwrap().len(), rows);
+            }
+
+            assert_eq!(
+                undeploy(preset, &["test_agent"], false, true).unwrap(),
+                ["test_agent", "neighbour"]
+            );
+            assert!(!copy.exists());
+            assert!(store.get_all_targets().unwrap().is_empty());
+
+            // Naming everyone who reads it says the same thing.
+            deploy(&["test_agent"]);
+            undeploy(preset, &["test_agent", "neighbour"], false, false).unwrap();
+            assert!(!copy.exists());
+        }
+
+        // Everywhere leaves nobody out.
+        deploy(&["test_agent"]);
+        undeploy(true, &[], false, false).unwrap();
+        assert!(!copy.exists());
+    }
+
+    /// `--shared` is about the folder: what the other agent has elsewhere stays.
+    /// And an agent that moved away takes nothing from those still there.
+    #[test]
+    fn a_shared_undeploy_leaves_other_folders_alone() {
+        let tmp = tempdir().unwrap();
+        let (store, root) = sync_mode_fixture(tmp.path(), "copy");
+        let point = |own: &Path, neighbour: &Path| {
+            let first = tool_service::get_custom_tools(&store).remove(0);
+            let agent = |key: &str, dir: &Path| CustomToolDef {
+                key: key.to_string(),
+                skills_dir: dir.to_string_lossy().to_string(),
+                ..first.clone()
+            };
+            tool_service::set_custom_tools(
+                &store,
+                &[agent("test_agent", own), agent("neighbour", neighbour)],
+            )
+            .unwrap();
+        };
+        let elsewhere = tmp.path().join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        let both = ["test_agent".to_string(), "neighbour".to_string()];
+        let demo = ["demo".to_string()];
+        point(&root, &elsewhere);
+        scenario_service::add_skills_to_tools(&store, &["skill-demo".to_string()], &both).unwrap();
+
+        // The neighbour now reads the shared folder; its record is elsewhere.
+        point(&root, &root);
+        undeploy_skills(&store, &demo, &both[..1], false, false, false).unwrap_err();
+        let report = undeploy_skills(&store, &demo, &both[..1], false, false, true).unwrap();
+        assert_eq!(report.agents, both[..1]);
+        assert!(!root.join("demo").exists());
+        assert!(elsewhere.join("demo/SKILL.md").is_file());
+
+        // Both in one folder, then the first one moves away.
+        scenario_service::add_skills_to_tools(&store, &["skill-demo".to_string()], &both).unwrap();
+        point(&elsewhere, &root);
+        undeploy_skills(&store, &demo, &both[..1], false, false, false).unwrap();
+        assert!(root.join("demo/SKILL.md").is_file());
+
+        // In a batch the neighbour's other skill, in its old folder, is not
+        // part of the deal. One at a time it does not come up.
+        let library = tmp.path().join("central/other");
+        fs::create_dir_all(&library).unwrap();
+        fs::write(library.join("SKILL.md"), "---\nname: other\n---\n").unwrap();
+        let demo_record = store.get_skill_by_id("skill-demo").unwrap().unwrap();
+        store
+            .insert_skill(&SkillRecord {
+                id: "skill-other".to_string(),
+                name: "other".to_string(),
+                central_path: library.to_string_lossy().to_string(),
+                source_ref: None,
+                ..demo_record
+            })
+            .unwrap();
+        point(&root, &elsewhere);
+        scenario_service::add_skills_to_tools(&store, &["skill-other".to_string()], &both).unwrap();
+        point(&root, &root);
+        scenario_service::add_skills_to_tools(&store, &["skill-demo".to_string()], &both).unwrap();
+        let batch = ["demo".to_string(), "other".to_string()];
+        let rows = store.get_all_targets().unwrap().len();
+        let err = undeploy_skills(&store, &batch, &both[..1], false, false, true).unwrap_err();
+        assert!(format!("{err:#}").contains("one at a time"), "{err:#}");
+        assert_eq!(store.get_all_targets().unwrap().len(), rows);
+        undeploy_skills(&store, &demo, &both[..1], false, false, true).unwrap();
+        assert!(!root.join("demo").exists());
+        assert!(elsewhere.join("other/SKILL.md").is_file());
     }
 
     /// `skills undeploy` and `presets undeploy` deleted a copy the user had
@@ -5915,7 +6186,7 @@ mod project_tests {
         let audits = fx.store.list_audit(None).unwrap().len();
 
         // undeploy --dry-run: reported, not removed.
-        let report = undeploy_from_project(&fx.store, &repo, &["demo".into()], None, &[], false, true).unwrap();
+        let report = undeploy_from_project(&fx.store, &repo, &["demo".into()], None, &[], false, false, true).unwrap();
         assert_eq!(report.targets[0].result, "would_remove");
         assert!(target.join("SKILL.md").is_file());
         assert_eq!(fx.store.list_audit(None).unwrap().len(), audits);
@@ -5961,13 +6232,120 @@ mod project_tests {
         fs::write(copy.join("SKILL.md"), "---\nname: demo\n---\n# Edited\n").unwrap();
 
         for dry_run in [true, false] {
-            let err = undeploy_from_project(&fx.store, &repo, &["demo".into()], None, &[], false, dry_run).unwrap_err();
+            let err = undeploy_from_project(&fx.store, &repo, &["demo".into()], None, &[], false, false, dry_run).unwrap_err();
             assert_eq!(envelope_code(&err), "TARGET_CONFLICT", "dry_run={dry_run}");
             assert!(copy.join("SKILL.md").is_file());
         }
-        let report = undeploy_from_project(&fx.store, &repo, &["demo".into()], None, &[], true, false).unwrap();
+        let report = undeploy_from_project(&fx.store, &repo, &["demo".into()], None, &[], true, false, false).unwrap();
         assert_eq!(report.targets[0].result, "removed");
         assert!(!copy.exists());
+    }
+
+    #[test]
+    fn a_project_undeploy_from_a_shared_folder_needs_shared() {
+        let fx = fixture();
+        let mut agents = tool_service::get_custom_tools(&fx.store);
+        agents.push(CustomToolDef { key: "neighbour".to_string(), ..agents[0].clone() });
+        agents.push(CustomToolDef {
+            key: "no_project_folder".to_string(),
+            project_relative_skills_dir: Some(String::new()),
+            ..agents[0].clone()
+        });
+        tool_service::set_custom_tools(&fx.store, &agents).unwrap();
+        let repo = repo_ref(&fx);
+        let copy = fx.repo.join(".test/skills/demo");
+        let undeploy = |agents: &[&str], shared: bool, dry_run: bool| {
+            let agents: Vec<String> = agents.iter().map(|key| key.to_string()).collect();
+            undeploy_from_project(&fx.store, &repo, &["demo".into()], None, &agents, false, shared, dry_run)
+        };
+        let deploy = || {
+            deploy_to_project(&fx.store, &repo, &["demo".into()], None, &["test_agent".into()], false).unwrap();
+        };
+
+        deploy();
+        for dry_run in [true, false] {
+            let err = undeploy(&["test_agent"], false, dry_run).unwrap_err();
+            assert_eq!(envelope_code(&err), "TARGET_CONFLICT");
+            assert!(format!("{err:#}").contains("is also read by neighbour. Use --shared"), "{err:#}");
+            assert!(fs::symlink_metadata(&copy).is_ok());
+        }
+        for (agents, shared) in [
+            (&["test_agent"][..], true),
+            (&["test_agent", "neighbour"][..], false),
+            (&[][..], false),
+        ] {
+            deploy();
+            undeploy(agents, shared, false).unwrap();
+            assert!(fs::symlink_metadata(&copy).is_err());
+        }
+
+        // Nobody reads a disabled copy.
+        deploy();
+        let disabled = fx.repo.join(".test/skills-disabled");
+        fs::create_dir_all(&disabled).unwrap();
+        fs::rename(&copy, disabled.join("demo")).unwrap();
+        undeploy(&["test_agent"], false, false).unwrap();
+        assert!(fs::symlink_metadata(disabled.join("demo")).is_err());
+
+        // Unless that folder is a link to one somebody reads.
+        #[cfg(unix)]
+        {
+            let mut agents = tool_service::get_custom_tools(&fx.store);
+            agents.push(CustomToolDef {
+                key: "other".to_string(),
+                project_relative_skills_dir: Some(".other/skills".to_string()),
+                ..agents[0].clone()
+            });
+            tool_service::set_custom_tools(&fx.store, &agents).unwrap();
+            deploy_to_project(&fx.store, &repo, &["demo".into()], None, &["other".into()], false).unwrap();
+            fs::remove_dir(&disabled).unwrap();
+            std::os::unix::fs::symlink(fx.repo.join(".other/skills"), &disabled).unwrap();
+            let err = undeploy(&["test_agent"], false, false).unwrap_err();
+            assert!(format!("{err:#}").contains("is also read by other"), "{err:#}");
+            assert!(fs::symlink_metadata(fx.repo.join(".other/skills/demo")).is_ok());
+        }
+    }
+
+    /// Codex has its own project folder and reads `.agents/skills` as well.
+    #[test]
+    fn a_project_folder_another_agent_also_scans_is_shared() {
+        let fx = fixture();
+        let mut agents = tool_service::get_custom_tools(&fx.store);
+        agents[0].project_relative_skills_dir = Some(".agents/skills".to_string());
+        tool_service::set_custom_tools(&fx.store, &agents).unwrap();
+        // With a path of its own it counts as installed on any machine.
+        let codex = fx.tmp.path().join("codex-skills").to_string_lossy().to_string();
+        tool_service::set_custom_tool_paths(&fx.store, &[("codex".to_string(), codex)].into()).unwrap();
+        let repo = repo_ref(&fx);
+        deploy_to_project(&fx.store, &repo, &["demo".into()], None, &["test_agent".into()], false).unwrap();
+
+        let err = undeploy_from_project(&fx.store, &repo, &["demo".into()], None, &["test_agent".into()], false, false, false).unwrap_err();
+
+        let conflicts = error_envelope(&err)["details"]["conflicts"].clone();
+        assert!(conflicts[0]["reason"].as_str().unwrap().contains("codex"), "{conflicts}");
+    }
+
+    /// Repositories link one agent's skills folder to another's.
+    #[cfg(unix)]
+    #[test]
+    fn a_project_folder_linked_to_another_agents_is_shared() {
+        let fx = fixture();
+        let mut agents = tool_service::get_custom_tools(&fx.store);
+        agents.push(CustomToolDef {
+            key: "neighbour".to_string(),
+            project_relative_skills_dir: Some(".neighbour/skills".to_string()),
+            ..agents[0].clone()
+        });
+        tool_service::set_custom_tools(&fx.store, &agents).unwrap();
+        let repo = repo_ref(&fx);
+        deploy_to_project(&fx.store, &repo, &["demo".into()], None, &["test_agent".into()], false).unwrap();
+        fs::create_dir_all(fx.repo.join(".neighbour")).unwrap();
+        std::os::unix::fs::symlink(fx.repo.join(".test/skills"), fx.repo.join(".neighbour/skills")).unwrap();
+
+        let err = undeploy_from_project(&fx.store, &repo, &["demo".into()], None, &["neighbour".into()], false, false, false).unwrap_err();
+
+        assert!(format!("{err:#}").contains("is also read by test_agent"));
+        assert!(fs::symlink_metadata(fx.repo.join(".test/skills/demo")).is_ok());
     }
 
     /// The dry run of an import that would overwrite a differing library copy
@@ -5999,7 +6377,7 @@ mod project_tests {
         fs::create_dir_all(&junk).unwrap();
         fs::write(junk.join("notes.txt"), "mine").unwrap();
 
-        let report = undeploy_from_project(&fx.store, &repo_ref(&fx), &["demo".into()], None, &[], false, false).unwrap();
+        let report = undeploy_from_project(&fx.store, &repo_ref(&fx), &["demo".into()], None, &[], false, false, false).unwrap();
         assert_eq!(report.targets.len(), 1);
         assert_eq!(PathBuf::from(&report.targets[0].path), disabled);
         assert!(!disabled.exists(), "the planned copy is removed");
