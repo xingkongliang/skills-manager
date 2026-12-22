@@ -2077,25 +2077,45 @@ pub fn plan_project_undeploy(
 
 /// The planned removals in a folder that installed agents outside `agents`
 /// read as well, and who they are.
+///
+/// Folders are compared by physical location: repositories link one agent's
+/// folder to another's. An agent that also scans `~/.agents/skills` reads the
+/// folder of that name in a project too.
 pub fn project_removals_shared_with_others(
     store: &SkillStore,
+    rec: &ProjectRecord,
     plan: &[ProjectRemovalTarget],
     agents: &[String],
 ) -> Vec<(String, Vec<String>)> {
-    let installed: Vec<String> = tool_adapters::all_tool_adapters(store)
+    let resolved = |dir: &Path| dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let project = Path::new(&rec.path);
+    let others: Vec<(String, Vec<PathBuf>)> = tool_adapters::all_tool_adapters(store)
         .into_iter()
-        .filter(|adapter| adapter.is_installed())
-        .map(|adapter| adapter.key)
+        .filter(|adapter| adapter.is_installed() && !agents.contains(&adapter.key))
+        .map(|adapter| {
+            let own = std::iter::once(adapter.project_relative_skills_dir());
+            let dirs = own
+                .chain(adapter.additional_scan_dirs.iter().map(String::as_str))
+                .map(|dir| resolved(&project.join(dir)))
+                .collect();
+            (adapter.key, dirs)
+        })
         .collect();
+    let groups = project_agent_groups(store, rec);
     plan.iter()
         .filter_map(|target| {
-            let others: Vec<String> = target
-                .shared_by
+            let root = Path::new(&groups.iter().find(|g| g.key == target.agent)?.skills_root);
+            // A disabled copy lies outside it, and nobody reads that one.
+            if !Path::new(&target.path).starts_with(root) {
+                return None;
+            }
+            let root = resolved(root);
+            let readers: Vec<String> = others
                 .iter()
-                .filter(|key| installed.contains(key) && !agents.contains(key))
-                .cloned()
+                .filter(|(_, dirs)| dirs.contains(&root))
+                .map(|(key, _)| key.clone())
                 .collect();
-            (!others.is_empty()).then(|| (target.path.clone(), others))
+            (!readers.is_empty()).then(|| (target.path.clone(), readers))
         })
         .collect()
 }

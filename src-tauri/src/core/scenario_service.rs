@@ -375,11 +375,15 @@ pub struct SharedFolder {
     /// Everyone else who loses the skill with this folder.
     pub others: Vec<String>,
     /// Those of them with a record there, which has to go with the folder.
-    pub recorded: Vec<String>,
+    pub recorded: Vec<SkillTargetRecord>,
 }
 
 /// The folders an undeploy of `skill_ids × tool_keys` cannot take from these
 /// agents alone. Disabled agents count: they still read their folder.
+///
+/// A deployment recorded for another agent only counts when it is in a named
+/// agent's own folder. One in a folder it merely scans as well does not: taking
+/// the skill from its own folder is still a removal of its own.
 pub fn shared_folders(
     store: &SkillStore,
     skill_ids: &[String],
@@ -394,7 +398,6 @@ pub fn shared_folders(
     let mut folders: Vec<SharedFolder> = Vec::new();
     for row in &rows {
         if !skill_ids.contains(&row.skill_id)
-            || !tool_keys.contains(&row.tool)
             || folders.iter().any(|folder| folder.path == row.target_path)
             || std::fs::symlink_metadata(&row.target_path).is_err()
         {
@@ -402,21 +405,29 @@ pub fn shared_folders(
         }
         let place = ownership_key(Path::new(&row.target_path), &mut memo);
         let readers = readers_of(&agents, &place);
-        let recorded: Vec<String> = rows
+        let recorded: Vec<SkillTargetRecord> = rows
             .iter()
             .filter(|other| {
                 other.skill_id == row.skill_id
                     && !tool_keys.contains(&other.tool)
                     && ownership_key(Path::new(&other.target_path), &mut memo) == place
             })
-            .map(|other| other.tool.clone())
+            .cloned()
             .collect();
-        // This agent has moved away and another keeps the folder: only a
-        // record goes, nobody loses anything.
-        if !readers.contains(&row.tool) && !recorded.is_empty() {
+        let concerned = if tool_keys.contains(&row.tool) {
+            // An agent that has moved away while another keeps the folder: only
+            // a record goes, nobody loses anything.
+            readers.contains(&row.tool) || recorded.is_empty()
+        } else {
+            agents.iter().any(|agent| {
+                tool_keys.contains(&agent.key)
+                    && in_reading_place(agent, &canonical_root(&agent.skills_dir()), &place)
+            })
+        };
+        if !concerned {
             continue;
         }
-        let mut others = recorded.clone();
+        let mut others: Vec<String> = recorded.iter().map(|other| other.tool.clone()).collect();
         others.extend(readers.into_iter().filter(|key| !tool_keys.contains(key)));
         others.sort();
         others.dedup();

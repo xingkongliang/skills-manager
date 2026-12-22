@@ -1491,9 +1491,25 @@ fn agents_losing_skills(
                 .collect(),
         )));
     }
-    let recorded = folders.into_iter().flat_map(|folder| folder.recorded);
+    let recorded: Vec<_> = folders.into_iter().flat_map(|folder| folder.recorded).collect();
+    // The removal takes every skill from every agent listed. An agent added
+    // here must not lose what it has elsewhere.
+    if let Some(elsewhere) = store.get_all_targets()?.iter().find(|row| {
+        skill_ids.contains(&row.skill_id)
+            && !agents.contains(&row.tool)
+            && recorded.iter().any(|other| other.tool == row.tool)
+            && !recorded.iter().any(|other| other.id == row.id)
+    }) {
+        bail!(
+            "{} also has one of these skills outside the shared folder, at {}. \
+             Nothing was changed. Undeploy the skills one at a time",
+            elsewhere.tool,
+            elsewhere.target_path
+        );
+    }
+    let added = recorded.into_iter().map(|row| row.tool);
     Ok(dedup_keys(
-        &agents.iter().cloned().chain(recorded).collect::<Vec<_>>(),
+        &agents.iter().cloned().chain(added).collect::<Vec<_>>(),
     ))
 }
 
@@ -3996,7 +4012,8 @@ fn undeploy_from_project(
     let plan = project_cmd::plan_project_undeploy(store, &record.id, &skill_ids, &agents)
         .map_err(map_app_err)?;
     if !shared && !agents.is_empty() {
-        let folders = project_cmd::project_removals_shared_with_others(store, &plan, &agents);
+        let folders =
+            project_cmd::project_removals_shared_with_others(store, &record, &plan, &agents);
         if !folders.is_empty() {
             return Err(map_app_err(scenario_service::shared_folder_refusal(folders)));
         }
@@ -4698,6 +4715,13 @@ mod tests {
             assert!(copy.join("SKILL.md").is_file());
         };
 
+        // The skill is there for both, whichever of them it was deployed to.
+        deploy(&["test_agent"]);
+        let conflict = undeploy(false, &["neighbour"], false, false).unwrap_err();
+        assert!(format!("{conflict:#}").contains("is also read by test_agent"));
+        undeploy(false, &["neighbour"], false, true).unwrap();
+        assert!(!copy.exists());
+
         for preset in [false, true] {
             deploy(&["test_agent"]);
             // The neighbour has a record there, or only reads the folder.
@@ -4776,6 +4800,34 @@ mod tests {
         point(&elsewhere, &root);
         undeploy_skills(&store, &demo, &both[..1], false, false, false).unwrap();
         assert!(root.join("demo/SKILL.md").is_file());
+
+        // In a batch the neighbour's other skill, in its old folder, is not
+        // part of the deal. One at a time it does not come up.
+        let library = tmp.path().join("central/other");
+        fs::create_dir_all(&library).unwrap();
+        fs::write(library.join("SKILL.md"), "---\nname: other\n---\n").unwrap();
+        let demo_record = store.get_skill_by_id("skill-demo").unwrap().unwrap();
+        store
+            .insert_skill(&SkillRecord {
+                id: "skill-other".to_string(),
+                name: "other".to_string(),
+                central_path: library.to_string_lossy().to_string(),
+                source_ref: None,
+                ..demo_record
+            })
+            .unwrap();
+        point(&root, &elsewhere);
+        scenario_service::add_skills_to_tools(&store, &["skill-other".to_string()], &both).unwrap();
+        point(&root, &root);
+        scenario_service::add_skills_to_tools(&store, &["skill-demo".to_string()], &both).unwrap();
+        let batch = ["demo".to_string(), "other".to_string()];
+        let rows = store.get_all_targets().unwrap().len();
+        let err = undeploy_skills(&store, &batch, &both[..1], false, false, true).unwrap_err();
+        assert!(format!("{err:#}").contains("one at a time"), "{err:#}");
+        assert_eq!(store.get_all_targets().unwrap().len(), rows);
+        undeploy_skills(&store, &demo, &both[..1], false, false, true).unwrap();
+        assert!(!root.join("demo").exists());
+        assert!(elsewhere.join("other/SKILL.md").is_file());
     }
 
     /// `skills undeploy` and `presets undeploy` deleted a copy the user had
@@ -6221,6 +6273,56 @@ mod project_tests {
             undeploy(agents, shared, false).unwrap();
             assert!(fs::symlink_metadata(&copy).is_err());
         }
+
+        // Nobody reads a disabled copy.
+        deploy();
+        let disabled = fx.repo.join(".test/skills-disabled");
+        fs::create_dir_all(&disabled).unwrap();
+        fs::rename(&copy, disabled.join("demo")).unwrap();
+        undeploy(&["test_agent"], false, false).unwrap();
+        assert!(fs::symlink_metadata(disabled.join("demo")).is_err());
+    }
+
+    /// Codex has its own project folder and reads `.agents/skills` as well.
+    #[test]
+    fn a_project_folder_another_agent_also_scans_is_shared() {
+        let fx = fixture();
+        let mut agents = tool_service::get_custom_tools(&fx.store);
+        agents[0].project_relative_skills_dir = Some(".agents/skills".to_string());
+        tool_service::set_custom_tools(&fx.store, &agents).unwrap();
+        // With a path of its own it counts as installed on any machine.
+        let codex = fx.tmp.path().join("codex-skills").to_string_lossy().to_string();
+        tool_service::set_custom_tool_paths(&fx.store, &[("codex".to_string(), codex)].into()).unwrap();
+        let repo = repo_ref(&fx);
+        deploy_to_project(&fx.store, &repo, &["demo".into()], None, &["test_agent".into()], false).unwrap();
+
+        let err = undeploy_from_project(&fx.store, &repo, &["demo".into()], None, &["test_agent".into()], false, false, false).unwrap_err();
+
+        let conflicts = error_envelope(&err)["details"]["conflicts"].clone();
+        assert!(conflicts[0]["reason"].as_str().unwrap().contains("codex"), "{conflicts}");
+    }
+
+    /// Repositories link one agent's skills folder to another's.
+    #[cfg(unix)]
+    #[test]
+    fn a_project_folder_linked_to_another_agents_is_shared() {
+        let fx = fixture();
+        let mut agents = tool_service::get_custom_tools(&fx.store);
+        agents.push(CustomToolDef {
+            key: "neighbour".to_string(),
+            project_relative_skills_dir: Some(".neighbour/skills".to_string()),
+            ..agents[0].clone()
+        });
+        tool_service::set_custom_tools(&fx.store, &agents).unwrap();
+        let repo = repo_ref(&fx);
+        deploy_to_project(&fx.store, &repo, &["demo".into()], None, &["test_agent".into()], false).unwrap();
+        fs::create_dir_all(fx.repo.join(".neighbour")).unwrap();
+        std::os::unix::fs::symlink(fx.repo.join(".test/skills"), fx.repo.join(".neighbour/skills")).unwrap();
+
+        let err = undeploy_from_project(&fx.store, &repo, &["demo".into()], None, &["neighbour".into()], false, false, false).unwrap_err();
+
+        assert!(format!("{err:#}").contains("is also read by test_agent"));
+        assert!(fs::symlink_metadata(fx.repo.join(".test/skills/demo")).is_ok());
     }
 
     /// The dry run of an import that would overwrite a differing library copy
