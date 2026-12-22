@@ -351,6 +351,31 @@ mod tests {
         }
     }
 
+    /// Records that disagree about what was put in a folder prove nothing, so
+    /// it stays. Also when they reach that folder by different paths.
+    #[cfg(unix)]
+    #[test]
+    fn records_that_disagree_keep_a_folder_reached_by_two_paths() {
+        let tmp = tempdir().unwrap();
+        let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
+        let real = tmp.path().join("real").join("skills");
+        fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("real"), tmp.path().join("alias")).unwrap();
+        let alias = tmp.path().join("alias").join("skills");
+        configure_custom_tools(&store, &[("agent_a", &real), ("agent_b", &alias)]);
+        let dir = write_skill_dir(&tmp.path().join("central"), "demo", "library");
+        store.insert_skill(&sample_skill("s1", "demo", &dir)).unwrap();
+        let both = ["agent_a".to_string(), "agent_b".to_string()];
+        scenario_service::add_skills_to_tools(&store, &["s1".to_string()], &both).unwrap();
+        let mut row = store.get_targets_for_skill("s1").unwrap().remove(1);
+        row.mode = "symlink".to_string();
+        store.insert_target(&row).unwrap();
+
+        remove_skill_from_tool(&store, "s1", "agent_a", false, &both).unwrap();
+        assert!(real.join("demo/SKILL.md").is_file());
+        assert!(store.get_targets_for_skill("s1").unwrap().is_empty());
+    }
+
     /// A record that cannot be deleted keeps the deployment. That is no success.
     #[test]
     fn a_removal_whose_record_cannot_be_deleted_is_reported() {

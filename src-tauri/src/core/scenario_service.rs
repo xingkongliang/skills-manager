@@ -302,7 +302,7 @@ pub fn edited_copy_conflicts(
         .map(|t| ownership_key(Path::new(&t.target_path), &mut memo))
         .collect();
 
-    // Rows of one place decide together, whatever path they name it by.
+    // Rows of one place decide together, as in `apply_remove`.
     let mut by_place: Vec<(PathBuf, Vec<&SkillTargetRecord>)> = Vec::new();
     for row in &doomed {
         let place = ownership_key(Path::new(&row.target_path), &mut memo);
@@ -2247,20 +2247,21 @@ fn apply_remove(
         }
     };
 
-    // One path may be claimed by several doomed rows. Their modes must agree
+    // One place may be claimed by several doomed rows, by different paths too. Their modes must agree
     // before anything is deleted: disagreement means we do not actually know
     // what we put there, and for a fix whose whole purpose is preservation,
     // ambiguous evidence has to preserve. (Taking whichever mode happens to
     // match would let a stale `copy` row authorize deleting a user directory
     // that replaced our symlink.)
     let mut candidates: Vec<(&Path, Vec<&SkillTargetRecord>)> = Vec::new();
-    let mut seen: HashMap<&Path, usize> = HashMap::new();
+    let mut seen: HashMap<PathBuf, usize> = HashMap::new();
     for row in &to_delete {
         let path = Path::new(&row.target_path);
-        match seen.get(path) {
+        let place = ownership_key(path, &mut key_memo);
+        match seen.get(&place) {
             Some(index) => candidates[*index].1.push(row),
             None => {
-                seen.insert(path, candidates.len());
+                seen.insert(place, candidates.len());
                 candidates.push((path, vec![row]));
             }
         }
