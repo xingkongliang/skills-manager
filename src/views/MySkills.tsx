@@ -38,7 +38,7 @@ import { useApp } from "../context/AppContext";
 import { useSkillViewMode } from "../hooks/useSkillViewMode";
 import { useMultiSelect } from "../hooks/useMultiSelect";
 import { useGuardedRemoval } from "../hooks/useGuardedRemoval";
-import { alsoReadBy } from "../lib/sharedFolders";
+import { alsoReadBy, readersOf } from "../lib/sharedFolders";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { TagRenameDialog } from "../components/TagRenameDialog";
 import { SkillDetailPanel } from "../components/SkillDetailPanel";
@@ -571,14 +571,13 @@ export function MySkills() {
           toast.success(t("mySkills.targetInstalled", { name: skill.name, agent: displayName }));
           await refreshManagedSkills();
         } else {
-          const others = alsoReadBy([toolKey], tools);
           await attemptRemoval(
-            (force) => api.unsyncSkillFromTool(skill.id, toolKey, force, others.length > 0),
+            (force) => api.unsyncSkillFromTool(skill.id, toolKey, force, readersOf(toolKey, tools)),
             async () => {
               toast.success(t("mySkills.targetUninstalled", { name: skill.name, agent: displayName }));
               await refreshManagedSkills();
             },
-            others
+            alsoReadBy([toolKey], tools)
           );
         }
       } catch (error: unknown) {

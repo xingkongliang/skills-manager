@@ -1038,7 +1038,7 @@ mod tests {
     /// it anyway", given once they have been shown the edited copy.
     const ASKED_UNDEPLOYS: [(&str, Undeploy); 2] = [
         ("toggle off", |store, force| {
-            crate::commands::sync::unsync_skill_from_tool_internal(store, "a", "test_agent", force)
+            crate::commands::sync::remove_skill_from_tool(store, "a", "test_agent", force, &[])
         }),
         ("batch or preset removal", |store, force| {
             scenario_service::apply_skills_to_tools(
