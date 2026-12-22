@@ -4990,8 +4990,8 @@ mod tests {
             .unwrap();
             match cli.command {
                 Commands::Skills(SkillsArgs {
-                    command: SkillsCommand::Check { references, all, force },
-                }) => run_check(&store, &references, all, force)
+                    command: SkillsCommand::Check { references, all, force, offline },
+                }) => run_check(&store, &references, all, force, offline)
                     .map(|reports| reports.into_iter().map(|r| r.name).collect::<Vec<_>>()),
                 Commands::Skills(SkillsArgs {
                     command: SkillsCommand::Update { references, all },
@@ -6338,7 +6338,7 @@ mod tests {
         assert_eq!(json["refreshed"], false);
         assert!(json["error"].is_null());
         assert!(update_outcome(&reports).is_ok());
-        let check = run_check(&store, &[], true, false).unwrap();
+        let check = run_check(&store, &[], true, false, false).unwrap();
         assert_eq!(check[0].update_status, "source_gone");
     }
 
@@ -6436,23 +6436,11 @@ mod tests {
 
     #[test]
     fn check_offline_skips_remote_sources_and_checks_local_skills() {
-        let parsed = Cli::try_parse_from([
-            "skills-manager-cli",
-            "skills",
-            "check",
-            "--all",
-            "--offline",
-        ])
-        .unwrap();
-        match parsed.command {
-            Command::Skills {
-                action: SkillsCommand::Check { all, offline, .. },
-            } => {
-                assert!(all);
-                assert!(offline);
-            }
-            _ => panic!("expected SkillsCommand::Check"),
-        }
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from([&["skills-manager-cli", "skills", "check", "--all"], args].concat())
+        };
+        assert!(parse(&["--offline"]).is_ok());
+        assert!(parse(&["--offline", "--force"]).is_err());
 
         let tmp = tempdir().unwrap();
         let store = SkillStore::new(&tmp.path().join("skills.db")).unwrap();
