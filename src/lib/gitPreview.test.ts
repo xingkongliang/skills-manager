@@ -43,11 +43,11 @@ describe("installedRepos", () => {
     expect(repos[0].installed).toEqual(["skills/a", "skills/b"]);
   });
 
-  it("keeps the branch where a URL can carry one", () => {
+  it("keeps the branch, or leaves the repository out when no URL can carry it", () => {
     expect(installedRepos([from("https://github.com/o/r.git", "a", "dev")])[0].url)
       .toBe("https://github.com/o/r/tree/dev");
-    expect(installedRepos([from("https://gitlab.com/o/r.git", "a", "dev")])[0].url)
-      .toBe("https://gitlab.com/o/r.git");
+    // Would open the default branch instead.
+    expect(installedRepos([from("https://gitlab.com/o/r.git", "a", "dev")])).toEqual([]);
   });
 });
 

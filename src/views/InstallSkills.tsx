@@ -753,10 +753,13 @@ export function InstallSkills() {
     );
     return gitSelections.filter((s) => found.has(s.rel_path));
   }, [gitPreview, gitSelections, gitSearchQuery]);
-  /** Acts on the rows a search leaves: the user cannot see the others change. */
+  /**
+   * Acts on the rows a search leaves: the user cannot see the others change.
+   * Installed ones are ticked by hand only: importing one again can add a copy.
+   */
   const selectShownGitSkills = (selected: boolean) => {
     const shown = new Set(filteredGitSelections.map((s) => s.rel_path));
-    setGitSelections((prev) => prev.map((s) => (shown.has(s.rel_path) ? { ...s, selected } : s)));
+    setGitSelections((prev) => prev.map((s) => (shown.has(s.rel_path) ? { ...s, selected: selected && !s.installed } : s)));
   };
   const gitSelectedCount = gitSelections.filter((s) => s.selected).length;
 

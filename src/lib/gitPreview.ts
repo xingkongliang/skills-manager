@@ -32,15 +32,19 @@ export interface InstalledRepo {
 
 export function installedRepos(skills: ManagedSkill[]): InstalledRepo[] {
   return buildSourceGroups(skills).flatMap((group) => {
-    const from = group.skills.find((s) => s.source_ref_resolved && !s.source_branch)
-      ?? group.skills.find((s) => s.source_ref_resolved);
-    if (group.kind !== "repo" || !group.label || !from) return [];
-    const clone = from.source_ref_resolved!;
-    // Only GitHub's `/tree/` form can carry a branch.
-    const url = from.source_branch && clone.startsWith("https://github.com/")
-      ? `${clone.replace(/\.git$/, "")}/tree/${from.source_branch}`
-      : clone;
-    return [{ label: group.label, url, installed: group.skills.map((s) => s.source_subpath) }];
+    if (group.kind !== "repo" || !group.label) return [];
+    const urls = group.skills.flatMap(({ source_ref_resolved: clone, source_branch: branch }) => {
+      if (!clone) return [];
+      if (!branch) return [{ url: clone, branch }];
+      // Only GitHub's `/tree/` form carries a branch. Any other URL would open the default one.
+      return clone.startsWith("https://github.com/")
+        ? [{ url: `${clone.replace(/\.git$/, "")}/tree/${branch}`, branch }]
+        : [];
+    });
+    const from = urls.find((u) => !u.branch) ?? urls[0];
+    return from
+      ? [{ label: group.label, url: from.url, installed: group.skills.map((s) => s.source_subpath) }]
+      : [];
   });
 }
 
