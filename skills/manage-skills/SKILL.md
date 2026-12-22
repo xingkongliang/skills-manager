@@ -52,7 +52,9 @@ description: Manage the user's shared agent-skill library via skills-manager-cli
 ### When a deployment is refused
 
 A deploy that would overwrite something that is not ours is refused outright —
-nothing at those paths is deleted, and nothing else in the batch is applied.
+nothing at those paths is deleted, and nothing else in the batch is applied
+(`skills sync` is the exception: it deploys the rest, then fails naming the
+paths it left).
 That failure is machine-readable, so report the actual paths rather than the
 sentence:
 
@@ -71,7 +73,6 @@ The project commands, and undeploying a global copy, refuse the same way, with t
 
 | reason | from | what to tell the user |
 |---|---|---|
-| `holds changes the library does not have` | `skills deploy`, `presets deploy`, `skills sync` | the agent's copy was edited after it was deployed, and the deploy would replace it; to get the library's version, they copy out what they want to keep, then you `undeploy --force` and deploy again |
 | `exists and is not this library skill` | `projects deploy` | that directory holds something else; it was left alone and nothing in the batch was written |
 | `skills "…" (…) and "…" (…) would both be written here` | `projects deploy` | two library skills have the same directory name and only one can live there; ask the user which one, then deploy just that one |
 | `has content not in the library (…)` | `projects undeploy` | the project copy may have edits, extra files (`.gitignore`, `.git`, links) or be a link the user made to somewhere else; `projects import` it first, or remove it with `--force` only if they say it can go |
@@ -215,7 +216,9 @@ These commands change real managed deployments without deleting the central-libr
 
 `skills deploy` and `skills undeploy` always require at least one explicit `--agent`, whether the command names one skill or several. `skills status` also reports target rows left by a custom agent that is no longer registered, so stale deployments stay visible and can be cleaned with an explicit undeploy while the row exists.
 
-In copy mode, `skills undeploy` and `presets undeploy` remove a copy only while nobody has edited it: it matches the library, or it is still the version that was deployed. Otherwise the whole command, `--dry-run` included, is refused with `TARGET_CONFLICT` and nothing changes (see the reasons table above). The legacy `presets apply` / `presets deactivate` do not refuse: while removing the old preset's skills they leave such a copy in the agent folder and drop its record. The deploy step of `presets apply` can still stop on that folder afterwards with `TARGET_CONFLICT`.
+In copy mode, a deploy never overwrites a copy that was edited in the agent's folder. It counts as already deployed, the rest of the batch goes ahead, and `skills deploy` / `presets deploy` list its path in `preserved` (omitted when empty). It may still be an old version: tell the user, and only if they want the library's version, let them copy out what they want to keep, then `undeploy --force` and deploy again. `skills sync` leaves such copies too, without listing them.
+
+`skills undeploy` and `presets undeploy` remove a copy only while nobody has edited it: it matches the library, or it is still the version that was deployed. Otherwise the whole command, `--dry-run` included, is refused with `TARGET_CONFLICT` and nothing changes (see the reasons table above). The legacy `presets apply` / `presets deactivate` do not refuse: while removing the old preset's skills they leave such a copy in the agent folder and drop its record. The deploy step of `presets apply` can still stop on that folder afterwards with `TARGET_CONFLICT`, because its record is gone.
 
 ## Legacy sync
 

@@ -1913,25 +1913,25 @@ fn removal_is_safe(
             }
         });
     }
-    // A real copy needs equal hashes *and* nothing the library copy lacks:
-    // the hash skips `.gitignore`, `.git` and links, so equal hashes alone
-    // would let those go with it (#593). An unreadable entry is not proof of
-    // absence, so an error here is unsafe too.
+    // Equal hashes are not enough for a real copy: the hash skips `.gitignore`,
+    // `.git` and links, which would go with it (#593). A copy that cannot be
+    // read is unsafe too.
     sync_status == "in_sync"
         && matched.is_some_and(|managed| {
-            crate::core::removals::removed_paths(
+            sync_engine::copy_is_unedited(
                 Path::new(&variant.path),
                 Path::new(&managed.central_path),
+                &[],
             )
-            .is_ok_and(|extra| extra.is_empty())
+            .unwrap_or(false)
         })
 }
 
 /// Why a copy is not safe to remove. An in-sync copy can only be unsafe
-/// because it holds entries the hash does not see.
+/// because of something the hash does not see.
 fn unsafe_removal_reason(sync_status: &str) -> String {
     if sync_status == "in_sync" {
-        "has content not in the library (files the library copy lacks, such as .gitignore, .git or links)".to_string()
+        "has content not in the library (it differs in something like .gitignore, .git, links or execute bits)".to_string()
     } else {
         format!("has content not in the library (sync status: {sync_status})")
     }
@@ -3266,8 +3266,8 @@ mod project_plan_tests {
     }
 
     /// Equal hashes do not prove a copy holds nothing of its own: the hash
-    /// skips `.gitignore`, `.git` and links (#593). Anything in the copy that
-    /// the library copy lacks makes the removal unsafe.
+    /// skips `.gitignore`, `.git` and links (#593). Any difference there makes
+    /// the removal unsafe.
     #[cfg(unix)]
     #[test]
     fn undeploy_refuses_an_in_sync_copy_holding_entries_the_library_lacks() {
@@ -3275,7 +3275,10 @@ mod project_plan_tests {
         fx.store.set_setting("sync_mode", "copy").unwrap();
         let demo = library_skill(&fx, "s-demo", "demo", "# Demo");
         let copy = fx.repo.join(".claude/skills/demo");
-        let extras: [(&str, fn(&Path)); 3] = [
+        fs::create_dir_all(Path::new(&demo.central_path).join("sub")).unwrap();
+        fs::write(Path::new(&demo.central_path).join("sub/.gitignore"), "*.log\n").unwrap();
+        let extras: [(&str, fn(&Path)); 4] = [
+            ("changed .gitignore", |copy| fs::write(copy.join("sub/.gitignore"), "mine\n").unwrap()),
             (".gitignore", |copy| fs::write(copy.join(".gitignore"), "secrets/\n").unwrap()),
             (".git", |copy| {
                 fs::create_dir_all(copy.join(".git")).unwrap();

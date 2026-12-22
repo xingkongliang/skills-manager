@@ -790,20 +790,6 @@ enum Evidence {
     Unvouched,
 }
 
-impl Evidence {
-    /// What the batch deploy may replace: the user selected these pairs and
-    /// confirmed the batch, so an agreeing row of any agent authorizes
-    /// replacing an unedited copy (`PathEvidence::policy`), and one of a live
-    /// agent a link too.
-    fn batch_mode(&self) -> Option<&str> {
-        match self {
-            Evidence::Own(mode) | Evidence::Borrowed(mode) => Some(mode),
-            Evidence::Dormant(mode) if mode == "copy" => Some(mode),
-            Evidence::Dormant(_) | Evidence::Unvouched => None,
-        }
-    }
-}
-
 impl PathEvidence {
     fn new(store: &SkillStore, rows: &[SkillTargetRecord]) -> Self {
         let live = live_records(store, rows);
@@ -857,30 +843,60 @@ impl PathEvidence {
         }
     }
 
-    /// Authorization for a deployment write: rows claiming this exact path let
-    /// us replace what they recorded (`recorded_mode`, from
-    /// [`PathEvidence::judge`]) unless that is a copy edited since. Otherwise
-    /// we may only write where nothing of the user's would be destroyed (#363).
-    fn policy<'a>(
+    /// What a deploy does with `target`.
+    fn step(&mut self, skill_id: &str, tool: &str, source: &Path, target: &Path) -> DeployStep {
+        match self.judge(skill_id, tool, target) {
+            Evidence::Own(mode) if self.is_edited(&mode, source, target) => DeployStep::Keep,
+            Evidence::Own(mode) => DeployStep::Write(Some(mode)),
+            Evidence::Borrowed(mode) | Evidence::Dormant(mode)
+                if copy_matches_library(&mode, source, target) =>
+            {
+                DeployStep::Adopt(mode)
+            }
+            // A link to the source, or nothing at all, is still written: neither
+            // destroys anything. Anything else is refused, as it always was.
+            Evidence::Borrowed(_) | Evidence::Dormant(_) | Evidence::Unvouched => {
+                DeployStep::Write(None)
+            }
+        }
+    }
+
+    /// [`PathEvidence::step`] in a batch. The user selected these pairs and
+    /// confirmed the batch, so an agreeing row of another agent authorizes
+    /// replacing an unedited copy, and one of a live agent a link too.
+    fn batch_step(
         &mut self,
-        recorded_mode: Option<&'a str>,
+        skill_id: &str,
+        tool: &str,
         source: &Path,
         target: &Path,
-    ) -> sync_engine::ReplacePolicy<'a> {
-        let Some(mode) = recorded_mode else {
-            return sync_engine::ReplacePolicy::NoClobber;
+    ) -> DeployStep {
+        let evidence = self.judge(skill_id, tool, target);
+        let mode = match &evidence {
+            Evidence::Own(mode) | Evidence::Borrowed(mode) => mode,
+            Evidence::Dormant(mode) if mode == "copy" => mode,
+            Evidence::Dormant(_) | Evidence::Unvouched => return DeployStep::Write(None),
         };
+        if !self.is_edited(mode, source, target) {
+            DeployStep::Write(Some(mode.clone()))
+        } else if matches!(evidence, Evidence::Own(_)) {
+            DeployStep::Keep
+        } else {
+            DeployStep::Write(None)
+        }
+    }
+
+    /// Whether the rows naming `target` recorded a copy that was edited since.
+    /// One that cannot be compared counts as edited.
+    fn is_edited(&mut self, mode: &str, source: &Path, target: &Path) -> bool {
         let key = ownership_key(target, &mut self.memo);
         let rows: Vec<&SkillTargetRecord> =
             self.rows.get(&key).into_iter().flatten().map(|(row, _)| row).collect();
-        match sync_engine::is_edited_copy(target, mode, Some(source), &recorded_hashes(&rows)) {
-            Ok(false) => sync_engine::ReplacePolicy::Recorded { mode },
-            Ok(true) => sync_engine::ReplacePolicy::EditedCopy,
-            Err(e) => {
+        sync_engine::is_edited_copy(target, mode, Some(source), &recorded_hashes(&rows))
+            .unwrap_or_else(|e| {
                 log::warn!("Cannot tell whether {} was edited: {e}", target.display());
-                sync_engine::ReplacePolicy::EditedCopy
-            }
-        }
+                true
+            })
     }
 
     fn wrote(&mut self, skill_id: &str, target: &Path, mode: sync_engine::SyncMode) {
@@ -904,7 +920,6 @@ impl PathEvidence {
     }
 }
 
-/// What a deploy outside the batch does with [`PathEvidence::judge`]'s answer.
 enum DeployStep {
     /// Write, replacing only what this recorded mode authorizes (`None`:
     /// nothing of the user's may be destroyed).
@@ -912,22 +927,9 @@ enum DeployStep {
     /// The directory already holds exactly the library's content and another
     /// agent sharing it recorded it: add this agent's row, touch nothing.
     Adopt(String),
-}
-
-fn deploy_step(evidence: Evidence, source: &Path, target: &Path) -> DeployStep {
-    match evidence {
-        Evidence::Own(mode) => DeployStep::Write(Some(mode)),
-        Evidence::Borrowed(mode) | Evidence::Dormant(mode)
-            if copy_matches_library(&mode, source, target) =>
-        {
-            DeployStep::Adopt(mode)
-        }
-        // A link to the source, or nothing at all, is still written: neither
-        // destroys anything. Anything else is refused, as it always was.
-        Evidence::Borrowed(_) | Evidence::Dormant(_) | Evidence::Unvouched => {
-            DeployStep::Write(None)
-        }
-    }
+    /// This agent's own copy, edited since it was deployed. It is there, and
+    /// deploying never overwrites an edit: touch nothing.
+    Keep,
 }
 
 /// Whether a borrowed copy-mode directory holds exactly the library's content,
@@ -972,6 +974,16 @@ fn adopted_target_record(
         synced_at: Some(chrono::Utc::now().timestamp_millis()),
         last_error: None,
         source_hash,
+    }
+}
+
+/// Authorization for a deployment write: a `skill_targets` row claiming this
+/// exact path lets us replace what it recorded, otherwise we may only write
+/// where nothing of the user's would be destroyed (#363).
+fn replace_policy(recorded_mode: Option<&str>) -> sync_engine::ReplacePolicy<'_> {
+    match recorded_mode {
+        Some(mode) => sync_engine::ReplacePolicy::Recorded { mode },
+        None => sync_engine::ReplacePolicy::NoClobber,
     }
 }
 
@@ -1084,8 +1096,9 @@ pub fn sync_desired_targets(
         // This agent's own row is what lets us replace a copy-mode directory;
         // another agent's row on a shared directory only lets us adopt an
         // identical copy. Anything else must be left alone (#363, `PathEvidence`).
-        let recorded_mode = match deploy_step(
-            evidence.judge(&desired.skill_id, &desired.tool, &desired.target),
+        let recorded_mode = match evidence.step(
+            &desired.skill_id,
+            &desired.tool,
             &desired.source,
             &desired.target,
         ) {
@@ -1108,12 +1121,16 @@ pub fn sync_desired_targets(
                 synced_count += 1;
                 continue;
             }
+            DeployStep::Keep => {
+                skipped_count += 1;
+                continue;
+            }
         };
         match sync_engine::sync_skill(
             &desired.source,
             &desired.target,
             desired.mode,
-            evidence.policy(recorded_mode.as_deref(), &desired.source, &desired.target),
+            replace_policy(recorded_mode.as_deref()),
         ) {
             Ok(actual_mode) => {
                 evidence.wrote(&desired.skill_id, &desired.target, actual_mode);
@@ -1194,21 +1211,6 @@ pub fn preflight_scenario_sync_targets(
     let mut evidence = PathEvidence::new(store, &all_targets);
     let mut conflicts = Vec::new();
     for desired in desired_targets {
-        // The real run leaves this one alone, edits included.
-        let own_record = all_targets.iter().find(|row| {
-            row.skill_id == desired.skill_id
-                && row.tool == desired.tool
-                && Path::new(&row.target_path) == desired.target
-        });
-        if recorded_target_is_current(
-            own_record,
-            &desired.source,
-            &desired.target,
-            desired.mode,
-            desired.source_hash.as_deref(),
-        ) {
-            continue;
-        }
         // The real run will find another skill's deployment here even though
         // the disk does not show it yet.
         if evidence.written_by_other_skill(&desired.skill_id, &desired.target) {
@@ -1218,19 +1220,20 @@ pub fn preflight_scenario_sync_targets(
             });
             continue;
         }
-        let recorded_mode = match deploy_step(
-            evidence.judge(&desired.skill_id, &desired.tool, &desired.target),
+        let recorded_mode = match evidence.step(
+            &desired.skill_id,
+            &desired.tool,
             &desired.source,
             &desired.target,
         ) {
             DeployStep::Write(mode) => mode,
-            DeployStep::Adopt(_) => continue,
+            DeployStep::Adopt(_) | DeployStep::Keep => continue,
         };
         match sync_engine::preflight_replace(
             &desired.source,
             &desired.target,
             desired.mode,
-            evidence.policy(recorded_mode.as_deref(), &desired.source, &desired.target),
+            replace_policy(recorded_mode.as_deref()),
         ) {
             Ok(()) => evidence.wrote(&desired.skill_id, &desired.target, desired.mode),
             Err(error) => match error.downcast_ref::<sync_engine::ReplaceRefused>() {
@@ -1464,11 +1467,7 @@ pub fn deploy_skill_to_enabled_agents(
         }
         // As in `sync_desired_targets`: another agent sharing this
         // skills directory may hold a row that lets us adopt it.
-        let recorded_mode = match deploy_step(
-            evidence.judge(skill_id, &adapter.key, &target),
-            &source,
-            &target,
-        ) {
+        let recorded_mode = match evidence.step(skill_id, &adapter.key, &source, &target) {
             DeployStep::Write(mode) => mode,
             DeployStep::Adopt(mode) => {
                 let record = adopted_target_record(
@@ -1485,12 +1484,13 @@ pub fn deploy_skill_to_enabled_agents(
                 recorded.added(&target, skill_id, &adapter.key);
                 continue;
             }
+            DeployStep::Keep => continue,
         };
         match sync_engine::sync_skill(
             &source,
             &target,
             mode,
-            evidence.policy(recorded_mode.as_deref(), &source, &target),
+            replace_policy(recorded_mode.as_deref()),
         ) {
             Ok(actual_mode) => {
                 evidence.wrote(skill_id, &target, actual_mode);
@@ -1690,12 +1690,11 @@ pub fn sync_single_skill_to_tool(
     // Another agent sharing this skills directory may hold the only row for
     // the path (`PathEvidence`). That row lets this agent adopt an identical
     // copy, not replace one.
-    let all_targets = store.get_all_targets().map_err(AppError::db)?;
-    let mut evidence = PathEvidence::new(store, &all_targets);
     let step = match intent {
         DeployIntent::AdoptExisting(_) => DeployStep::Write(None),
         DeployIntent::Managed => {
-            deploy_step(evidence.judge(skill_id, tool, &target), &source, &target)
+            let all_targets = store.get_all_targets().map_err(AppError::db)?;
+            PathEvidence::new(store, &all_targets).step(skill_id, tool, &source, &target)
         }
     };
     let recorded_mode = match step {
@@ -1705,6 +1704,7 @@ pub fn sync_single_skill_to_tool(
                 adopted_target_record(skill_id, tool, &target, mode, skill.content_hash.clone());
             return store.insert_target(&record).map_err(AppError::db);
         }
+        DeployStep::Keep => return Ok(()),
     };
     if matches!(intent, DeployIntent::AdoptExisting(_)) {
         // The directory at `target` may still be the import source of the very
@@ -1729,7 +1729,7 @@ pub fn sync_single_skill_to_tool(
     }
     let policy = match intent {
         DeployIntent::AdoptExisting(_) => sync_engine::ReplacePolicy::UserConfirmed,
-        DeployIntent::Managed => evidence.policy(recorded_mode.as_deref(), &source, &target),
+        DeployIntent::Managed => replace_policy(recorded_mode.as_deref()),
     };
     let actual_mode = sync_engine::sync_skill(&source, &target, mode, policy).map_err(AppError::io)?;
 
@@ -1906,33 +1906,21 @@ fn apply_add(
     // Shared skills directories: a row of another agent on the same path
     // vouches for it, see `PathEvidence`.
     let mut evidence = PathEvidence::new(store, &existing_targets);
-    // A pair that already is what the batch would write is left alone, so
-    // nothing there is at stake, edits included.
-    let is_current = |pair: &PlannedPair| {
-        let own_record = existing_targets.iter().find(|row| {
-            row.skill_id == pair.skill.id
-                && row.tool == pair.tool_key
-                && Path::new(&row.target_path) == pair.target
-        });
-        recorded_target_is_current(
-            own_record,
-            &pair.source,
-            &pair.target,
-            pair.mode,
-            pair.skill.content_hash.as_deref(),
-        )
-    };
     let mut preflighted: HashSet<&Path> = HashSet::new();
     for pair in &plan {
-        if is_current(pair) || !preflighted.insert(pair.target.as_path()) {
+        if !preflighted.insert(pair.target.as_path()) {
             continue;
         }
-        let recorded = evidence.judge(&pair.skill.id, &pair.tool_key, &pair.target);
+        let DeployStep::Write(recorded_mode) =
+            evidence.batch_step(&pair.skill.id, &pair.tool_key, &pair.source, &pair.target)
+        else {
+            continue;
+        };
         if let Err(e) = sync_engine::preflight_replace(
             &pair.source,
             &pair.target,
             pair.mode,
-            evidence.policy(recorded.batch_mode(), &pair.source, &pair.target),
+            replace_policy(recorded_mode.as_deref()),
         ) {
             // Keep the refusal's own path and reason: the caller may be an
             // agent that has to name the directory in the way and offer the
@@ -1989,16 +1977,34 @@ fn apply_add(
         // Several tools can resolve to one skills directory, so two pairs of
         // this batch may write the same path. What this batch just wrote there
         // is not this pair's record, so it must not be skipped as current.
-        if !evidence.has_written(target) && is_current(pair) {
+        if !evidence.has_written(target) {
+            let own_record = existing_targets.iter().find(|row| {
+                row.skill_id == *skill_id
+                    && row.tool == *tool_key
+                    && Path::new(&row.target_path) == target
+            });
+            if recorded_target_is_current(
+                own_record,
+                source,
+                target,
+                *mode,
+                skill.content_hash.as_deref(),
+            ) {
+                left += 1;
+                continue;
+            }
+        }
+        let DeployStep::Write(recorded_mode) =
+            evidence.batch_step(skill_id, tool_key, source, target)
+        else {
             left += 1;
             continue;
-        }
-        let recorded = evidence.judge(skill_id, tool_key, target);
+        };
         match sync_engine::sync_skill(
             source,
             target,
             *mode,
-            evidence.policy(recorded.batch_mode(), source, target),
+            replace_policy(recorded_mode.as_deref()),
         ) {
             Ok(actual_mode) => {
                 evidence.wrote(skill_id, target, actual_mode);

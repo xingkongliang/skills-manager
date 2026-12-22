@@ -97,8 +97,10 @@ enum EmitAction {
     /// when a user/external edit lands within the mute window (the whole point
     /// of the mute is to hide OUR writes, not theirs).
     Defer,
-    /// Nothing to forward (irrelevant event, our own write echo, or debounce
-    /// coalesces it into an emit that already happened).
+    /// Too soon after the last emit for another one. The tray still refreshes:
+    /// it has its own debounce, which ends after the last change of a burst.
+    Coalesce,
+    /// Nothing to forward (irrelevant event, or our own write echo).
     Skip,
 }
 
@@ -116,7 +118,7 @@ fn decide_emit(relevant: bool, mute: MuteVerdict, debounced: bool) -> EmitAction
         MuteVerdict::Foreign => EmitAction::Defer,
         MuteVerdict::Live => {
             if debounced {
-                EmitAction::Skip
+                EmitAction::Coalesce
             } else {
                 EmitAction::Emit
             }
@@ -330,6 +332,7 @@ pub fn start_file_watcher<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: Ar
                 ) {
                     EmitAction::Emit => emit_now(&mut last_emit),
                     EmitAction::Defer => pending_emit = true,
+                    EmitAction::Coalesce => crate::schedule_tray_refresh(&app),
                     EmitAction::Skip => {}
                 }
                 last_sync = Instant::now();
@@ -356,6 +359,7 @@ pub fn start_file_watcher<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: Ar
                     ) {
                         EmitAction::Emit => emit_now(&mut last_emit),
                         EmitAction::Defer => pending_emit = true,
+                        EmitAction::Coalesce => crate::schedule_tray_refresh(&app),
                         EmitAction::Skip => {}
                     }
                 }
@@ -411,7 +415,10 @@ mod tests {
             decide_emit(true, MuteVerdict::Live, false),
             EmitAction::Emit
         );
-        assert_eq!(decide_emit(true, MuteVerdict::Live, true), EmitAction::Skip);
+        assert_eq!(
+            decide_emit(true, MuteVerdict::Live, true),
+            EmitAction::Coalesce
+        );
         // Irrelevant events never emit or defer, muted or not.
         assert_eq!(
             decide_emit(false, MuteVerdict::Foreign, false),

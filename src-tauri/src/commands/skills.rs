@@ -110,6 +110,8 @@ pub(crate) fn unedited_copies(
     let targets = store
         .get_targets_for_skill(&skill.id)
         .map_err(AppError::db)?;
+    // Agents sharing a folder have a row each, and an old row may lack the hash.
+    let hashes = scenario_service::recorded_hashes(&targets.iter().collect::<Vec<_>>());
     Ok(targets
         .iter()
         .filter(|target| {
@@ -118,7 +120,7 @@ pub(crate) fn unedited_copies(
                     Path::new(&target.target_path),
                     &target.mode,
                     Some(Path::new(&skill.central_path)),
-                    &scenario_service::recorded_hashes(&[target]),
+                    &hashes,
                 )
                 .unwrap_or_else(|e| {
                     log::warn!("Cannot compare {}: {e}", target.target_path);
@@ -2900,8 +2902,7 @@ pub fn set_git_source_internal(
         // central copy for a metadata-only change, and `installer` does not
         // copy exactly the set of files `content_hash` covers, so the rewrite
         // could alter files while still reporting `content_changed: false`.
-        let unedited = unedited_copies(store, &skill)?;
-        let description = if content_changed {
+        let staged = if content_changed {
             let staged_path = staged_path_for(&skill.central_path)?;
             let install_result =
                 installer::install_skill_dir_to_destination(&skill_dir, &skill.name, &staged_path)
@@ -2909,10 +2910,17 @@ pub fn set_git_source_internal(
                         let _ = std::fs::remove_dir_all(&staged_path);
                     })
                     .map_err(AppError::io)?;
-            swap_skill_directory(&staged_path, Path::new(&skill.central_path))?;
-            install_result.description
+            Some((staged_path, install_result.description))
         } else {
-            skill.description.clone()
+            None
+        };
+        let unedited = unedited_copies(store, &skill)?;
+        let description = match staged {
+            Some((staged_path, description)) => {
+                swap_skill_directory(&staged_path, Path::new(&skill.central_path))?;
+                description
+            }
+            None => skill.description.clone(),
         };
 
         store
@@ -4232,6 +4240,63 @@ mod tests {
         assert!(!copy.join("old.md").exists());
     }
 
+    /// Two agents share the folder, and one row is from before hashes were
+    /// recorded. That row kept naming the copy the other had just refreshed.
+    #[test]
+    fn an_update_refreshes_a_shared_copy_whatever_row_has_its_hash() {
+        let repo = test_repo();
+        let store = &repo.store;
+        let (source, _, copy) = copy_deployed_from_a_local_source(&repo);
+        point_agent_at(store, "codex", copy.parent().unwrap());
+        let row = store.get_targets_for_skill("skill-1").unwrap().remove(0);
+        store
+            .insert_target(&SkillTargetRecord {
+                id: "old-row".to_string(),
+                tool: "codex".to_string(),
+                source_hash: None,
+                ..row
+            })
+            .unwrap();
+        // The library no longer has the deployed version to compare with.
+        fs::write(repo_central(store).join("SKILL.md"), "changed in the library").unwrap();
+
+        let result = update_to_v2(&repo, &source);
+
+        assert!(result.kept_copies.is_empty(), "{:?}", result.kept_copies);
+        assert!(fs::read_to_string(copy.join("SKILL.md")).unwrap().ends_with("v2"));
+    }
+
+    fn repo_central(store: &SkillStore) -> PathBuf {
+        PathBuf::from(store.get_skill_by_id("skill-1").unwrap().unwrap().central_path)
+    }
+
+    /// An agent folder linked to another library skill holds that skill, not a
+    /// copy of this one, even when its content is a version we deployed.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_replaced_by_a_link_to_another_library_skill_is_not_ours() {
+        let repo = test_repo();
+        let store = &repo.store;
+        let (_, central, copy) = copy_deployed_from_a_local_source(&repo);
+        // The agent's folder now *is* the library, where the skill's own
+        // directory has moved on and a sibling holds the deployed version.
+        let sibling = write_skill_dir("sibling");
+        fs::remove_dir_all(&sibling).unwrap();
+        fs::rename(&copy, &sibling).unwrap();
+        fs::write(central.join("SKILL.md"), "v2").unwrap();
+        let row = store.get_targets_for_skill("skill-1").unwrap().remove(0);
+        let hash = row.source_hash.clone().unwrap();
+        let alias = repo._tmp.path().join("alias");
+        std::os::unix::fs::symlink(sibling.parent().unwrap(), &alias).unwrap();
+
+        assert!(!sync_engine::copy_is_unedited(
+            &alias.join("sibling"),
+            &central,
+            &[hash.as_str()]
+        )
+        .unwrap());
+    }
+
     /// An edit to a file the new version also has was overwritten without a
     /// word; a file only in the copy blocked the whole update instead. Both
     /// now leave the copy alone, update the library and say so.
@@ -4270,7 +4335,8 @@ mod tests {
 
     /// The agent was disabled during the update, so its copy is a version
     /// behind. Nobody edited it: it can be redeployed and removed without
-    /// `--force`. An edit to it is refused by both.
+    /// `--force`. Edited, it stays as it is: undeploying is refused, and
+    /// deploying counts it as already there instead of failing the batch.
     #[test]
     fn an_old_copy_is_ours_until_someone_edits_it() {
         use crate::core::tool_service::set_disabled_tools;
@@ -4308,13 +4374,11 @@ mod tests {
                         DeployIntent::Managed,
                     )
                 };
-                assert_eq!(deployed.is_err(), edited, "batch {batch}: {deployed:?}");
+                deployed.unwrap();
                 let text = fs::read_to_string(copy.join("SKILL.md")).unwrap();
                 assert_eq!(text.ends_with("v2"), !edited, "batch {batch}");
                 if edited {
                     assert_eq!(fs::read_to_string(copy.join("old.md")).unwrap(), "my edit");
-                    let message = deployed.unwrap_err().message;
-                    assert!(message.contains("holds changes"), "{message}");
                 }
             }
         }

@@ -575,8 +575,9 @@ struct SkillDeploymentReport {
     changed_pairs: usize,
     skills: Vec<String>,
     /// Paths left in place: they no longer match the deployment we recorded —
-    /// someone else's content now lives there (#363) — or a deploy moved the
-    /// skill to the agent's new directory and the old copy or link stays (#718).
+    /// someone else's content now lives there (#363), or the copy was edited —
+    /// or a deploy moved the skill to the agent's new directory and the old
+    /// copy or link stays (#718).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     preserved: Vec<String>,
 }
@@ -1575,6 +1576,23 @@ fn verify_deployment_state(
                             ));
                         } else {
                             succeeded.insert((skill_id.clone(), agent_key.clone()));
+                            // A deploy leaves an edited copy as it is, which
+                            // may be an old version: say so.
+                            let rows: Vec<_> = current_targets
+                                .iter()
+                                .filter(|row| row.target_path == target.target_path)
+                                .collect();
+                            if !preserved.contains(&target.target_path)
+                                && sync_engine::is_edited_copy(
+                                    Path::new(&target.target_path),
+                                    &target.mode,
+                                    scenario_service::library_source(store, skill_id).as_deref(),
+                                    &scenario_service::recorded_hashes(&rows),
+                                )
+                                .unwrap_or(true)
+                            {
+                                preserved.push(target.target_path.clone());
+                            }
                         }
                         // A deployment moved to the agent's new directory
                         // leaves the old one on disk: it may hold edits, and
@@ -5020,6 +5038,33 @@ mod tests {
         assert_eq!(PathBuf::from(&targets[0].target_path), new_root.join("demo"));
 
         assert_eq!(deploy(false).changed_pairs, 0, "nothing left to do");
+    }
+
+    /// A deploy leaves an edited copy as it is, so it may still hold an old
+    /// version. The report names it, or "ok" would read as "up to date".
+    #[test]
+    fn a_deploy_names_the_edited_copy_it_left_alone() {
+        let tmp = tempdir().unwrap();
+        let (store, root) = sync_mode_fixture(tmp.path(), "copy");
+        let deploy = || {
+            run_skill_deployment(
+                &store,
+                &["demo".to_string()],
+                &["test_agent".to_string()],
+                true,
+                false,
+                false,
+            )
+            .unwrap()
+        };
+        assert!(deploy().preserved.is_empty());
+        fs::write(root.join("demo/notes.md"), "user edit").unwrap();
+
+        let report = deploy();
+
+        assert_eq!(report.changed_pairs, 0);
+        assert_eq!(report.preserved, [root.join("demo").to_string_lossy()]);
+        assert_eq!(fs::read_to_string(root.join("demo/notes.md")).unwrap(), "user edit");
     }
 
     /// A folder deleted by hand was still listed as deployed, and deploying it

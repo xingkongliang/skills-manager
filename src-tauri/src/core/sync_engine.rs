@@ -122,10 +122,6 @@ pub enum ReplacePolicy<'a> {
     /// recorded mode: a row saying `symlink` must never authorize deleting a
     /// real directory that replaced our link.
     Recorded { mode: &'a str },
-    /// The caller's row vouches for a copy, but the copy was edited since
-    /// ([`is_edited_copy`]). Replaces no more than `NoClobber`; it differs in
-    /// what the user is told.
-    EditedCopy,
     /// Explicit user intent: adopt an existing directory into the library,
     /// `--force`, or "update this copy from center".
     UserConfirmed,
@@ -139,7 +135,7 @@ impl ReplacePolicy<'_> {
             // Nothing to lose either way.
             TargetState::Absent | TargetState::LinkToSource => true,
             TargetState::ForeignLink => match self {
-                ReplacePolicy::NoClobber | ReplacePolicy::EditedCopy => false,
+                ReplacePolicy::NoClobber => false,
                 // Our own link can dangle after the library moves, so a
                 // symlink row still authorizes replacing a link. A copy row
                 // does not: something turned our directory into a link.
@@ -147,7 +143,7 @@ impl ReplacePolicy<'_> {
                 ReplacePolicy::UserConfirmed => true,
             },
             TargetState::RealDir => match self {
-                ReplacePolicy::NoClobber | ReplacePolicy::EditedCopy => false,
+                ReplacePolicy::NoClobber => false,
                 ReplacePolicy::Recorded { mode } => *mode == "copy",
                 ReplacePolicy::UserConfirmed => true,
             },
@@ -160,7 +156,6 @@ impl ReplacePolicy<'_> {
         match self {
             ReplacePolicy::NoClobber => "is not managed by Skills Manager",
             ReplacePolicy::Recorded { .. } => "does not match its recorded deployment",
-            ReplacePolicy::EditedCopy => "holds changes the library does not have",
             ReplacePolicy::UserConfirmed => "cannot be replaced",
         }
     }
@@ -525,30 +520,6 @@ pub fn remove_recorded_target(target: &Path, recorded_mode: &str) -> Result<bool
     Ok(true)
 }
 
-/// Row-driven removal for cleanup paths: remove only while the disk still
-/// matches the record, and report a preserved replacement instead of falling
-/// back to [`remove_target`]. Every caller that deletes what a `skill_targets`
-/// row points at should go through here (or [`remove_recorded_target`]) — a
-/// row is a statement about the past, never proof that whatever is on disk is
-/// ours (#363 expectation 5, #435).
-pub fn remove_recorded_target_or_warn(target: &Path, recorded_mode: &str) -> bool {
-    match remove_recorded_target(target, recorded_mode) {
-        Ok(true) => true,
-        Ok(false) => {
-            log::warn!(
-                "Preserving {}: no longer matches its recorded {recorded_mode} deployment; \
-                 removing the record only",
-                target.display()
-            );
-            false
-        }
-        Err(e) => {
-            log::warn!("Failed to remove sync target {}: {e}", target.display());
-            false
-        }
-    }
-}
-
 /// Whether what is at `target` is still consistent with a deployment recorded
 /// as `recorded_mode`. `false` means something else took the path over, which
 /// is why an undeploy may leave a path behind on purpose.
@@ -705,18 +676,16 @@ pub fn remove_recorded_deployment_or_warn(
 /// themselves (`__pycache__`, `.DS_Store`) do not. An unreadable entry is an
 /// error.
 ///
-/// Never `true` when the comparison could be with the copy itself: `target`
-/// and `source` overlap (an agent folder linked into the library), or a link
+/// Never `true` when the comparison could be with the copy itself: `target` is
+/// a library directory (an agent folder linked into the library), or a link
 /// in the source points into `target`. A link to a directory in the source
 /// counts as an edit too, since the copy cannot have come from it.
 pub fn copy_is_unedited(target: &Path, source: &Path, recorded_hashes: &[&str]) -> Result<bool> {
-    if source.try_exists()? {
-        if overlaps(target, source)? {
-            return Ok(false);
-        }
-        if copy_matches(target, source, &target.canonicalize()?)? {
-            return Ok(true);
-        }
+    if is_library_dir(target, "copy", Some(source))? {
+        return Ok(false);
+    }
+    if source.try_exists()? && copy_matches(target, source, &target.canonicalize()?)? {
+        return Ok(true);
     }
     Ok(!recorded_hashes.is_empty()
         && recorded_hashes.contains(&content_hash::hash_directory_strict(target)?.as_str())
@@ -726,6 +695,17 @@ pub fn copy_is_unedited(target: &Path, source: &Path, recorded_hashes: &[&str]) 
 /// Whether everything in `target` that the content hash does not see is as in
 /// `source`. An empty directory is no loss, so it is not looked at.
 fn unhashed_entries_match(target: &Path, source: &Path) -> Result<bool> {
+    // Deleting a `.gitignore` is an edit too, and the hash does not show it.
+    if source.try_exists()? {
+        for entry in walkdir::WalkDir::new(source).min_depth(1) {
+            let entry = entry?;
+            if entry.file_name() == ".gitignore"
+                && !target.join(entry.path().strip_prefix(source)?).try_exists()?
+            {
+                return Ok(false);
+            }
+        }
+    }
     let entries = walkdir::WalkDir::new(target)
         .min_depth(1)
         .into_iter()
@@ -739,7 +719,7 @@ fn unhashed_entries_match(target: &Path, source: &Path) -> Result<bool> {
         if entry.file_name() == ".gitignore" {
             let library = source.join(entry.path().strip_prefix(target)?);
             if !kind.is_file()
-                || !library.is_file()
+                || !std::fs::symlink_metadata(&library).is_ok_and(|meta| meta.is_file())
                 || std::fs::read(entry.path())? != std::fs::read(&library)?
             {
                 return Ok(false);
@@ -1403,12 +1383,15 @@ mod tests {
     #[test]
     fn any_edit_makes_a_copy_edited() {
         type Edit = fn(&Path);
-        let edits: [(&str, Edit); 6] = [
+        let edits: [(&str, Edit); 7] = [
             ("changed SKILL.md", |t| {
                 fs::write(t.join("SKILL.md"), "mine").unwrap()
             }),
             ("changed .gitignore", |t| {
                 fs::write(t.join(".gitignore"), "*.tmp\n").unwrap()
+            }),
+            ("removed .gitignore", |t| {
+                fs::remove_file(t.join(".gitignore")).unwrap()
             }),
             ("added a file", |t| {
                 fs::write(t.join("notes.md"), "mine").unwrap()
