@@ -73,3 +73,21 @@ it("does not carry the picked agents over to another project", async () => {
   await press(node, "Docs");
   expect(sentTo()).toEqual(["claude_code", "codex", "cursor"]);
 });
+
+it("does not widen to the other agents when the picked one is turned off", async () => {
+  const node = await open();
+  await press(node, "codex");
+  mocks.invoke.mockImplementation(async (cmd: string) =>
+    cmd === "get_project_agent_targets"
+      ? targets.map((target) => target.key === "codex" ? { ...target, enabled: false } : target)
+      : cmd === "get_settings" ? null : []);
+  for (const id of ["two", "one"]) { // away and back, which asks for the agents again
+    route.id = id;
+    await open();
+  }
+  expect(button(node, "codex")).toBeUndefined();
+  expect(button(node, "Docs")).toBeUndefined();
+  await press(node, "globalWorkspace.allAgents");
+  await press(node, "Docs");
+  expect(sentTo()).toEqual(["claude_code", "cursor"]);
+});

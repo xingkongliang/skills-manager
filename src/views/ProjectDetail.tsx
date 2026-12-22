@@ -432,13 +432,15 @@ export function ProjectDetail() {
     return selectedExportAgents.flatMap((key) => exportTargets.find((target) => target.key === key) ?? []);
   }, [exportTargets, projectAgentTargets, selectedExportAgents]);
   const pickedPresetAgents = useMemo(
-    () => presetAgentPick.projectId === id
-      ? presetAgentPick.keys.filter((key) => presetAgentOptions.some((agent) => agent.key === key))
-      : [],
-    [id, presetAgentOptions, presetAgentPick]
+    () => presetAgentPick.projectId === id ? presetAgentPick.keys : [],
+    [id, presetAgentPick]
   );
+  // An agent that was picked and then turned off leaves nothing to act on,
+  // never all the others.
   const presetBarAgentKeys = useMemo(
-    () => pickedPresetAgents.length > 0 ? pickedPresetAgents : presetAgentOptions.map((agent) => agent.key),
+    () => presetAgentOptions
+      .map((agent) => agent.key)
+      .filter((key) => pickedPresetAgents.length === 0 || pickedPresetAgents.includes(key)),
     [pickedPresetAgents, presetAgentOptions]
   );
 
@@ -1155,7 +1157,7 @@ export function ProjectDetail() {
         )}
 
         {/* Preset bar */}
-        {presets.some((preset) => preset.skill_count > 0) && presetAgentOptions.length > 1 && (
+        {presets.some((preset) => preset.skill_count > 0) && (presetAgentOptions.length > 1 || pickedPresetAgents.length > 0) && (
           <PresetAgentPicker
             agents={presetAgentOptions}
             selected={pickedPresetAgents}
