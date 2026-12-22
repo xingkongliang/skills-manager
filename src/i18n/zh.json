@@ -1018,6 +1018,7 @@
     "searchCenterSkills": "搜索中央仓库中的 Skills...",
     "targetAgent": "目标 Agent",
     "targetAgents": "目标 Agents",
+    "presetAgents": "Preset 用于",
     "selectTargetAgents": "请至少选择一个目标 Agent",
     "agentPickerHint": "默认仅展开设置中已启用的 Agent",
     "saveDefaultAgents": "保存为默认",
