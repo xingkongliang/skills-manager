@@ -67,3 +67,17 @@ it("selects and clears only the skills a search leaves", async () => {
   await type(names()[1], "renamed");
   expect(await imported()).toEqual(["beta", "renamed"]);
 });
+
+it("offers what is missing from a repository installed from before", async () => {
+  app.managedSkills = [{
+    id: "1", name: "alpha", source_type: "git", source_subpath: "skills/alpha", source_branch: null,
+    source_ref: "https://me:secret@host.example/o/r.git", source_ref_resolved: "https://me:secret@host.example/o/r.git",
+  }];
+  await open();
+  expect(node.innerHTML).not.toContain("secret");
+  await press("host.example/o/r 1");
+  expect(mocks.invoke).toHaveBeenCalledWith("preview_git_install", { repoUrl: "https://me:secret@host.example/o/r.git" });
+  expect(names().map((input) => input.value)).toEqual(["beta", "beta-two", "alpha"]);
+  expect(node.innerHTML).not.toContain("secret");
+  expect(await imported()).toEqual(["beta", "beta-two"]);
+});
