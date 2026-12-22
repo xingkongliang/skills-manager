@@ -399,8 +399,13 @@ mod tests {
         fs::create_dir_all(&copy).unwrap();
         fs::write(copy.join("SKILL.md"), "# Edited").unwrap();
 
+        let files_read = || super::content_hash::FILES_READ.with(|count| count.get());
+        let before = files_read();
+        let skills = read_project_skills(&project, &configs);
+        assert_eq!(files_read() - before, 2, "one library file, one edited copy");
+
         let hash = |dir: &std::path::Path| Some(super::content_hash::hash_directory(dir).unwrap());
-        let mut found: Vec<_> = read_project_skills(&project, &configs)
+        let mut found: Vec<_> = skills
             .into_iter()
             .map(|skill| (skill.agent, skill.content_hash))
             .collect();

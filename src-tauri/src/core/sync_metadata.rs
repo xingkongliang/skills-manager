@@ -679,8 +679,11 @@ fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let bytes = canonical_json_bytes(value)?;
     // Every change to one skill passes all of them through here. Writing the
     // unchanged ones too costs two syncs each, and the watcher reports every
-    // write as a change to the library (#765).
-    if fs::read(path).is_ok_and(|current| current == bytes) {
+    // write as a change to the library (#765). A link is replaced even so:
+    // reading the metadata back passes over links.
+    if fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+        && fs::read(path).is_ok_and(|current| current == bytes)
+    {
         return Ok(());
     }
     let tmp = path.with_extension(format!("json.tmp.{}", uuid::Uuid::now_v7()));
@@ -1169,6 +1172,21 @@ mod tests {
             .collect();
         assert_eq!(written, ["s1.json"]);
         assert!(files.len() > 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_record_is_replaced_by_a_file() {
+        let repo = test_repo();
+        stamped_skill(&repo, "s1");
+        write_all_from_db(&repo.store).unwrap();
+        let record = metadata_dir().join("skills").join("s1.json");
+        let elsewhere = repo._tmp.path().join("elsewhere.json");
+        fs::rename(&record, &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &record).unwrap();
+
+        write_all_from_db(&repo.store).unwrap();
+        assert!(fs::symlink_metadata(&record).unwrap().is_file());
     }
 
     /// #623: an unchanged skill is not read again on the next launch.
