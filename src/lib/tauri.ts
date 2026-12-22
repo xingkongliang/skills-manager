@@ -786,8 +786,6 @@ export const gitBackupRestoreVersion = (tag: string) =>
 
 export const getPresets = () => invoke<Preset[]>("get_presets");
 
-export const getActivePreset = () =>
-  invoke<Preset | null>("get_active_preset");
 
 export const createPreset = (name: string, description?: string, icon?: string) =>
   invoke<Preset>("create_preset", {

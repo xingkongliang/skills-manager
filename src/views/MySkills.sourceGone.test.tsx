@@ -25,7 +25,7 @@ vi.mock("../context/AppContext", () => {
   const managedSkills = [fixture.skill];
   return {
     useApp: () => ({
-      managedSkills, tools: [], projects: [], viewedPreset: null, activePreset: null,
+      managedSkills, tools: [], projects: [], presets: [],
       refreshManagedSkills: fixture.refresh, refreshPresets: fixture.refresh, refreshTools: fixture.refresh,
       refreshProjects: fixture.refresh, detailSkillId: null,
     }),

@@ -258,7 +258,6 @@
     "noMatch": "현재 검색이나 필터에 맞는 스킬이 없습니다",
     "clearFilters": "필터 지우기",
     "noPreset": "지금 쓸 수 있는 프리셋이 없습니다",
-    "currentPresetFallback": "현재 프리셋",
     "presetCount": "프리셋 {{count}}개",
     "syncCoverage": "동기화 범위",
     "syncSummary": "{{total}}개 중 {{synced}}개 동기화",

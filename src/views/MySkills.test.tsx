@@ -2,7 +2,7 @@
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mount, cleanup } from "../test-utils/mount";
-import type { ManagedSkill } from "../lib/tauri";
+import type { ManagedSkill, Preset } from "../lib/tauri";
 import { MySkills } from "./MySkills";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), openDetail: vi.fn() }));
@@ -20,8 +20,9 @@ const skills: ManagedSkill[] = ["alpha", "beta"].map((id) => ({
   enabled: true, created_at: 0, updated_at: 0, status: "ok", targets: [],
   preset_ids: ["preset"], tags: [], note: "",
 }));
+const preset = { id: "preset", name: "Test", skill_count: 2 } as Preset;
 const app = {
-  viewedPreset: { id: "preset", name: "Test" }, activePreset: { id: "preset" },
+  presets: [preset],
   managedSkills: skills, tools: [], projects: [], detailSkillId: null,
   openSkillDetailById: mocks.openDetail, closeSkillDetail: vi.fn(),
   refreshPresets: vi.fn(), refreshManagedSkills: vi.fn(), refreshTools: vi.fn(), refreshProjects: vi.fn(),
@@ -38,7 +39,7 @@ afterEach(() => { cleanup(); localStorage.clear(); vi.restoreAllMocks(); });
 
 async function render(mode: "grid" | "list") {
   localStorage.setItem("skills-manager.skillViewMode", mode);
-  const node = mount(<MySkills />);
+  const node = mount(<MySkills preset={preset} />);
   await act(async () => {});
   return node;
 }
