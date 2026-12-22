@@ -107,7 +107,8 @@ enum ToolsCommand {
     /// Every known agent: key, folder, whether it is installed and enabled
     ///
     /// `key` is what --agent takes. `read_by` names the other agents that read
-    /// the same folder.
+    /// the same folder. `also_reads` lists the other folders this agent reads;
+    /// nothing is deployed into them.
     List,
     /// Make agents available again. Deploys nothing
     Enable {

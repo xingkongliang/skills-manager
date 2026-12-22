@@ -49,6 +49,28 @@ fn read_agent_local_skills(
     )
 }
 
+/// The skills `adapter` also reads from folders other than its own (#696).
+/// `shared_from` names the folder; the page shows them read-only.
+fn read_shared_skills(
+    adapter: &tool_adapters::ToolAdapter,
+) -> Vec<project_scanner::ProjectSkillInfo> {
+    let mut shared = Vec::new();
+    for dir in adapter.also_reads() {
+        let folder = dir.to_string_lossy().to_string();
+        for mut skill in project_scanner::read_linked_workspace_skills(
+            &dir,
+            None,
+            &adapter.key,
+            &adapter.display_name,
+            adapter.recursive_scan,
+        ) {
+            skill.shared_from = Some(folder.clone());
+            shared.push(skill);
+        }
+    }
+    shared
+}
+
 fn enrich_center_status(
     mut skills: Vec<project_scanner::ProjectSkillInfo>,
     all_managed: &[SkillRecord],
@@ -147,7 +169,8 @@ pub async fn get_global_local_skills(
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let adapter = adapter_for_agent(&store, &agent)?;
-        let skills = read_agent_local_skills(&adapter);
+        let mut skills = read_agent_local_skills(&adapter);
+        skills.extend(read_shared_skills(&adapter));
         let all_managed = store.get_all_skills().map_err(AppError::db)?;
         let all_targets = store.get_all_targets().map_err(AppError::db)?;
         let tags_map = store.get_tags_map().unwrap_or_default();
@@ -685,7 +708,8 @@ fn delete_agent_local_skill(
 mod tests {
     use super::{
         backfill_stranded_agent_targets, enrich_center_status,
-        import_agent_local_skill_to_center, update_agent_local_skill_from_center,
+        import_agent_local_skill_to_center, read_shared_skills,
+        update_agent_local_skill_from_center,
     };
     use crate::core::content_hash;
     use crate::core::project_scanner::ProjectSkillInfo;
@@ -916,6 +940,43 @@ mod tests {
     }
 
     #[test]
+    fn skills_from_other_folders_name_their_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let own_dir = tmp.path().join("own");
+        let shared_dir = tmp.path().join("shared");
+        for (dir, name) in [(&own_dir, "alpha"), (&shared_dir, "beta")] {
+            let skill = dir.join(name);
+            std::fs::create_dir_all(&skill).unwrap();
+            std::fs::write(skill.join("SKILL.md"), format!("---\nname: {name}\n---\n")).unwrap();
+        }
+        let path = |dir: &std::path::Path| dir.to_string_lossy().to_string();
+        let adapter = tool_adapters::ToolAdapter {
+            key: "test_agent".into(),
+            display_name: "Test Agent".into(),
+            relative_skills_dir: String::new(),
+            relative_detect_dir: String::new(),
+            additional_detect_dirs: vec![],
+            // Its own folder under another spelling and a missing one are left out.
+            additional_scan_dirs: vec![
+                path(&own_dir.join(".")),
+                path(&tmp.path().join("missing")),
+                path(&shared_dir),
+            ],
+            override_skills_dir: Some(path(&own_dir)),
+            is_custom: true,
+            recursive_scan: false,
+            project_relative_skills_dir: None,
+            category: Default::default(),
+        };
+
+        assert_eq!(adapter.also_reads(), [shared_dir.clone()]);
+        let shared = read_shared_skills(&adapter);
+        assert_eq!(shared.len(), 1);
+        assert_eq!(shared[0].name, "beta");
+        assert_eq!(shared[0].shared_from, Some(path(&shared_dir)));
+    }
+
+    #[test]
     fn enriching_agent_local_skills_copies_center_tags() {
         let skill = ProjectSkillInfo {
             name: "local-tool".to_string(),
@@ -931,6 +992,7 @@ mod tests {
             in_center: false,
             sync_status: "project_only".to_string(),
             center_skill_id: None,
+            shared_from: None,
             last_modified_at: None,
             content_hash: Some("same-hash".to_string()),
         };

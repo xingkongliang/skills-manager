@@ -34,7 +34,8 @@ function tool(key: string): ToolInfo {
   return {
     key, display_name: key, installed: true, skills_dir: `/agents/${key}`, enabled: true,
     is_custom: false, has_path_override: false, project_relative_skills_dir: null,
-    has_project_path_override: false, category: "coding", icon: null, read_by: [],
+    has_project_path_override: false, category: "coding", icon: null,
+    also_reads: [], read_by: [],
   };
 }
 

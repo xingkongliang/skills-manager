@@ -23,6 +23,9 @@ pub struct ToolInfo {
     /// Icon key for custom agents (see `CustomToolDef::icon`). `None` for
     /// built-in tools, which are keyed by `key` instead.
     pub icon: Option<String>,
+    /// Folders this agent reads besides `skills_dir`, such as the shared
+    /// `~/.agents/skills` (#696).
+    pub also_reads: Vec<String>,
     /// Other installed agents, disabled ones included, that read `skills_dir`.
     pub read_by: Vec<String>,
 }
@@ -317,6 +320,11 @@ pub fn list_tool_info(store: &SkillStore) -> Vec<ToolInfo> {
                 && project_overrides.contains_key(&adapter.key),
             category: adapter.category,
             icon: custom_icons.get(&adapter.key).cloned().flatten(),
+            also_reads: adapter
+                .also_reads()
+                .iter()
+                .map(|dir| dir.to_string_lossy().to_string())
+                .collect(),
         })
         .collect();
 

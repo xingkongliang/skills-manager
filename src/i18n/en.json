@@ -646,6 +646,8 @@
     "projectSkillsPathValue": "Project path: {{path}}",
     "projectSkillsPathDefault": "Project path: {{path}} (default)",
     "projectSkillsPathEmpty": "Project path: not set",
+    "alsoReads": "Also reads {{paths}}",
+    "readBy": "Read by {{agents}}",
     "projectAgentSupported": "Project workspace supported",
     "pathSaved": "Agent path updated",
     "pathReset": "Agent path reset to default",
@@ -1180,7 +1182,16 @@
       "deleteLocalSelected": "Delete {{count}} permanently",
       "deleteLocalBatchConfirm": "Permanently delete {{count}} local skills from {{agent}}? They exist only in this agent’s folder and cannot be recovered.",
       "deletedLocalBatch": "{{count}} local skills deleted",
-      "deleteLocalBatchFailed": "{{count}} local skills failed to delete"
+      "deleteLocalBatchFailed": "{{count}} local skills failed to delete",
+      "sourceLabel": "Source",
+      "sourceAll": "All",
+      "sourceOwn": "Own",
+      "externalDirTooltip": "{{agent}} also reads this folder",
+      "externalDirOwnerTooltip": "{{agent}} also reads this folder, which belongs to {{owner}}. Click to open it.",
+      "externalBadge": "External · {{folder}}",
+      "externalBadgeTooltip": "From {{path}}. Read-only here.",
+      "readOnly": "Read-only",
+      "readOnlyOpen": "Read-only · open {{owner}}"
     }
   },
   "errorBoundary": {

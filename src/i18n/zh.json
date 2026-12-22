@@ -646,6 +646,8 @@
     "projectSkillsPathValue": "项目路径：{{path}}",
     "projectSkillsPathDefault": "项目路径：{{path}}（默认）",
     "projectSkillsPathEmpty": "项目路径：未设置",
+    "alsoReads": "也会读取 {{paths}}",
+    "readBy": "被 {{agents}} 读取",
     "projectAgentSupported": "支持项目工作区",
     "pathSaved": "Agent 路径已更新",
     "pathReset": "Agent 路径已恢复默认",
@@ -1180,7 +1182,16 @@
       "deleteLocalSelected": "永久删除 {{count}} 个",
       "deleteLocalBatchConfirm": "永久删除 {{agent}} 里的 {{count}} 个本地 Skill？这些 Skill 只存在于该 Agent 目录，删除后无法恢复。",
       "deletedLocalBatch": "已删除 {{count}} 个本地 Skill",
-      "deleteLocalBatchFailed": "{{count}} 个本地 Skill 删除失败"
+      "deleteLocalBatchFailed": "{{count}} 个本地 Skill 删除失败",
+      "sourceLabel": "来源",
+      "sourceAll": "全部",
+      "sourceOwn": "自有",
+      "externalDirTooltip": "{{agent}} 也会读取这个目录",
+      "externalDirOwnerTooltip": "{{agent}} 也会读取这个目录（{{owner}} 的目录），点击打开",
+      "externalBadge": "外部 · {{folder}}",
+      "externalBadgeTooltip": "来自 {{path}}，在这里只读",
+      "readOnly": "只读",
+      "readOnlyOpen": "只读 · 点击打开 {{owner}}"
     }
   },
   "errorBoundary": {
