@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import type { AppUpdateInfo, ManagedSkill, Project, Preset, ToolInfo } from "../lib/tauri";
 import * as api from "../lib/tauri";
 import i18n from "../i18n";
+import { warnKeptCopies } from "../lib/keptCopies";
 import { applyTextSize } from "../lib/textScale";
 import { toast } from "sonner";
 
@@ -398,6 +399,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
                   { id: AUTO_UPDATE_HELD_BACK_TOAST_ID }
                 );
               }
+              warnKeptCopies(i18n.t, result.kept_copies);
               if (result.failed.length > 0) {
                 console.warn("Auto-update failures:", result.failed);
                 toast.error(

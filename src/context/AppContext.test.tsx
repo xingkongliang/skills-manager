@@ -29,7 +29,7 @@ beforeEach(() => {
   mocks.invoke.mockImplementation(async (cmd: string) => {
     if (cmd === "get_managed_skills") return [gitSkill];
     if (cmd === "check_app_update") return { has_update: false };
-    if (cmd === "batch_update_skills") return { refreshed: 0, held_back: ["alpha"], failed: [] };
+    if (cmd === "batch_update_skills") return { refreshed: 0, held_back: ["alpha"], kept_copies: [], failed: [] };
     if (cmd === "get_settings" || cmd === "get_active_preset") return null;
     // Slow like the real one (~200 ms), so `loading` actually renders as true
     // between refreshes instead of being batched away.

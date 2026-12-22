@@ -28,7 +28,7 @@ use anyhow::{Context, Result};
 /// `.gitignore`: that one is answering "what counts as skill content", while
 /// this one is answering "would the user miss it". A `.gitignore` they wrote is
 /// worth a mention; a `.pyc` never is.
-fn is_regenerable(name: &str) -> bool {
+pub(crate) fn is_regenerable(name: &str) -> bool {
     matches!(name, "__pycache__" | ".DS_Store" | "Thumbs.db") || name.ends_with(".pyc")
 }
 

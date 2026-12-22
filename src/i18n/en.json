@@ -475,6 +475,8 @@
       "clickToRemove": "Click to mark for removal",
       "undoRemove": "Click to keep this tag"
     },
+    "keptCopies": "An agent's copy of {{names}} was edited, so it stays on the old version. To replace it, remove the skill from that agent and deploy it again.",
+    "keptCopiesOnDelete": "The edited copies in agent folders were kept: {{paths}}",
     "batchHeldBack": "{{count}} skill(s) were left alone — updating them would remove files ({{names}}). Update them one at a time to see what.",
     "batchSyncAgents": "Sync to agents ({{count}})",
     "batchSynced": "Synced {{count}} skill targets",

@@ -682,6 +682,10 @@ struct UpdateReport {
     /// "already up to date".
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     held_back_removals: Vec<String>,
+    /// Present when the library was updated but these agent copies were not:
+    /// they were edited, and an update never overwrites that.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    kept_copies: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -700,6 +704,9 @@ struct RemoveReport {
     deleted: usize,
     failed: Vec<String>,
     dry_run: bool,
+    /// Agent copies left in place because they were edited.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    kept_copies: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1637,6 +1644,7 @@ fn verify_deployment_state(
                                     path,
                                     &previous.mode,
                                     source.as_deref(),
+                                    &scenario_service::recorded_hashes(&[previous]),
                                 )
                             };
                             let preserved_deliberately = !ours.unwrap_or(true);
@@ -2213,6 +2221,7 @@ fn run_update(
                 error: None,
                 skipped: true,
                 held_back_removals: Vec::new(),
+                kept_copies: Vec::new(),
             });
             continue;
         }
@@ -2230,8 +2239,9 @@ fn run_update(
                         held_back_removals: r
                             .pending_removals
                             .iter()
-                            .map(|p| format!("{}: {}", p.location, p.path))
+                            .map(|p| format!("library: {}", p.path))
                             .collect(),
+                        kept_copies: r.kept_copies,
                     },
                     Err(e) => UpdateReport {
                         update_status: "error".to_string(),
@@ -2242,6 +2252,7 @@ fn run_update(
                         error: Some(e.message.clone()),
                         skipped: false,
                         held_back_removals: Vec::new(),
+                        kept_copies: Vec::new(),
                     },
                 }
             }
@@ -2257,8 +2268,9 @@ fn run_update(
                     held_back_removals: r
                         .pending_removals
                         .iter()
-                        .map(|p| format!("{}: {}", p.location, p.path))
+                        .map(|p| format!("library: {}", p.path))
                         .collect(),
+                    kept_copies: r.kept_copies,
                 },
                 Err(e) => UpdateReport {
                     update_status: "error".to_string(),
@@ -2269,6 +2281,7 @@ fn run_update(
                     error: Some(e.message.clone()),
                     skipped: false,
                     held_back_removals: Vec::new(),
+                    kept_copies: Vec::new(),
                 },
             },
             other => UpdateReport {
@@ -2282,6 +2295,7 @@ fn run_update(
                 error: (!all).then(|| format!("source type '{other}' cannot be refreshed")),
                 skipped: all,
                 held_back_removals: Vec::new(),
+                kept_copies: Vec::new(),
             },
         };
         reports.push(report);
@@ -2393,6 +2407,7 @@ fn run_remove(
             deleted: ids.len(),
             failed,
             dry_run: true,
+            kept_copies: Vec::new(),
         });
     }
     if !yes {
@@ -2408,6 +2423,7 @@ fn run_remove(
         deleted: result.deleted,
         failed,
         dry_run: false,
+        kept_copies: result.kept_copies,
     })
 }
 
@@ -5527,6 +5543,7 @@ mod tests {
             error: None,
             skipped: false,
             held_back_removals: vec!["library: notes.md".to_string()],
+            kept_copies: Vec::new(),
         };
         assert!(update_outcome(&[held_back]).is_ok());
     }

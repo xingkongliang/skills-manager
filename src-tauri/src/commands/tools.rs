@@ -957,6 +957,7 @@ mod tests {
     fn edited_copy() -> MovedTool {
         let deployed = deploy_before_the_move("copy");
         set_library_hash(&deployed);
+        fs::remove_file(deployed.old_copy.join("notes.md")).unwrap();
         deploy_active_preset(&deployed.store);
         fs::write(
             deployed.old_copy.join("SKILL.md"),
@@ -1008,7 +1009,9 @@ mod tests {
             )
         }),
         ("copies after an update", |store| {
-            crate::commands::skills::resync_copy_targets(store, "a")
+            let skill = store.get_skill_by_id("a").unwrap().unwrap();
+            let unedited = crate::commands::skills::unedited_copies(store, &skill)?;
+            crate::commands::skills::resync_copy_targets(store, "a", &unedited).map(drop)
         }),
     ];
 
@@ -1277,11 +1280,29 @@ mod tests {
         }
     }
 
+    /// A library change reaches a copy nobody edited, and never one somebody
+    /// did.
     #[test]
-    fn a_resync_still_delivers_a_library_change() {
+    fn a_resync_delivers_a_library_change_to_an_unedited_copy_only() {
         for (name, resync) in RESYNCS {
+            let edited = edited_copy();
+            let skill = edited.store.get_skill_by_id("a").unwrap().unwrap();
+            fs::write(Path::new(&skill.central_path).join("unique.txt"), "library v2").unwrap();
+            set_library_hash(&edited);
+            let _ = resync(&edited.store);
+            assert!(copy_still_edited(&edited), "{name} overwrote the edited copy");
+            assert_eq!(
+                fs::read_to_string(edited.old_copy.join("unique.txt")).unwrap(),
+                "library",
+                "{name} wrote into the edited copy"
+            );
+            drop(edited);
+
             let deployed = edited_copy();
             let skill = deployed.store.get_skill_by_id("a").unwrap().unwrap();
+            // Undo the edit: this copy has its recorded hash again.
+            let library = Path::new(&skill.central_path);
+            fs::copy(library.join("SKILL.md"), deployed.old_copy.join("SKILL.md")).unwrap();
             fs::write(
                 Path::new(&skill.central_path).join("unique.txt"),
                 "library v2",

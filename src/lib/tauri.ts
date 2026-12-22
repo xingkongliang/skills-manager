@@ -279,11 +279,13 @@ export const revealSkillFolder = (skillId: string) =>
   invoke<void>("reveal_skill_folder", { skillId });
 
 export const deleteManagedSkill = (skillId: string) =>
-  invoke<void>("delete_managed_skill", { skillId });
+  invoke<BatchDeleteSkillsResult>("delete_managed_skill", { skillId });
 
 export interface BatchDeleteSkillsResult {
   deleted: number;
   failed: string[];
+  /** Agents' copies left in place because they were edited, as paths. */
+  kept_copies: string[];
 }
 
 export interface InstallLocalResult {
@@ -357,11 +359,11 @@ export interface UpdateSkillResult {
    * approves that list at that revision and nothing else.
    */
   removal_approval: string | null;
+  /** Edited agent copies left on the old version, as paths. The library was updated. */
+  kept_copies: string[];
 }
 
 export interface PendingRemoval {
-  /** `"library"`, or the agent key whose deployed copy holds it. */
-  location: string;
   path: string;
 }
 
@@ -378,6 +380,8 @@ export interface BatchUpdateSkillsResult {
   unchanged: number;
   /** Skills left alone because updating would have removed files. */
   held_back: string[];
+  /** Updated skills with an edited agent copy left on the old version. */
+  kept_copies: string[];
   failed: string[];
 }
 
@@ -390,6 +394,8 @@ export interface ReimportSkillResult {
   pending_removals: PendingRemoval[];
   /** Approves exactly `pending_removals` — see UpdateSkillResult. */
   removal_approval: string | null;
+  /** See UpdateSkillResult. */
+  kept_copies: string[];
 }
 
 export const reimportLocalSkill = (skillId: string, approvedRemovals?: string | null) =>
