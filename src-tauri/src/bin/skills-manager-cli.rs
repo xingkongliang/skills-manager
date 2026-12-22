@@ -6246,6 +6246,11 @@ mod project_tests {
         let fx = fixture();
         let mut agents = tool_service::get_custom_tools(&fx.store);
         agents.push(CustomToolDef { key: "neighbour".to_string(), ..agents[0].clone() });
+        agents.push(CustomToolDef {
+            key: "no_project_folder".to_string(),
+            project_relative_skills_dir: Some(String::new()),
+            ..agents[0].clone()
+        });
         tool_service::set_custom_tools(&fx.store, &agents).unwrap();
         let repo = repo_ref(&fx);
         let copy = fx.repo.join(".test/skills/demo");
@@ -6261,7 +6266,7 @@ mod project_tests {
         for dry_run in [true, false] {
             let err = undeploy(&["test_agent"], false, dry_run).unwrap_err();
             assert_eq!(envelope_code(&err), "TARGET_CONFLICT");
-            assert!(format!("{err:#}").contains("is also read by neighbour"));
+            assert!(format!("{err:#}").contains("is also read by neighbour. Use --shared"), "{err:#}");
             assert!(fs::symlink_metadata(&copy).is_ok());
         }
         for (agents, shared) in [
@@ -6281,6 +6286,24 @@ mod project_tests {
         fs::rename(&copy, disabled.join("demo")).unwrap();
         undeploy(&["test_agent"], false, false).unwrap();
         assert!(fs::symlink_metadata(disabled.join("demo")).is_err());
+
+        // Unless that folder is a link to one somebody reads.
+        #[cfg(unix)]
+        {
+            let mut agents = tool_service::get_custom_tools(&fx.store);
+            agents.push(CustomToolDef {
+                key: "other".to_string(),
+                project_relative_skills_dir: Some(".other/skills".to_string()),
+                ..agents[0].clone()
+            });
+            tool_service::set_custom_tools(&fx.store, &agents).unwrap();
+            deploy_to_project(&fx.store, &repo, &["demo".into()], None, &["other".into()], false).unwrap();
+            fs::remove_dir(&disabled).unwrap();
+            std::os::unix::fs::symlink(fx.repo.join(".other/skills"), &disabled).unwrap();
+            let err = undeploy(&["test_agent"], false, false).unwrap_err();
+            assert!(format!("{err:#}").contains("is also read by other"), "{err:#}");
+            assert!(fs::symlink_metadata(fx.repo.join(".other/skills/demo")).is_ok());
+        }
     }
 
     /// Codex has its own project folder and reads `.agents/skills` as well.

@@ -2096,23 +2096,20 @@ pub fn project_removals_shared_with_others(
             let own = std::iter::once(adapter.project_relative_skills_dir());
             let dirs = own
                 .chain(adapter.additional_scan_dirs.iter().map(String::as_str))
+                // A custom agent may have no project folder.
+                .filter(|dir| !dir.is_empty())
                 .map(|dir| resolved(&project.join(dir)))
                 .collect();
             (adapter.key, dirs)
         })
         .collect();
-    let groups = project_agent_groups(store, rec);
     plan.iter()
         .filter_map(|target| {
-            let root = Path::new(&groups.iter().find(|g| g.key == target.agent)?.skills_root);
-            // A disabled copy lies outside it, and nobody reads that one.
-            if !Path::new(&target.path).starts_with(root) {
-                return None;
-            }
-            let root = resolved(root);
+            // A disabled copy is in nobody's folder.
+            let place = resolved(Path::new(&target.path).parent()?);
             let readers: Vec<String> = others
                 .iter()
-                .filter(|(_, dirs)| dirs.contains(&root))
+                .filter(|(_, dirs)| dirs.iter().any(|dir| place.starts_with(dir)))
                 .map(|(key, _)| key.clone())
                 .collect();
             (!readers.is_empty()).then(|| (target.path.clone(), readers))
