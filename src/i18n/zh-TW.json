@@ -3,10 +3,8 @@
     "name": "Skills Manager"
   },
   "sidebar": {
-    "dashboard": "Dashboard",
     "mySkills": "技能庫",
     "globalWorkspace": "全域工作區",
-    "lobsterAgents": "龍蝦 Agent",
     "installSkills": "安裝 Skills",
     "backup": "備份",
     "presets": "Preset",
@@ -67,18 +65,6 @@
       "open": "開啟",
       "toggle": "呼叫"
     }
-  },
-  "dashboard": {
-    "greeting": "你好！",
-    "summary": "Library 中 {{skills}} 個 Skills · 已接入 {{agents}} 個 Agent · {{projects}} 個 Project",
-    "librarySkills": "Library Skills",
-    "syncCoverage": "同步覆蓋",
-    "connectedAgents": "已接入 Agent",
-    "synced": "已同步",
-    "notSynced": "未同步",
-    "scanImport": "掃描本機 Skills 匯入",
-    "installNew": "安裝新 Skills",
-    "recentActivity": "近期動態"
   },
   "agentControl": {
     "title": "讓你的 Agent 管理 Skills",
@@ -231,7 +217,7 @@
     "restore": "連線並還原",
     "restoring": "正在還原…",
     "restoreSuccess": "備份已還原，技能已就緒。",
-    "hint": "之後隨時可以在側邊欄的「備份」頁連線或還原備份。"
+    "hint": "之後隨時可以從「設定」開啟備份頁，連線或還原備份。"
   },
   "mySkills": {
     "title": "技能庫",
@@ -267,6 +253,8 @@
     "viewDoc": "檢視文件",
     "noSkills": "沒有可顯示的 Skills",
     "addFirst": "點擊「安裝 Skills」開始新增到中央倉庫",
+    "scanImport": "掃描本機 Skills 匯入",
+    "installNew": "安裝新 Skills",
     "noMatch": "沒有符合當前搜尋或篩選條件的 Skills",
     "clearFilters": "清除篩選",
     "noPreset": "當前還沒有可用 Preset",
@@ -1062,12 +1050,6 @@
     "shiftClickHint": "{{name}} · Shift+點擊直接切換",
     "skillCount": "{{count}} 個 Skills",
     "deactivateConfirm": "從 \"{{name}}\" 中移除全部 {{count}} 個已安裝 Skills？"
-  },
-  "lobsterWorkspace": {
-    "title": "龍蝦 Agent",
-    "allAgents": "全部龍蝦 Agent",
-    "noAgents": "尚未安裝任何龍蝦 Agent",
-    "noAgentsHint": "安裝 OpenClaw、Hermes Agent 或其他龍蝦類個人助手後會自動出現在這裡。"
   },
   "globalWorkspace": {
     "title": "全域工作區",

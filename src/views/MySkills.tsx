@@ -25,6 +25,8 @@ import {
   Share2,
   Tag,
   Trash2,
+  Download,
+  Plus,
 } from "lucide-react";
 import { open as dialogOpen } from "@tauri-apps/plugin-dialog";
 import { useNavigate } from "react-router-dom";
@@ -41,6 +43,7 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { TagRenameDialog } from "../components/TagRenameDialog";
 import { SkillDetailPanel } from "../components/SkillDetailPanel";
 import { MultiSelectToolbar } from "../components/MultiSelectToolbar";
+import { AgentControlSetupCard } from "../components/AgentControlSetupCard";
 import { NewRepoSkillsNotice } from "../components/NewRepoSkillsNotice";
 import { BatchTagDialog } from "../components/BatchTagDialog";
 import { BatchSyncAgentDialog } from "../components/BatchSyncAgentDialog";
@@ -1234,6 +1237,7 @@ export function MySkills() {
 
       </div>
 
+      <AgentControlSetupCard />
       <NewRepoSkillsNotice library={skills} />
 
       <div className="app-toolbar">
@@ -1462,6 +1466,18 @@ export function MySkills() {
           <p className="text-[13px] text-muted">
             {skills.length === 0 ? t("mySkills.addFirst") : t("mySkills.noMatch")}
           </p>
+          {skills.length === 0 && (
+            <div className="mt-4 flex gap-3">
+              <button onClick={() => navigate("/install?tab=local")} className="app-button-primary">
+                <Download className="h-4 w-4" />
+                {t("mySkills.scanImport")}
+              </button>
+              <button onClick={() => navigate("/install")} className="app-button-secondary">
+                <Plus className="h-4 w-4 text-tertiary" />
+                {t("mySkills.installNew")}
+              </button>
+            </div>
+          )}
           {hasActiveFilters && (
             <button onClick={clearFilters} className="app-button-secondary mt-4">
               {t("mySkills.clearFilters")}

@@ -3,10 +3,8 @@
     "name": "Skills Manager"
   },
   "sidebar": {
-    "dashboard": "Dashboard",
     "mySkills": "Library",
     "globalWorkspace": "Global Workspace",
-    "lobsterAgents": "Lobster Agents",
     "installSkills": "Install Skills",
     "backup": "Backup",
     "presets": "Presets",
@@ -38,7 +36,7 @@
       },
       "global": {
         "title": "Global Workspace",
-        "description": "Each agent gets its own page listing every skill in its global folder — including ones installed outside Skills Manager — so the view matches what the agent actually sees. Use + Add Skills to pull from your central library with inline target-agent chips, or use the All Agents overview to manage every installed agent at once. Skills that only exist in an agent folder can be deleted directly from the card."
+        "description": "Each agent gets its own page listing every skill in its global folder — including ones installed outside Skills Manager — so the view matches what the agent actually sees. Use + Add Skills to pull from your central library with inline target-agent chips, or add a preset to several agents at once from the All Agents overview. Skills that only exist in an agent folder can be deleted directly from the card."
       },
       "projects": {
         "title": "Project Workspaces",
@@ -68,18 +66,6 @@
       "open": "open",
       "toggle": "toggle"
     }
-  },
-  "dashboard": {
-    "greeting": "Hello!",
-    "summary": "{{skills}} Skills in Library · {{agents}} Agents connected · {{projects}} Projects",
-    "librarySkills": "Library Skills",
-    "syncCoverage": "Sync Coverage",
-    "connectedAgents": "Connected Agents",
-    "synced": "Synced",
-    "notSynced": "Not synced",
-    "scanImport": "Scan & Import Local Skills",
-    "installNew": "Install New Skills",
-    "recentActivity": "Recent Activity"
   },
   "agentControl": {
     "title": "Let your agents manage skills",
@@ -240,7 +226,7 @@
     "restore": "Connect & Restore",
     "restoring": "Restoring…",
     "restoreSuccess": "Backup restored — your skills are ready.",
-    "hint": "You can connect or restore a backup at any time from the Backup page in the sidebar."
+    "hint": "You can connect or restore a backup at any time from the Backup page, under Settings."
   },
   "mySkills": {
     "title": "Library",
@@ -276,6 +262,8 @@
     "viewDoc": "View docs",
     "noSkills": "No skills to display",
     "addFirst": "Click \"Install Skills\" to add skills into the central library",
+    "scanImport": "Scan & Import Local Skills",
+    "installNew": "Install New Skills",
     "noMatch": "No skills match the current search or filter",
     "clearFilters": "Clear filters",
     "noPreset": "No preset is currently available",
@@ -1127,15 +1115,13 @@
     "skillCount": "{{count}} skills",
     "deactivateConfirm": "Remove all {{count}} installed skills from \"{{name}}\"?"
   },
-  "lobsterWorkspace": {
-    "title": "Lobster Agents",
-    "allAgents": "All Lobster Agents",
-    "noAgents": "No Lobster agents installed",
-    "noAgentsHint": "Install OpenClaw, Hermes Agent, or another lobster-class personal assistant to see it here."
-  },
   "globalWorkspace": {
     "title": "Global Workspace",
     "allAgents": "All Agents",
+    "categories": {
+      "coding": "Coding Agents",
+      "lobster": "Lobster Agents"
+    },
     "subtitle": "Skills installed globally for each agent",
     "skillCount": "{{count}} skills",
     "addSkill": "Add Skill",
