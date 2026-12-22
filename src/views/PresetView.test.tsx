@@ -23,9 +23,9 @@ it("shows the preset, waits until the list is there, and leaves one that is gone
   app.loading = true;
   expect(mount(<PresetView />).textContent).toBe("");
   cleanup();
-  Object.assign(app, { loading: false, appError: "Failed to load presets" });
+  Object.assign(app, { loading: false, appError: "Failed to load", presets: [] });
   expect(mount(<PresetView />).textContent).toBe("");
   cleanup();
-  app.appError = null;
+  app.presets = [{ id: "p1", name: "Work" }]; // it was something else that failed
   expect(mount(<PresetView />).textContent).toBe("/my-skills");
 });

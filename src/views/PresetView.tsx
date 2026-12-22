@@ -7,8 +7,11 @@ export function PresetView() {
   const { presetId } = useParams<{ presetId: string }>();
   const { presets, loading, appError } = useApp();
   const preset = presets.find((p) => p.id === presetId);
-  // Missing is only gone when the list is there to tell.
-  if (!preset) return loading || appError ? null : <Navigate to="/my-skills" replace />;
+  if (!preset) {
+    // An empty list may be one that failed to load; the page then says so.
+    const unknown = loading || (presets.length === 0 && appError);
+    return unknown ? null : <Navigate to="/my-skills" replace />;
+  }
   // A page of its own: what is selected in one preset must not act on the next.
   return <MySkills key={preset.id} preset={preset} />;
 }
