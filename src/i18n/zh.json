@@ -445,6 +445,11 @@
     "notShownCount": "（其中 {{count}} 个未显示）",
     "selectHint": "点击 Skill 开始选择",
     "batchUpdate": "更新 {{count}} 个",
+    "newRepoSkills": {
+      "message": "{{repo}} 新增了 {{count}} 个 Skill：{{names}}",
+      "choose": "选择安装",
+      "dismiss": "忽略"
+    },
     "batchUpdated": "已批量更新 {{count}} 个 Skill",
     "batchSourceGone": "{{count}} 个 Skill 上游已删除，已保留本地副本",
     "batchAlreadyUpToDate": "{{count}} 个 Skill 已是最新",

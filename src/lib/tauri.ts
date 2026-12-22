@@ -345,6 +345,19 @@ export const checkAllSkillUpdates = (force?: boolean) =>
     force: force ?? false,
   });
 
+export interface NewRepoSkills {
+  /** What the Git preview takes. */
+  url: string;
+  /** Skill directories relative to the repository root. */
+  paths: string[];
+}
+
+/** Skills a repository in the library has added, neither installed nor dismissed. */
+export const getNewRepoSkills = () => invoke<NewRepoSkills[]>("get_new_repo_skills");
+
+export const dismissNewRepoSkills = ({ url, paths }: NewRepoSkills) =>
+  invoke<void>("dismiss_new_repo_skills", { url, paths });
+
 export interface UpdateSkillResult {
   skill: ManagedSkill;
   /** False when a monorepo commit didn't touch this skill's subdirectory. */

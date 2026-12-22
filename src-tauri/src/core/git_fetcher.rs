@@ -1,6 +1,7 @@
 use super::git_command::git_command;
 use crate::core::central_repo;
 use crate::core::git_credentials;
+use crate::core::scanner;
 use crate::core::skill_metadata;
 use anyhow::{bail, Context, Result};
 use fs2::FileExt;
@@ -1216,7 +1217,72 @@ pub fn resolve_remote_revision(
     anyhow::bail!("Unable to resolve remote revision for {}", url)
 }
 
-/// Which `(revision, subpath)` pairs hold exactly the same directory at `head`.
+/// What moved between the installed revisions of a repository and its head.
+#[derive(Clone, Debug, Default)]
+pub struct SubtreeComparison {
+    /// The `(revision, subpath)` pairs that hold exactly the same directory at
+    /// the head.
+    pub unchanged: HashSet<(String, String)>,
+    /// Every skill directory at the head, or `None` when nothing was compared.
+    pub skills: Option<Vec<String>>,
+    /// Those whose directory name no installed revision had. By name, so that
+    /// skills moved to another folder are not new.
+    pub new_skills: Vec<String>,
+}
+
+/// The skill directories in `tree` that the install preview would list, found
+/// the way it finds them on disk (`find_skill_dir`, then
+/// `scanner::collect_skill_dirs`): only below `skills/` when there is one, and
+/// none when the repository is a skill itself.
+fn skill_dirs_in_tree(repo: &Repository, root: &git2::Tree) -> Vec<String> {
+    fn is_skill(tree: &git2::Tree) -> bool {
+        // On disk only a regular file counts, not a symlink.
+        skill_metadata::SKILL_DIR_MARKERS.iter().any(|marker| {
+            tree.get_name(marker).is_some_and(|entry| {
+                entry.kind() == Some(git2::ObjectType::Blob) && entry.filemode() != 0o120000
+            })
+        })
+    }
+    fn walk(repo: &Repository, tree: &git2::Tree, prefix: &str, found: &mut Vec<String>) {
+        for entry in tree.iter() {
+            let (Some(name), Some(git2::ObjectType::Tree)) = (entry.name(), entry.kind()) else {
+                continue;
+            };
+            if scanner::RECURSIVE_SCAN_SKIP_DIRS.contains(&name) {
+                continue;
+            }
+            let Ok(child) = repo.find_tree(entry.id()) else {
+                continue;
+            };
+            let path = format!("{prefix}{name}");
+            if is_skill(&child) {
+                found.push(path);
+            } else {
+                walk(repo, &child, &format!("{path}/"), found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    if is_skill(root) {
+        return found;
+    }
+    for container in ["skills", "skill"] {
+        let Some(tree) = root.get_name(container).and_then(|e| repo.find_tree(e.id()).ok()) else {
+            continue;
+        };
+        if is_skill(&tree) {
+            found.push(container.to_string());
+        } else {
+            walk(repo, &tree, &format!("{container}/"), &mut found);
+        }
+        return found;
+    }
+    walk(repo, root, "", &mut found);
+    found
+}
+
+/// Which `(revision, subpath)` pairs hold exactly the same directory at `head`,
+/// and which skills the repository has gained since.
 ///
 /// A skill installed from a subdirectory of a monorepo would otherwise be
 /// "out of date" after every commit anywhere in that repository (#561). An equal
@@ -1236,12 +1302,12 @@ pub fn resolve_remote_revision(
 /// as a whole — the fetch did not go through, the temporary repository could
 /// not be made — is returned instead: whether that still allows reporting an
 /// update depends on why it failed, which is for the caller to judge (#582).
-pub fn unchanged_subtrees(
+pub fn compare_subtrees(
     url: &str,
     head: &str,
     installed: &HashSet<(String, String)>,
     proxy_url: Option<&str>,
-) -> Result<HashSet<(String, String)>> {
+) -> Result<SubtreeComparison> {
     // Revisions reach the command line, so only full object ids get there.
     let is_object_id = |rev: &str| rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit());
     let pairs: Vec<&(String, String)> = installed
@@ -1249,12 +1315,12 @@ pub fn unchanged_subtrees(
         .filter(|(rev, subpath)| rev != head && is_object_id(rev) && !subpath.is_empty())
         .collect();
     if pairs.is_empty() || !is_object_id(head) {
-        return Ok(HashSet::new());
+        return Ok(SubtreeComparison::default());
     }
 
     let temp =
         std::env::temp_dir().join(format!("skills-manager-subtree-{}", uuid::Uuid::new_v4()));
-    let result = (|| -> Result<HashSet<(String, String)>> {
+    let result = (|| -> Result<SubtreeComparison> {
         Repository::init_bare(&temp)?;
         let mut revs: Vec<&str> = pairs.iter().map(|(rev, _)| rev.as_str()).collect();
         revs.push(head);
@@ -1286,14 +1352,40 @@ pub fn unchanged_subtrees(
                 .collect();
             Some((entry.id(), attributes))
         };
-        Ok(pairs
-            .into_iter()
-            .filter(|(rev, subpath)| {
-                let now = checkout_inputs(head, subpath);
-                now.is_some() && now == checkout_inputs(rev, subpath)
-            })
-            .cloned()
-            .collect())
+        let skills_at = |rev: &str| {
+            let commit = repo.find_commit(git2::Oid::from_str(rev).ok()?).ok()?;
+            Some(skill_dirs_in_tree(&repo, &commit.tree().ok()?))
+        };
+        let name = |path: &str| path.rsplit('/').next().unwrap_or(path).to_string();
+        // A revision that cannot be listed (a tag object) says nothing about
+        // what is new, and must not fail the comparison.
+        let listed = || {
+            let old: HashSet<&str> = pairs.iter().map(|(rev, _)| rev.as_str()).collect();
+            let mut known: HashSet<String> = HashSet::new();
+            for rev in old {
+                known.extend(skills_at(rev)?.iter().map(|path| name(path)));
+            }
+            let skills = skills_at(head)?;
+            // A repository can carry one skill twice: the shallowest stands
+            // for it.
+            let mut by_depth = skills.clone();
+            by_depth.sort_by_key(|path| (path.matches('/').count(), path.clone()));
+            by_depth.retain(|path| known.insert(name(path)));
+            Some((skills, by_depth))
+        };
+        let (skills, new_skills) = listed().unzip();
+        Ok(SubtreeComparison {
+            unchanged: pairs
+                .into_iter()
+                .filter(|(rev, subpath)| {
+                    let now = checkout_inputs(head, subpath);
+                    now.is_some() && now == checkout_inputs(rev, subpath)
+                })
+                .cloned()
+                .collect(),
+            skills,
+            new_skills: new_skills.unwrap_or_default(),
+        })
     })();
     let _ = std::fs::remove_dir_all(&temp);
     result
