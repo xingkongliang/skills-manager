@@ -1206,6 +1206,11 @@
     "fullChangelog": "Full changelog",
     "close": "Close"
   },
+  "sharedFolder": {
+    "title": "Remove it from other agents too?",
+    "message": "These agents read the same folder and will lose it too: {{agents}}.",
+    "confirm": "Remove for all"
+  },
   "editedCopy": {
     "title": "Delete the agent's edited copy?",
     "message": "The agent's copy of this skill has changes that are not in the library. Removing the skill deletes the copy and those changes. To keep them, cancel and copy what you need out of the folder below first.",

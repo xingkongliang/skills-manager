@@ -19,7 +19,8 @@ export interface PresetBarProps {
   onAddPreset: (preset: Preset) => Promise<string[]>;
   onRemoveSkill: (skill: ManagedSkill, agentKey: string) => Promise<void>;
   onComplete: () => Promise<void>;
-  /** Names of other agents reading the same folders: they get the skills too. */
+  /** Names of other agents reading the same folders: they get and lose the
+   *  skills too. */
   alsoAffects?: string[];
   /** Asked after the bar's own question; resolving false cancels. */
   confirmRemove?: (pairs: SkillAgentPair[]) => Promise<boolean>;
@@ -210,10 +211,14 @@ export function PresetBar({
         <ConfirmDialog
           open
           title={t(`presetActions.${question.kind}Title`, { name: question.preset.name })}
-          message={t(`presetActions.${question.kind}Message`, {
-            agents: alsoAffects.join(", "),
-            count: removing.length,
-          })}
+          message={[
+            t(`presetActions.${question.kind}Message`, {
+              agents: alsoAffects.join(", "),
+              count: removing.length,
+            }),
+            question.kind === "remove" && alsoAffects.length > 0 &&
+              t("sharedFolder.message", { agents: alsoAffects.join(", ") }),
+          ].filter(Boolean).join(" ")}
           details={question.kind === "blocked" ? question.paths.map(compactHomePath) : [...new Set(removing)]}
           tone={question.kind === "remove" ? "danger" : "warning"}
           confirmLabel={t(

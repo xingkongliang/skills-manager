@@ -41,7 +41,8 @@ import { normalizeSkillSearch, skillSearchMatches } from "../lib/skillSearch";
 import { getTagActiveColor, getTagColor, pruneStaleTagFilters, UNTAGGED_FILTER } from "../lib/skillTags";
 import { AddSkillsSheet } from "../components/AddSkillsSheet";
 import { useMultiSelect } from "../hooks/useMultiSelect";
-import { undeployFailureMessage, useEditedCopyOffer } from "../hooks/useEditedCopyOffer";
+import { undeployFailureMessage, useGuardedRemoval } from "../hooks/useGuardedRemoval";
+import { alsoReadBy } from "../lib/sharedFolders";
 import { MultiSelectToolbar } from "../components/MultiSelectToolbar";
 import type { WorkspaceConfig } from "./workspaceConfigs";
 
@@ -254,7 +255,7 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
   const [tagFilters, setTagFilters] = useState<Set<string>>(new Set());
   const [addDialogOpen, setAddDialogOpen] = useState(false);
   const [removingLocalSkillId, setRemovingLocalSkillId] = useState<string | null>(null);
-  const { attempt: attemptRemoval, dialog: editedCopyDialog } = useEditedCopyOffer();
+  const { attempt: attemptRemoval, dialog: removalDialog } = useGuardedRemoval();
   const [localSkills, setLocalSkills] = useState<ProjectSkill[]>([]);
   const [localSkillsLoading, setLocalSkillsLoading] = useState(false);
   const [localActionKey, setLocalActionKey] = useState<string | null>(null);
@@ -535,6 +536,10 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
     [visibleLocalSkills, selectedIds, managedLocalIds]
   );
 
+  const otherReaders = useMemo(
+    () => (agentKey ? alsoReadBy([agentKey], tools) : []),
+    [agentKey, tools]
+  );
   const handleBatchUnsync = async () => {
     if (!agentKey) return;
     setBatchRunning(true);
@@ -544,7 +549,7 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
       for (const skill of selectedUnsyncable) {
         if (!skill.center_skill_id) continue;
         try {
-          await api.unsyncSkillFromTool(skill.center_skill_id, agentKey);
+          await api.unsyncSkillFromTool(skill.center_skill_id, agentKey, false, otherReaders.length > 0);
           removed++;
         } catch (e) {
           failures.push(undeployFailureMessage(e, t));
@@ -594,11 +599,12 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
     setRemovingLocalSkillId(skill.relative_path);
     try {
       await attemptRemoval(
-        (force) => api.unsyncSkillFromTool(skillId, agentKey, force),
+        (force) => api.unsyncSkillFromTool(skillId, agentKey, force, otherReaders.length > 0),
         async () => {
           await Promise.all([refreshManagedSkills(), refreshTools(), loadLocalSkills()]);
           toast.success(t("globalWorkspace.removedToast", { name: skill.name }));
-        }
+        },
+        otherReaders
       );
     } catch (e) {
       toast.error(getErrorMessage(e, t("common.error")));
@@ -719,25 +725,20 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
     (preset: Preset) => api.addPresetToAgents(preset.id, presetBarAgentKeys),
     [presetBarAgentKeys]
   );
-  const presetAlsoAffects = useMemo(() => {
-    const dirs = new Set(
-      tools.filter((tool) => presetBarAgentKeys.includes(tool.key)).map((tool) => tool.skills_dir)
-    );
-    return tools
-      .filter((tool) => tool.installed && tool.enabled && dirs.has(tool.skills_dir))
-      .filter((tool) => !presetBarAgentKeys.includes(tool.key))
-      .map((tool) => tool.display_name);
-  }, [presetBarAgentKeys, tools]);
+  const presetAlsoAffects = useMemo(
+    () => alsoReadBy(presetBarAgentKeys, tools),
+    [presetBarAgentKeys, tools]
+  );
 
-  // PresetBar reports the first failure's message; an edited copy is kept,
-  // and this says so in the user's language.
+  // PresetBar has named the other readers, and reports the first failure's
+  // message; an edited copy is kept, and this says so in the user's language.
   const handlePresetRemove = useCallback(async (skill: ManagedSkill, agentK: string) => {
     try {
-      await api.unsyncSkillFromTool(skill.id, agentK);
+      await api.unsyncSkillFromTool(skill.id, agentK, false, alsoReadBy([agentK], tools).length > 0);
     } catch (e) {
       throw new Error(undeployFailureMessage(e, t));
     }
-  }, [t]);
+  }, [t, tools]);
 
   const handlePresetComplete = useCallback(async () => {
     await Promise.all([refreshManagedSkills(), refreshTools(), loadLocalSkills()]);
@@ -1282,10 +1283,13 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
       <ConfirmDialog
         open={batchUnsyncConfirm}
         title={t("globalWorkspace.removeSkill")}
-        message={t("globalWorkspace.batchRemoveConfirm", {
-          count: selectedUnsyncable.length,
-          agent: currentTool?.display_name ?? "",
-        })}
+        message={[
+          t("globalWorkspace.batchRemoveConfirm", {
+            count: selectedUnsyncable.length,
+            agent: currentTool?.display_name ?? "",
+          }),
+          otherReaders.length > 0 && t("sharedFolder.message", { agents: otherReaders.join(", ") }),
+        ].filter(Boolean).join(" ")}
         details={selectedUnsyncable.map((skill) => skill.name)}
         tone="warning"
         confirmLabel={t("globalWorkspace.removeSkill")}
@@ -1318,7 +1322,7 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
         onClose={() => setDeleteLocalConfirmSkill(null)}
         onConfirm={() => deleteLocalConfirmSkill ? handleDeleteLocalSkill(deleteLocalConfirmSkill) : Promise.resolve()}
       />
-      {editedCopyDialog}
+      {removalDialog}
     </div>
   );
 }

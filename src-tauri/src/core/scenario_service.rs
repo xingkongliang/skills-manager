@@ -457,6 +457,16 @@ fn readers_of(agents: &[tool_adapters::ToolAdapter], place: &Path) -> Vec<String
         .collect()
 }
 
+/// The other `agents` that read the folder `adapter` deploys into.
+pub fn read_by(
+    agents: &[tool_adapters::ToolAdapter],
+    adapter: &tool_adapters::ToolAdapter,
+) -> Vec<String> {
+    let mut readers = readers_of(agents, &canonical_root(&adapter.skills_dir()).join("skill"));
+    readers.retain(|key| *key != adapter.key);
+    readers
+}
+
 /// Refuse an undeploy that would take a skill from agents it does not name.
 /// `folders` are the paths and the other agents that read them. The
 /// `manage-skills` skill tells agents what to do about this reason.

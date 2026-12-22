@@ -28,6 +28,7 @@ pub struct ToolInfoDto {
     pub has_project_path_override: bool,
     pub category: ToolCategory,
     pub icon: Option<String>,
+    pub read_by: Vec<String>,
 }
 
 static GET_TOOL_STATUS_FIRST_CALL: AtomicBool = AtomicBool::new(true);
@@ -55,6 +56,7 @@ pub async fn get_tool_status(
                 has_project_path_override: info.has_project_path_override,
                 category: info.category,
                 icon: info.icon,
+                read_by: info.read_by,
             })
             .collect();
         let elapsed_ms = start.elapsed().as_millis();

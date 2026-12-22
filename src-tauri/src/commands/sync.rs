@@ -123,18 +123,49 @@ pub(crate) fn unsync_skill_from_tool_internal(
     store.delete_target(skill_id, tool).map_err(AppError::db)
 }
 
+/// Taking a skill out of a folder takes it from every agent reading that
+/// folder. Without `shared` that is refused with nothing changed: the app asks
+/// first. With it the records of the others go too, and the files with the last
+/// of them.
+fn remove_skill_from_tool(
+    store: &SkillStore,
+    skill_id: &str,
+    tool: &str,
+    force: bool,
+    shared: bool,
+) -> Result<(), AppError> {
+    let folders = scenario_service::shared_folders(store, &[skill_id.into()], &[tool.into()])?;
+    if let (false, Some(folder)) = (shared, folders.first()) {
+        return Err(AppError::invalid_input(format!(
+            "{} is also read by {}. Nothing was changed. Refresh and try again",
+            folder.path,
+            folder.others.join(", ")
+        )));
+    }
+    let mut tools = vec![tool.to_string()];
+    tools.extend(folders.into_iter().flat_map(|folder| folder.recorded).map(|row| row.tool));
+    if !force {
+        scenario_service::refuse_edited_copies(store, &[skill_id.into()], &tools)?;
+    }
+    for tool in &tools {
+        unsync_skill_from_tool_internal(store, skill_id, tool, force)?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn unsync_skill_from_tool(
     app: AppHandle,
     skill_id: String,
     tool: String,
     force: Option<bool>,
+    shared: Option<bool>,
     store: State<'_, Arc<SkillStore>>,
 ) -> Result<(), AppError> {
     let store = store.inner().clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let outcome =
-            unsync_skill_from_tool_internal(&store, &skill_id, &tool, force.unwrap_or(false));
+        let (force, shared) = (force.unwrap_or(false), shared.unwrap_or(false));
+        let outcome = remove_skill_from_tool(&store, &skill_id, &tool, force, shared);
         log_sync_outcome(&store, "disable", &skill_id, &tool, outcome.as_ref());
         outcome
     })
@@ -309,6 +340,46 @@ mod tests {
         );
         let rows = store.get_targets_for_skill("s1").unwrap();
         assert_eq!(rows.len(), 2, "both agents should be recorded: {rows:?}");
+    }
+
+    /// The app used to drop one record and keep the files, and the agent went
+    /// on loading the skill it was said to be without.
+    #[test]
+    fn removing_from_a_shared_dir_needs_shared_and_takes_every_record() {
+        let tmp = tempdir().unwrap();
+        let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
+        let shared = tmp.path().join("shared-agent-skills");
+        fs::create_dir_all(&shared).unwrap();
+        configure_two_custom_tools_sharing_a_dir(&store, &shared);
+        let dir = write_skill_dir(&tmp.path().join("central"), "shared-skill", "content");
+        store.insert_skill(&sample_skill("s1", "shared-skill", &dir)).unwrap();
+        let copy = shared.join("shared-skill");
+        let deploy = |tools: &[&str]| {
+            let tools: Vec<String> = tools.iter().map(|tool| tool.to_string()).collect();
+            scenario_service::add_skills_to_tools(&store, &["s1".to_string()], &tools).unwrap();
+        };
+
+        let infos = crate::core::tool_service::list_tool_info(&store);
+        let agent_a = infos.iter().find(|info| info.key == "agent_a").unwrap();
+        assert_eq!(agent_a.read_by, ["agent_b"]);
+
+        // Recorded for both, for this one, or only for the other one.
+        for recorded in [&["agent_a", "agent_b"][..], &["agent_a"], &["agent_b"]] {
+            deploy(recorded);
+            let err = remove_skill_from_tool(&store, "s1", "agent_a", false, false).unwrap_err();
+            assert!(err.message.contains("is also read by agent_b"), "{}", err.message);
+            assert!(copy.join("SKILL.md").is_file());
+
+            fs::write(copy.join("unique.txt"), "edited").unwrap();
+            let err = remove_skill_from_tool(&store, "s1", "agent_a", false, true).unwrap_err();
+            assert!(matches!(err.kind, crate::core::error::ErrorKind::TargetConflict));
+            assert_eq!(store.get_targets_for_skill("s1").unwrap().len(), recorded.len());
+            fs::write(copy.join("unique.txt"), "content").unwrap();
+
+            remove_skill_from_tool(&store, "s1", "agent_a", false, true).unwrap();
+            assert!(!copy.exists());
+            assert!(store.get_targets_for_skill("s1").unwrap().is_empty());
+        }
     }
 
     /// Contradictory rows for one path are ambiguous evidence, and a fix whose

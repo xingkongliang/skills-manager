@@ -35,7 +35,8 @@ import { warnKeptCopies } from "../lib/keptCopies";
 import { useApp } from "../context/AppContext";
 import { useSkillViewMode } from "../hooks/useSkillViewMode";
 import { useMultiSelect } from "../hooks/useMultiSelect";
-import { useEditedCopyOffer } from "../hooks/useEditedCopyOffer";
+import { useGuardedRemoval } from "../hooks/useGuardedRemoval";
+import { alsoReadBy } from "../lib/sharedFolders";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { TagRenameDialog } from "../components/TagRenameDialog";
 import { SkillDetailPanel } from "../components/SkillDetailPanel";
@@ -200,7 +201,7 @@ export function MySkills() {
   const [updatingSkillId, setUpdatingSkillId] = useState<string | null>(null);
   const [batchUpdating, setBatchUpdating] = useState(false);
   const [togglingTarget, setTogglingTarget] = useState<{ skillId: string; tool: string } | null>(null);
-  const { attempt: attemptRemoval, dialog: editedCopyDialog } = useEditedCopyOffer();
+  const { attempt: attemptRemoval, dialog: removalDialog } = useGuardedRemoval();
   const [gitStatus, setGitStatus] = useState<GitBackupStatus | null>(null);
   const [gitRemoteConfig, setGitRemoteConfig] = useState("");
   const [tagEditSkillId, setTagEditSkillId] = useState<string | null>(null);
@@ -567,12 +568,14 @@ export function MySkills() {
           toast.success(t("mySkills.targetInstalled", { name: skill.name, agent: displayName }));
           await refreshManagedSkills();
         } else {
+          const others = alsoReadBy([toolKey], tools);
           await attemptRemoval(
-            (force) => api.unsyncSkillFromTool(skill.id, toolKey, force),
+            (force) => api.unsyncSkillFromTool(skill.id, toolKey, force, others.length > 0),
             async () => {
               toast.success(t("mySkills.targetUninstalled", { name: skill.name, agent: displayName }));
               await refreshManagedSkills();
-            }
+            },
+            others
           );
         }
       } catch (error: unknown) {
@@ -2048,7 +2051,7 @@ export function MySkills() {
         onClose={() => setBatchSyncDialogOpen(false)}
         onApply={handleBatchSyncAgents}
       />
-      {editedCopyDialog}
+      {removalDialog}
     </div>
   );
 }
