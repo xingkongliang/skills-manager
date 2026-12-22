@@ -75,6 +75,10 @@ function parseGitRef(ref: string): SkillSourceInfo | null {
   return { key: `repo:${host}/${path}`, label, kind: "repo" };
 }
 
+/** `owner/repo` for a repository URL, also in GitHub's `/tree/<branch>` form. */
+export const gitRepoLabel = (url: string) =>
+  parseGitRef(url.replace(/\/tree\/.+$/, ""))?.label ?? url;
+
 /**
  * The many call sites differ only in which of the two references wins, so the
  * pair is normalised once: prefer the resolved URL and fall back to the raw one.

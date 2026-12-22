@@ -23,7 +23,7 @@ const skill = (id: string, source_ref: string | null, source_type = "git"): Mana
   status: "ok",
   targets: [],
   preset_ids: [],
-  tags: [],
+  tags: [], note: "",
 });
 
 describe("sourceCandidates", () => {

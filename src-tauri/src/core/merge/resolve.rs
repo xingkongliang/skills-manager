@@ -175,6 +175,7 @@ fn apply_use_remote(
     let meta = SkillMetaFile {
         schema_version: theirs_skill.meta.schema_version,
         skill_id: skill_id.to_string(),
+        name: theirs_skill.meta.name.clone(),
         path_key: path_key(&target_path),
         path: target_path,
         enabled: theirs_skill.meta.enabled,
@@ -220,6 +221,7 @@ fn apply_keep_both(
     let meta = SkillMetaFile {
         schema_version: theirs_skill.meta.schema_version,
         skill_id: new_id,
+        name: theirs_skill.meta.name.clone(),
         path_key: path_key(&target_path),
         path: target_path,
         enabled: theirs_skill.meta.enabled,

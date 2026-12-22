@@ -1248,6 +1248,48 @@ pub async fn export_skill_to_project(
     .await?
 }
 
+/// Copy or link the skills of a preset that `agents` lack into a project, as
+/// one batch: if anything is in the way, nothing is written.
+#[tauri::command]
+pub async fn add_preset_to_project(
+    store: State<'_, Arc<SkillStore>>,
+    preset_id: String,
+    project_id: String,
+    agents: Vec<String>,
+) -> Result<(), AppError> {
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        add_preset_to_project_internal(&store, &preset_id, &project_id, &agents)
+    })
+    .await?
+}
+
+fn add_preset_to_project_internal(
+    store: &SkillStore,
+    preset_id: &str,
+    project_id: &str,
+    agents: &[String],
+) -> Result<(), AppError> {
+    crate::core::scenario_service::ensure_scenario_exists(store, preset_id)?;
+    let skill_ids = store
+        .get_skill_ids_for_scenario(preset_id)
+        .map_err(AppError::db)?;
+    // Its details name two preset skills with one folder name, not something in
+    // the way, which is what the app takes the details of a refusal for.
+    let plan = plan_project_deploy(store, project_id, &skill_ids, agents).map_err(|e| {
+        match &e.details {
+            Some(details) => AppError::invalid_input(
+                details.conflicts.iter().map(|c| c.reason.as_str()).collect::<Vec<_>>().join("; "),
+            ),
+            None => e,
+        }
+    })?;
+    match project_deploy_conflicts(&plan) {
+        Some(conflict) => Err(conflict),
+        None => apply_project_deploy(store, &plan),
+    }
+}
+
 pub fn export_skill_to_project_internal(
     store: &SkillStore,
     skill_id: String,
@@ -1470,6 +1512,7 @@ pub fn delete_project_skill_internal(
     };
 
     ensure_dir_within_root(&target, &target_root)?;
+    refuse_library_dir(&target)?;
     // Check the directory that is about to go, not one found by name: the
     // enabled and disabled slots can hold different things.
     if !force {
@@ -1497,10 +1540,27 @@ pub fn remove_planned_project_copy(
         .find(|root| path.starts_with(root))
         .ok_or_else(|| AppError::invalid_input("Invalid skill directory path"))?;
     ensure_dir_within_root(&path, &root)?;
+    refuse_library_dir(&path)?;
     if !force {
         ensure_removable(store, &record, &path)?;
     }
     remove_workspace_skill_target(&path)
+}
+
+/// A project's skills folder can be a link to the library. What it lists is
+/// then the library's own folders, which no removal from a project may delete,
+/// `force` or not.
+fn refuse_library_dir(target: &Path) -> Result<(), AppError> {
+    if !sync_engine::is_library_dir(target, "copy", None).map_err(AppError::io)? {
+        return Ok(());
+    }
+    Err(AppError::target_conflict(
+        "Refusing to remove a skill from the library: this project's skills folder is a link to it",
+        vec![TargetConflictDetail {
+            path: target.to_string_lossy().to_string(),
+            reason: "is the library's own folder".to_string(),
+        }],
+    ))
 }
 
 /// Refuse unless what sits at `target` is a scanned project skill whose
@@ -1567,6 +1627,19 @@ pub struct ProjectAgentGroup {
     pub skills_root: String,
     #[serde(skip)]
     pub disabled_root: Option<PathBuf>,
+}
+
+/// Why [`project_agent_group`] found nothing for `agent`: no such agent, or
+/// one without a skills directory in this project.
+pub fn no_project_agent(store: &SkillStore, agent: &str) -> AppError {
+    let known = tool_adapters::all_tool_adapters(store)
+        .iter()
+        .any(|adapter| adapter.key == agent);
+    AppError::not_found(if known {
+        format!("{agent} has no skills directory in this project")
+    } else {
+        tool_service::unknown_agent(store, agent)
+    })
 }
 
 /// Resolve any agent key to the project directory it writes into. Warp, Cline
@@ -1699,7 +1772,7 @@ pub fn plan_project_deploy(
     let mut groups: Vec<ProjectAgentGroup> = Vec::new();
     for agent in agents {
         let group = project_agent_group(store, &project, agent)
-            .ok_or_else(|| AppError::not_found(format!("Unknown agent: {}", agent)))?;
+            .ok_or_else(|| no_project_agent(store, agent))?;
         if project.workspace_type != "linked" {
             let row = rows
                 .iter()
@@ -1751,8 +1824,22 @@ pub fn plan_project_deploy(
                 .chain(disabled_path)
                 .find(|path| std::fs::symlink_metadata(path).is_ok());
 
+            // The project may keep this very skill in a subfolder; a second copy
+            // at the top would load twice.
+            let nested = variants.iter().find(|v| {
+                v.agent == group.key
+                    && find_best_center_match(v, &all_managed).is_some_and(|m| m.id == skill.id)
+            });
+
             let (state, sync_status, path) = match occupied {
-                None => (ProjectDeployState::Create, None, enabled_path),
+                None => match nested {
+                    Some(variant) => (
+                        ProjectDeployState::AlreadyDeployed,
+                        Some(classify_sync_status(variant, Some(&skill))),
+                        PathBuf::from(&variant.path),
+                    ),
+                    None => (ProjectDeployState::Create, None, enabled_path),
+                },
                 Some(path) => {
                     let variant = find_variant(&variants, &group.key, &dir_name);
                     let matched = variant.and_then(|v| find_best_center_match(v, &all_managed));
@@ -1913,25 +2000,25 @@ fn removal_is_safe(
             }
         });
     }
-    // A real copy needs equal hashes *and* nothing the library copy lacks:
-    // the hash skips `.gitignore`, `.git` and links, so equal hashes alone
-    // would let those go with it (#593). An unreadable entry is not proof of
-    // absence, so an error here is unsafe too.
+    // Equal hashes are not enough for a real copy: the hash skips `.gitignore`,
+    // `.git` and links, which would go with it (#593). A copy that cannot be
+    // read is unsafe too.
     sync_status == "in_sync"
         && matched.is_some_and(|managed| {
-            crate::core::removals::removed_paths(
+            sync_engine::copy_is_unedited(
                 Path::new(&variant.path),
                 Path::new(&managed.central_path),
+                &[],
             )
-            .is_ok_and(|extra| extra.is_empty())
+            .unwrap_or(false)
         })
 }
 
 /// Why a copy is not safe to remove. An in-sync copy can only be unsafe
-/// because it holds entries the hash does not see.
+/// because of something the hash does not see.
 fn unsafe_removal_reason(sync_status: &str) -> String {
     if sync_status == "in_sync" {
-        "has content not in the library (files the library copy lacks, such as .gitignore, .git or links)".to_string()
+        "has content not in the library (it differs in something like .gitignore, .git, links or execute bits)".to_string()
     } else {
         format!("has content not in the library (sync status: {sync_status})")
     }
@@ -1956,7 +2043,7 @@ pub fn plan_project_undeploy(
         let mut groups: Vec<ProjectAgentGroup> = Vec::new();
         for agent in agents {
             let group = project_agent_group(store, &project, agent)
-                .ok_or_else(|| AppError::not_found(format!("Unknown agent: {}", agent)))?;
+                .ok_or_else(|| no_project_agent(store, agent))?;
             if !groups.iter().any(|existing| existing.key == group.key) {
                 groups.push(group);
             }
@@ -1984,6 +2071,8 @@ pub fn plan_project_undeploy(
         if !skill_ids.contains(&matched.id) {
             continue;
         }
+        // Here, so that a dry run says it and nothing else is removed first.
+        refuse_library_dir(Path::new(&variant.path))?;
         let sync_status = classify_sync_status(variant, Some(matched));
         plan.push(ProjectRemovalTarget {
             skill_id: matched.id.clone(),
@@ -1997,6 +2086,48 @@ pub fn plan_project_undeploy(
         });
     }
     Ok(plan)
+}
+
+/// The planned removals in a folder that installed agents outside `agents`
+/// read as well, and who they are.
+///
+/// Folders are compared by physical location: repositories link one agent's
+/// folder to another's. An agent that also scans `~/.agents/skills` reads the
+/// folder of that name in a project too.
+pub fn project_removals_shared_with_others(
+    store: &SkillStore,
+    rec: &ProjectRecord,
+    plan: &[ProjectRemovalTarget],
+    agents: &[String],
+) -> Vec<(String, Vec<String>)> {
+    let resolved = |dir: &Path| dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let project = Path::new(&rec.path);
+    let others: Vec<(String, Vec<PathBuf>)> = tool_adapters::all_tool_adapters(store)
+        .into_iter()
+        .filter(|adapter| adapter.is_installed() && !agents.contains(&adapter.key))
+        .map(|adapter| {
+            let own = std::iter::once(adapter.project_relative_skills_dir());
+            let dirs = own
+                .chain(adapter.additional_scan_dirs.iter().map(String::as_str))
+                // A custom agent may have no project folder.
+                .filter(|dir| !dir.is_empty())
+                .map(|dir| resolved(&project.join(dir)))
+                .collect();
+            (adapter.key, dirs)
+        })
+        .collect();
+    plan.iter()
+        .filter_map(|target| {
+            // A disabled copy is in nobody's folder.
+            let place = resolved(Path::new(&target.path).parent()?);
+            let readers: Vec<String> = others
+                .iter()
+                .filter(|(_, dirs)| dirs.iter().any(|dir| place.starts_with(dir)))
+                .map(|(key, _)| key.clone())
+                .collect();
+            (!readers.is_empty()).then(|| (target.path.clone(), readers))
+        })
+        .collect()
 }
 
 /// The refusal for removals that could lose content. `None` when all are safe.
@@ -2990,6 +3121,56 @@ mod project_plan_tests {
     }
 
     #[test]
+    fn adding_a_preset_to_a_project_writes_what_is_missing_or_nothing() {
+        let fx = fixture(&["claude_code"]);
+        fx.store
+            .insert_scenario(&crate::core::skill_store::ScenarioRecord {
+                id: "web".to_string(),
+                name: "Web".to_string(),
+                description: None,
+                icon: None,
+                sort_order: 0,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .unwrap();
+        for name in ["alpha", "beta"] {
+            library_skill(&fx, name, name, "# Library");
+            fx.store.add_skill_to_scenario("web", name).unwrap();
+        }
+        let root = fx.repo.join(".claude/skills");
+        let add = || {
+            add_preset_to_project_internal(&fx.store, "web", &fx.project_id, &["claude_code".into()])
+        };
+        fs::create_dir_all(root.join("beta")).unwrap();
+        fs::write(root.join("beta/notes.txt"), "mine").unwrap();
+
+        assert_eq!(conflict_paths(&add().unwrap_err()), [root.join("beta")]);
+        assert!(!root.join("alpha").exists(), "half a preset was installed");
+
+        fs::remove_dir_all(root.join("beta")).unwrap();
+        add().unwrap();
+        assert!(root.join("alpha/SKILL.md").is_file() && root.join("beta/SKILL.md").is_file());
+        add().unwrap();
+
+        // Kept in a subfolder, it is there: no second copy at the top.
+        fs::create_dir_all(root.join("group")).unwrap();
+        fs::rename(root.join("beta"), root.join("group/beta")).unwrap();
+        add().unwrap();
+        assert!(!root.join("beta").exists());
+
+        // Two members with one folder name are not "something in the way".
+        library_skill(&fx, "twin", "other/gamma", "# Other");
+        library_skill(&fx, "gamma", "gamma", "# Gamma");
+        for id in ["twin", "gamma"] {
+            fx.store.add_skill_to_scenario("web", id).unwrap();
+        }
+        let err = add().unwrap_err();
+        assert!(err.details.is_none());
+        assert!(err.message.contains("gamma"), "{err}");
+    }
+
+    #[test]
     fn deploy_plan_creates_then_recognizes_the_same_skill_without_writing_on_plan() {
         let fx = fixture(&["claude_code"]);
         let demo = library_skill(&fx, "s-demo", "demo", "# Demo");
@@ -3173,6 +3354,24 @@ mod project_plan_tests {
         assert!(fx.repo.join(".claude/skills/mine/SKILL.md").is_file());
     }
 
+    /// With the project's skills folder linked to the library, removing a skill
+    /// from the project deleted it from the library.
+    #[cfg(unix)]
+    #[test]
+    fn delete_never_reaches_the_library_through_a_linked_skills_folder() {
+        let fx = fixture(&["claude_code"]);
+        let demo = library_skill(&fx, "s-demo", "demo", "# Demo");
+        fs::remove_dir(fx.repo.join(".claude/skills")).unwrap();
+        std::os::unix::fs::symlink(central_repo::skills_dir(), fx.repo.join(".claude/skills")).unwrap();
+
+        let err = delete_project_skill_internal(&fx.store, fx.project_id.clone(), "demo".into(), "claude_code".into(), true).unwrap_err();
+
+        assert_eq!(conflict_paths(&err).len(), 1);
+        assert!(Path::new(&demo.central_path).join("SKILL.md").is_file());
+        let plan = plan_project_undeploy(&fx.store, &fx.project_id, &ids(&[&demo]), &[]);
+        assert_eq!(conflict_paths(&plan.unwrap_err()).len(), 1, "a dry run says so too");
+    }
+
     /// A directory the scanner does not recognize as a skill (no SKILL.md)
     /// cannot be judged, so without force it is not deleted either.
     #[test]
@@ -3266,8 +3465,8 @@ mod project_plan_tests {
     }
 
     /// Equal hashes do not prove a copy holds nothing of its own: the hash
-    /// skips `.gitignore`, `.git` and links (#593). Anything in the copy that
-    /// the library copy lacks makes the removal unsafe.
+    /// skips `.gitignore`, `.git` and links (#593). Any difference there makes
+    /// the removal unsafe.
     #[cfg(unix)]
     #[test]
     fn undeploy_refuses_an_in_sync_copy_holding_entries_the_library_lacks() {
@@ -3275,7 +3474,10 @@ mod project_plan_tests {
         fx.store.set_setting("sync_mode", "copy").unwrap();
         let demo = library_skill(&fx, "s-demo", "demo", "# Demo");
         let copy = fx.repo.join(".claude/skills/demo");
-        let extras: [(&str, fn(&Path)); 3] = [
+        fs::create_dir_all(Path::new(&demo.central_path).join("sub")).unwrap();
+        fs::write(Path::new(&demo.central_path).join("sub/.gitignore"), "*.log\n").unwrap();
+        let extras: [(&str, fn(&Path)); 4] = [
+            ("changed .gitignore", |copy| fs::write(copy.join("sub/.gitignore"), "mine\n").unwrap()),
             (".gitignore", |copy| fs::write(copy.join(".gitignore"), "secrets/\n").unwrap()),
             (".git", |copy| {
                 fs::create_dir_all(copy.join(".git")).unwrap();

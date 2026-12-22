@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { useApp } from "../context/AppContext";
 import { mapGitErrorMessage } from "../lib/gitErrors";
 import { useSetAsideOffer } from "../hooks/useSetAsideOffer";
+import { useRestoreDeployOffer } from "../hooks/useRestoreDeployOffer";
 import * as api from "../lib/tauri";
 
 const PROMPT_SETTING_KEY = "backup_first_run_prompt";
@@ -24,6 +25,7 @@ export function FirstRunRestoreDialog() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { attempt, announceLocalCopies, dialog: setAsideDialog } = useSetAsideOffer();
+  const { offer: offerDeploy, dialog: deployDialog } = useRestoreDeployOffer();
 
   useEffect(() => {
     if (skillsLoading || checked) return;
@@ -40,7 +42,8 @@ export function FirstRunRestoreDialog() {
     })();
   }, [skillsLoading, checked, managedSkills.length]);
 
-  if (!open) return null;
+  // The deploy step outlives this dialog, which closes once the restore is done.
+  if (!open) return deployDialog;
 
   const dismiss = async () => {
     if (busy) return;
@@ -66,6 +69,7 @@ export function FirstRunRestoreDialog() {
         await Promise.all([refreshManagedSkills(), refreshPresets()]);
         toast.success(t("firstRun.restoreSuccess"));
         setOpen(false);
+        offerDeploy();
       });
     } catch (err) {
       setError(mapGitErrorMessage(err, t));

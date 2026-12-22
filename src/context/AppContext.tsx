@@ -1,18 +1,16 @@
 /* eslint-disable react-refresh/only-export-components */
-import { createContext, useContext, useState, useEffect, useCallback, useRef, type ReactNode } from "react";
+import { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { AppUpdateInfo, ManagedSkill, Project, Preset, ToolInfo } from "../lib/tauri";
 import * as api from "../lib/tauri";
 import i18n from "../i18n";
+import { warnKeptCopies } from "../lib/keptCopies";
+import { singleFlight } from "../lib/singleFlight";
 import { applyTextSize } from "../lib/textScale";
 import { toast } from "sonner";
 
 interface AppState {
   presets: Preset[];
-  /** Backend-tracked "last applied to default targets". Drives the "Applied to..." status, not the sidebar selection. */
-  activePreset: Preset | null;
-  /** Frontend-only "currently being viewed/edited" preset. Persisted to localStorage. UI selection. */
-  viewedPreset: Preset | null;
   tools: ToolInfo[];
   managedSkills: ManagedSkill[];
   projects: Project[];
@@ -29,132 +27,98 @@ interface AppState {
   refreshTools: () => Promise<void>;
   refreshManagedSkills: () => Promise<void>;
   refreshProjects: () => Promise<void>;
-  setViewedPresetId: (id: string) => void;
   applyPresetToDefault: (id: string) => Promise<void>;
-  clearAppError: () => void;
   openHelp: () => void;
   closeHelp: () => void;
   openSkillDetailById: (skillId: string) => void;
   closeSkillDetail: () => void;
 }
 
-const VIEWED_PRESET_LS_KEY = "skills-manager.viewedPresetId";
-const LEGACY_VIEWED_PRESET_LS_KEY = "skills-manager.viewedScenarioId";
-
 const AppContext = createContext<AppState | null>(null);
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const SKILL_UPDATE_TOAST_ID = "skill-update-available";
   const APP_UPDATE_TOAST_ID = "app-update-available";
+  const AUTO_UPDATED_TOAST_ID = "skill-auto-updated";
+  const AUTO_UPDATE_HELD_BACK_TOAST_ID = "skill-auto-update-held-back";
+  const AUTO_UPDATE_FAILED_TOAST_ID = "skill-auto-update-failed";
   const [presets, setPresets] = useState<Preset[]>([]);
-  const [activePreset, setActivePreset] = useState<Preset | null>(null);
-  const [viewedPresetId, setViewedPresetIdState] = useState<string | null>(() => {
-    try {
-      return localStorage.getItem(VIEWED_PRESET_LS_KEY) || localStorage.getItem(LEGACY_VIEWED_PRESET_LS_KEY);
-    } catch {
-      return null;
-    }
-  });
   const [tools, setTools] = useState<ToolInfo[]>([]);
   const [managedSkills, setManagedSkills] = useState<ManagedSkill[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
-  const [appError, setAppError] = useState<string | null>(null);
+  // What failed to load, by its text key. Each load clears only itself: they run
+  // side by side, and one that works says nothing about the others.
+  const [failedLoads, setFailedLoads] = useState<string[]>([]);
+  const appError = failedLoads.length > 0
+    ? i18n.t("common.loadFailed", { item: failedLoads.map((key) => i18n.t(key)).join(", ") })
+    : null;
   const [helpOpen, setHelpOpen] = useState(false);
   const [detailSkillId, setDetailSkillId] = useState<string | null>(null);
   const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null);
-  const autoCheckInFlightRef = useRef(false);
+  const skillUpdateCheckedRef = useRef(false);
   const appUpdateCheckedRef = useRef(false);
   const lastUpdateNotificationRef = useRef<string | null>(null);
-  const lastActivePresetIdRef = useRef<string | null>(null);
 
-  const setTranslatedError = useCallback((key: string) => {
-    setAppError(i18n.t("common.loadFailed", { item: i18n.t(key) }));
+  const noteLoad = useCallback((key: string, ok: boolean) => {
+    setFailedLoads((failed) => {
+      if (failed.includes(key) !== ok) return failed;
+      return ok ? failed.filter((other) => other !== key) : [...failed, key];
+    });
   }, []);
 
-  const refreshPresets = useCallback(async () => {
+  const refreshPresets = useMemo(() => singleFlight(async () => {
     try {
-      const [s, active] = await Promise.all([
-        api.getPresets(),
-        api.getActivePreset(),
-      ]);
-      setPresets(s);
-      setActivePreset(active);
-      const previousActiveId = lastActivePresetIdRef.current;
-      const nextActiveId = active?.id ?? null;
-      if (previousActiveId !== nextActiveId) {
-        lastActivePresetIdRef.current = nextActiveId;
-        // Carry the sidebar along only when the user was viewing the old
-        // active preset — that way an external switch (e.g. CLI) follows,
-        // but a user who's browsing some other preset isn't yanked away.
-        // Skip the initial load (previousActiveId === null) entirely so a
-        // persisted viewedPreset from localStorage isn't clobbered.
-        if (nextActiveId && previousActiveId !== null) {
-          setViewedPresetIdState((current) => {
-            if (current !== previousActiveId) return current;
-            try {
-              localStorage.setItem(VIEWED_PRESET_LS_KEY, nextActiveId);
-            } catch {
-              // localStorage may be unavailable; selection is still tracked in memory.
-            }
-            return nextActiveId;
-          });
-        }
-      }
-      setAppError(null);
+      setPresets(await api.getPresets());
+      noteLoad("common.presets", true);
     } catch (e) {
       console.error("Failed to load presets:", e);
-      setTranslatedError("common.presets");
+      noteLoad("common.presets", false);
     }
-  }, [setTranslatedError]);
+  }), [noteLoad]);
 
-  const refreshTools = useCallback(async () => {
+  const refreshTools = useMemo(() => singleFlight(async () => {
     try {
       const t = await api.getToolStatus();
       setTools(t);
-      setAppError(null);
+      noteLoad("common.agents", true);
     } catch (e) {
       console.error("Failed to load tools:", e);
-      setTranslatedError("common.agents");
+      noteLoad("common.agents", false);
     }
-  }, [setTranslatedError]);
+  }), [noteLoad]);
 
-  const refreshProjects = useCallback(async () => {
+  const refreshProjects = useMemo(() => singleFlight(async () => {
     try {
       const p = await api.getProjects();
       setProjects(p);
     } catch (e) {
       console.error("Failed to load projects:", e);
     }
-  }, []);
+  }), []);
 
-  const refreshManagedSkills = useCallback(async () => {
+  const loadSkills = useMemo(() => singleFlight(async () => {
     try {
       const skills = await api.getManagedSkills();
       setManagedSkills(skills);
-      setAppError(null);
+      noteLoad("common.skills", true);
     } catch (e) {
       console.error("Failed to load managed skills:", e);
-      setTranslatedError("common.skills");
+      noteLoad("common.skills", false);
     }
+  }), [noteLoad]);
+
+  const refreshManagedSkills = useCallback(async () => {
+    await loadSkills();
     // Managed skill changes affect project sync health badges
     refreshProjects();
-  }, [setTranslatedError, refreshProjects]);
+  }, [loadSkills, refreshProjects]);
 
   const refreshAppData = useCallback(async () => {
     setLoading(true);
-    await Promise.all([refreshPresets(), refreshTools(), refreshManagedSkills(), refreshProjects()]);
+    await Promise.all([refreshPresets(), refreshTools(), loadSkills(), refreshProjects()]);
     setLoading(false);
-  }, [refreshManagedSkills, refreshProjects, refreshPresets, refreshTools]);
-
-  const setViewedPresetId = useCallback((id: string) => {
-    setViewedPresetIdState(id);
-    try {
-      localStorage.setItem(VIEWED_PRESET_LS_KEY, id);
-    } catch {
-      // localStorage may be unavailable; selection is still tracked in memory.
-    }
-  }, []);
+  }, [loadSkills, refreshProjects, refreshPresets, refreshTools]);
 
   const handleApplyPresetToDefault = useCallback(
     async (id: string) => {
@@ -163,29 +127,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     },
     [refreshManagedSkills, refreshPresets]
   );
-
-  // Resolve viewedPreset: persisted id > activePreset > first preset.
-  // Persist whichever resolves so the next launch matches what the user saw.
-  const viewedPreset = (() => {
-    if (viewedPresetId) {
-      const found = presets.find((s) => s.id === viewedPresetId);
-      if (found) return found;
-    }
-    return activePreset ?? presets[0] ?? null;
-  })();
-
-  useEffect(() => {
-    if (!viewedPreset) return;
-    if (viewedPreset.id !== viewedPresetId) {
-      // Persist the resolved fallback so subsequent reads are stable.
-      setViewedPresetIdState(viewedPreset.id);
-      try {
-        localStorage.setItem(VIEWED_PRESET_LS_KEY, viewedPreset.id);
-      } catch {
-        // ignore
-      }
-    }
-  }, [viewedPreset, viewedPresetId]);
 
   useEffect(() => {
     async function init() {
@@ -343,16 +284,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // Check skill updates on startup (non-blocking, silent). When the user has
   // opted in via the Settings toggle, also apply any available updates.
+  //
+  // Once per process, like the app update check above, and for the same
+  // reason: `refreshAppData` flips `loading` on every file-change event. The
+  // old in-flight guard only blocked overlap, so a busy watcher re-ran the
+  // whole check-and-update round back to back for hours, and its toasts piled
+  // up while the window was hidden (sonner pauses their timers then).
   useEffect(() => {
-    if (loading || managedSkills.length === 0) return;
+    if (loading || managedSkills.length === 0 || skillUpdateCheckedRef.current) return;
     const hasGitSkills = managedSkills.some(
       (s) => s.source_type === "git" || s.source_type === "skillssh"
     );
-    if (!hasGitSkills || autoCheckInFlightRef.current) return;
+    if (!hasGitSkills) return;
 
     // Delay to avoid slowing down initial render
     const timer = setTimeout(() => {
-      autoCheckInFlightRef.current = true;
+      skillUpdateCheckedRef.current = true;
       (async () => {
         try {
           await api.checkAllSkillUpdates(false);
@@ -374,7 +321,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
               skills = await api.getManagedSkills();
               if (result.refreshed > 0) {
                 toast.success(
-                  i18n.t("mySkills.autoUpdated", { count: result.refreshed })
+                  i18n.t("mySkills.autoUpdated", { count: result.refreshed }),
+                  { id: AUTO_UPDATED_TOAST_ID }
                 );
               }
               // Held back rather than applied: updating would have removed
@@ -384,15 +332,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
                   i18n.t("mySkills.batchHeldBack", {
                     count: result.held_back.length,
                     names: result.held_back.slice(0, 3).join("、"),
-                  })
+                  }),
+                  { id: AUTO_UPDATE_HELD_BACK_TOAST_ID }
                 );
               }
+              warnKeptCopies(i18n.t, result.kept_copies);
               if (result.failed.length > 0) {
                 console.warn("Auto-update failures:", result.failed);
                 toast.error(
                   i18n.t("mySkills.autoUpdateFailed", {
                     count: result.failed.length,
-                  })
+                  }),
+                  { id: AUTO_UPDATE_FAILED_TOAST_ID }
                 );
               }
             }
@@ -406,8 +357,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
           // Startup round is non-blocking and does not toast on failure, but
           // log so a broken check/update is still diagnosable.
           console.error("Startup skill update round failed:", err);
-        } finally {
-          autoCheckInFlightRef.current = false;
         }
       })();
     }, 3000);
@@ -440,8 +389,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     <AppContext.Provider
       value={{
         presets,
-        activePreset,
-        viewedPreset,
         tools,
         managedSkills,
         projects,
@@ -456,9 +403,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         refreshTools,
         refreshManagedSkills,
         refreshProjects,
-        setViewedPresetId,
         applyPresetToDefault: handleApplyPresetToDefault,
-        clearAppError: () => setAppError(null),
         openHelp: () => setHelpOpen(true),
         closeHelp: () => setHelpOpen(false),
         openSkillDetailById: (skillId: string) => setDetailSkillId(skillId),
