@@ -390,7 +390,7 @@ pub fn sync_skill(
                                     target,
                                     source
                                 );
-                                copy_dir_recursive(source, target)?;
+                                write_copy(source, target)?;
                                 Ok(SyncMode::Copy)
                             }
                         }
@@ -399,12 +399,12 @@ pub fn sync_skill(
             }
             #[cfg(all(not(unix), not(windows)))]
             {
-                copy_dir_recursive(source, target)?;
+                write_copy(source, target)?;
                 Ok(SyncMode::Copy)
             }
         }
         SyncMode::Copy => {
-            copy_dir_recursive(source, target)?;
+            write_copy(source, target)?;
             Ok(SyncMode::Copy)
         }
     }
@@ -871,6 +871,15 @@ pub fn remove_target(target: &Path) -> Result<()> {
         std::fs::remove_file(target)?;
     }
     Ok(())
+}
+
+/// Write a new copy at `target`, where nothing is. One that fails partway is
+/// taken away again: what is left would pass for a copy the user edited.
+fn write_copy(source: &Path, target: &Path) -> Result<()> {
+    std::fs::create_dir(target)?;
+    copy_dir_recursive(source, target).inspect_err(|_| {
+        let _ = std::fs::remove_dir_all(target);
+    })
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
@@ -1572,6 +1581,22 @@ mod tests {
         assert!(!dst.join(".git").exists());
         assert!(dst.join("subdir/file.md").exists());
         assert!(dst.join("root.md").exists());
+    }
+
+    /// The disk filling up partway left half a skill, which then passed for a
+    /// copy the user had edited and was never completed.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_that_fails_partway_leaves_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_tmp, source, target) = library_and_copy();
+        fs::remove_dir_all(&target).unwrap();
+        fs::set_permissions(source.join("scripts/run.sh"), fs::Permissions::from_mode(0o000))
+            .unwrap();
+
+        sync_skill(&source, &target, SyncMode::Copy, ReplacePolicy::NoClobber).unwrap_err();
+
+        assert!(!target.exists());
     }
 
     // ── ensure_dst_not_inside_src ──

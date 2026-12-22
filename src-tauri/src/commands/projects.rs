@@ -1470,6 +1470,7 @@ pub fn delete_project_skill_internal(
     };
 
     ensure_dir_within_root(&target, &target_root)?;
+    refuse_library_dir(&target)?;
     // Check the directory that is about to go, not one found by name: the
     // enabled and disabled slots can hold different things.
     if !force {
@@ -1497,10 +1498,27 @@ pub fn remove_planned_project_copy(
         .find(|root| path.starts_with(root))
         .ok_or_else(|| AppError::invalid_input("Invalid skill directory path"))?;
     ensure_dir_within_root(&path, &root)?;
+    refuse_library_dir(&path)?;
     if !force {
         ensure_removable(store, &record, &path)?;
     }
     remove_workspace_skill_target(&path)
+}
+
+/// A project's skills folder can be a link to the library. What it lists is
+/// then the library's own folders, which no removal from a project may delete,
+/// `force` or not.
+fn refuse_library_dir(target: &Path) -> Result<(), AppError> {
+    if !sync_engine::is_library_dir(target, "copy", None).map_err(AppError::io)? {
+        return Ok(());
+    }
+    Err(AppError::target_conflict(
+        "Refusing to remove a skill from the library: this project's skills folder is a link to it",
+        vec![TargetConflictDetail {
+            path: target.to_string_lossy().to_string(),
+            reason: "is the library's own folder".to_string(),
+        }],
+    ))
 }
 
 /// Refuse unless what sits at `target` is a scanned project skill whose
@@ -3171,6 +3189,22 @@ mod project_plan_tests {
         let err = delete_project_skill_internal(&fx.store, fx.project_id.clone(), "mine".into(), "claude_code".into(), false).unwrap_err();
         assert_eq!(conflict_paths(&err).len(), 1);
         assert!(fx.repo.join(".claude/skills/mine/SKILL.md").is_file());
+    }
+
+    /// With the project's skills folder linked to the library, removing a skill
+    /// from the project deleted it from the library.
+    #[cfg(unix)]
+    #[test]
+    fn delete_never_reaches_the_library_through_a_linked_skills_folder() {
+        let fx = fixture(&["claude_code"]);
+        let demo = library_skill(&fx, "s-demo", "demo", "# Demo");
+        fs::remove_dir(fx.repo.join(".claude/skills")).unwrap();
+        std::os::unix::fs::symlink(central_repo::skills_dir(), fx.repo.join(".claude/skills")).unwrap();
+
+        let err = delete_project_skill_internal(&fx.store, fx.project_id.clone(), "demo".into(), "claude_code".into(), true).unwrap_err();
+
+        assert_eq!(conflict_paths(&err).len(), 1);
+        assert!(Path::new(&demo.central_path).join("SKILL.md").is_file());
     }
 
     /// A directory the scanner does not recognize as a skill (no SKILL.md)

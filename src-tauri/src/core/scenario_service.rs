@@ -1906,11 +1906,7 @@ fn apply_add(
     // Shared skills directories: a row of another agent on the same path
     // vouches for it, see `PathEvidence`.
     let mut evidence = PathEvidence::new(store, &existing_targets);
-    let mut preflighted: HashSet<&Path> = HashSet::new();
     for pair in &plan {
-        if !preflighted.insert(pair.target.as_path()) {
-            continue;
-        }
         let DeployStep::Write(recorded_mode) =
             evidence.batch_step(&pair.skill.id, &pair.tool_key, &pair.source, &pair.target)
         else {
@@ -1926,10 +1922,16 @@ fn apply_add(
             // agent that has to name the directory in the way and offer the
             // way out, which a flattened sentence cannot support.
             match e.downcast_ref::<sync_engine::ReplaceRefused>() {
-                Some(refused) => conflicts.push(TargetConflictDetail {
-                    path: refused.target.display().to_string(),
-                    reason: refused.reason.to_string(),
-                }),
+                // Agents sharing a folder are refused for the same path.
+                Some(refused) => {
+                    let path = refused.target.display().to_string();
+                    if !conflicts.iter().any(|c| c.path == path) {
+                        conflicts.push(TargetConflictDetail {
+                            path,
+                            reason: refused.reason.to_string(),
+                        });
+                    }
+                }
                 // Failing to even inspect the target (permissions, a broken
                 // mount) is an IO problem. Reporting it as a conflict would
                 // tell the caller to adopt or move content that may not exist.

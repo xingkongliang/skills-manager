@@ -111,23 +111,34 @@ pub(crate) fn unedited_copies(
         .get_targets_for_skill(&skill.id)
         .map_err(AppError::db)?;
     // Agents sharing a folder have a row each, and an old row may lack the hash.
-    let hashes = scenario_service::recorded_hashes(&targets.iter().collect::<Vec<_>>());
+    let mut memo = Default::default();
+    let keys: Vec<_> = targets
+        .iter()
+        .map(|target| scenario_service::ownership_key(Path::new(&target.target_path), &mut memo))
+        .collect();
     Ok(targets
         .iter()
-        .filter(|target| {
+        .zip(&keys)
+        .filter(|(target, key)| {
+            let rows: Vec<_> = targets
+                .iter()
+                .zip(&keys)
+                .filter(|(_, other)| other == key)
+                .map(|(row, _)| row)
+                .collect();
             target.mode == "copy"
                 && sync_engine::is_removable_deployment(
                     Path::new(&target.target_path),
                     &target.mode,
                     Some(Path::new(&skill.central_path)),
-                    &hashes,
+                    &scenario_service::recorded_hashes(&rows),
                 )
                 .unwrap_or_else(|e| {
                     log::warn!("Cannot compare {}: {e}", target.target_path);
                     false
                 })
         })
-        .map(|target| target.tool.clone())
+        .map(|(target, _)| target.tool.clone())
         .collect())
 }
 
@@ -2914,7 +2925,11 @@ pub fn set_git_source_internal(
         } else {
             None
         };
-        let unedited = unedited_copies(store, &skill)?;
+        let unedited = unedited_copies(store, &skill).inspect_err(|_| {
+            if let Some((staged_path, _)) = &staged {
+                let _ = remove_path_if_exists(staged_path);
+            }
+        })?;
         let description = match staged {
             Some((staged_path, description)) => {
                 swap_skill_directory(&staged_path, Path::new(&skill.central_path))?;
@@ -4172,11 +4187,9 @@ mod tests {
     }
 
     fn point_agent_at(store: &SkillStore, key: &str, dir: &Path) {
-        crate::core::tool_service::set_custom_tool_paths(
-            store,
-            &HashMap::from([(key.to_string(), dir.to_string_lossy().to_string())]),
-        )
-        .unwrap();
+        let mut paths = crate::core::tool_service::get_custom_tool_paths(store);
+        paths.insert(key.to_string(), dir.to_string_lossy().to_string());
+        crate::core::tool_service::set_custom_tool_paths(store, &paths).unwrap();
     }
 
     /// A local skill in the library, deployed as a copy to one agent. Returns
@@ -4264,6 +4277,66 @@ mod tests {
 
         assert!(result.kept_copies.is_empty(), "{:?}", result.kept_copies);
         assert!(fs::read_to_string(copy.join("SKILL.md")).unwrap().ends_with("v2"));
+    }
+
+    /// The deployed version is per folder: a copy put back by hand to the one
+    /// another agent still has is an edit, not a version behind.
+    #[test]
+    fn an_update_keeps_a_copy_set_back_to_another_agents_version() {
+        let repo = test_repo();
+        let store = &repo.store;
+        let (source, _, copy) = copy_deployed_from_a_local_source(&repo);
+        let row = store.get_targets_for_skill("skill-1").unwrap().remove(0);
+        let v1 = row.source_hash.clone();
+        let other = repo._tmp.path().join("other-agent/gen");
+        fs::create_dir_all(&other).unwrap();
+        store
+            .insert_target(&SkillTargetRecord {
+                id: "other".to_string(),
+                tool: "codex".to_string(),
+                target_path: other.to_string_lossy().to_string(),
+                ..row.clone()
+            })
+            .unwrap();
+        store
+            .insert_target(&SkillTargetRecord {
+                source_hash: Some("v2".to_string()),
+                ..row
+            })
+            .unwrap();
+        assert_eq!(
+            crate::core::content_hash::hash_directory_strict(&copy).ok(),
+            v1,
+            "the copy holds what the other agent's row recorded"
+        );
+        fs::write(repo_central(store).join("SKILL.md"), "v2 in the library").unwrap();
+
+        let result = update_to_v2(&repo, &source);
+
+        assert!(fs::read_to_string(copy.join("SKILL.md")).unwrap().ends_with("v1"));
+        assert!(result.kept_copies.contains(&copy.to_string_lossy().to_string()));
+    }
+
+    /// Two agents share the folder and only one has a row for the edited copy.
+    /// Which came first decided whether the batch was refused before or halfway.
+    #[test]
+    fn a_batch_on_a_shared_edited_copy_is_refused_before_it_writes() {
+        let repo = test_repo();
+        let store = &repo.store;
+        let (_, _, copy) = copy_deployed_from_a_local_source(&repo);
+        point_agent_at(store, "codex", copy.parent().unwrap());
+        fs::write(copy.join("old.md"), "my edit").unwrap();
+        // The agents are visited in a random order.
+        for _ in 0..16 {
+            let result = scenario_service::preflight_add_skills_to_tools(
+                store,
+                &["skill-1".to_string()],
+                &["claude_code".to_string(), "codex".to_string()],
+            );
+            let conflicts = result.unwrap_err().details.unwrap().conflicts;
+            assert_eq!(conflicts.len(), 1);
+            assert_eq!(Path::new(&conflicts[0].path), copy);
+        }
     }
 
     fn repo_central(store: &SkillStore) -> PathBuf {
