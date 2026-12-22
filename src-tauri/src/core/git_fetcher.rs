@@ -1414,6 +1414,111 @@ pub fn checkout_revision(repo_dir: &Path, revision: &str) -> Result<()> {
     Ok(())
 }
 
+/// Check out one exact commit of `url` into a fresh temporary directory.
+///
+/// For reading a revision other than the one an install or update checkout is
+/// at: every clone here is `--depth 1` at a branch tip, so an earlier commit is
+/// never already present. This fetches the commit by id — which a server must be
+/// willing to serve (GitHub is; a server may refuse an id no ref points at) —
+/// narrowed to `subpath` the way [`clone_repo_ref_scoped`] narrows, and falling
+/// back to the whole tree when the narrow fetch is unavailable.
+///
+/// The result is detached from its promisor like every other checkout handed
+/// out of this module. Callers clean it up with [`cleanup_temp`].
+pub fn checkout_commit_scoped(
+    url: &str,
+    revision: &str,
+    subpath: Option<&str>,
+    cancel: Option<&Arc<AtomicBool>>,
+    proxy_url: Option<&str>,
+) -> Result<PathBuf> {
+    narrow_then_whole(sparse_pattern(subpath), |sparse| {
+        fetch_commit_into_temp(url, revision, sparse, cancel, proxy_url)
+    })
+}
+
+/// Tries `fetch` narrowed to `sparse`, and on any failure but a cancellation
+/// once more for the whole tree. A cancelled fetch must not be followed by a
+/// second one: the user asked for the whole operation to stop.
+fn narrow_then_whole(
+    sparse: Option<String>,
+    mut fetch: impl FnMut(Option<&str>) -> Result<PathBuf>,
+) -> Result<PathBuf> {
+    if let Some(sparse) = sparse {
+        match fetch(Some(&sparse)) {
+            Ok(dir) => return Ok(dir),
+            Err(e) if is_cancellation(&e) => return Err(e),
+            Err(e) => {
+                log::info!("narrow fetch of '{sparse}' unavailable, using the whole tree: {e}");
+            }
+        }
+    }
+    fetch(None)
+}
+
+fn fetch_commit_into_temp(
+    url: &str,
+    revision: &str,
+    sparse: Option<&str>,
+    cancel: Option<&Arc<AtomicBool>>,
+    proxy_url: Option<&str>,
+) -> Result<PathBuf> {
+    let dir = std::env::temp_dir().join(format!("{CLONE_TEMP_PREFIX}{}", uuid::Uuid::new_v4()));
+    let result = (|| -> Result<()> {
+        std::fs::create_dir_all(&dir)?;
+        let quiet = None;
+        run_git_watched_at(&dir, &["init", "--quiet"], None, cancel, &quiet)?;
+        run_git_watched_at(&dir, &["remote", "add", "origin", url], None, cancel, &quiet)?;
+        if let Some(sparse) = sparse {
+            // Registered before the fetch, so the checkout below may fetch the
+            // blobs it writes — and only those.
+            run_git_watched_at(&dir, &["config", "remote.origin.promisor", "true"], None, cancel, &quiet)?;
+            run_git_watched_at(
+                &dir,
+                &["config", "remote.origin.partialclonefilter", "blob:none"],
+                None,
+                cancel,
+                &quiet,
+            )?;
+            run_git_watched_at(
+                &dir,
+                &["fetch", "--depth", "1", "--filter=blob:none", "origin", revision],
+                proxy_url,
+                cancel,
+                &quiet,
+            )?;
+            run_git_watched_at(
+                &dir,
+                &["sparse-checkout", "set", "--cone", sparse],
+                proxy_url,
+                cancel,
+                &quiet,
+            )?;
+        } else {
+            run_git_watched_at(
+                &dir,
+                &["fetch", "--depth", "1", "origin", revision],
+                proxy_url,
+                cancel,
+                &quiet,
+            )?;
+        }
+        run_git_watched_at(&dir, &["checkout", "--detach", "FETCH_HEAD"], proxy_url, cancel, &quiet)?;
+        if let Some(sparse) = sparse {
+            if !sparse_checkout_holds_a_skill(&dir, sparse) {
+                bail!("'{sparse}' is not a skill directory at {revision} of {url}");
+            }
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(e);
+    }
+    detach_from_promisor(&dir);
+    Ok(dir)
+}
+
 /// The skill's path inside the repo, always `/`-separated: it is a git path
 /// (and URL segment), not a host path, so Windows must not store `\`.
 /// Elsewhere `\` is a legal name character and is kept as is.
@@ -2503,6 +2608,46 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_an_in_flight_commit_fetch_ends_promptly_as_a_cancellation() {
+        use std::net::{Ipv4Addr, TcpListener};
+        use std::sync::mpsc;
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/baseline.git", listener.local_addr().unwrap());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_flag = Arc::clone(&cancel);
+        let (tx, rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            tx.send(checkout_commit_scoped(
+                &url, &"1".repeat(40), Some("skills/demo"), Some(&worker_flag), None,
+            )).unwrap();
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break Some(socket),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+                    && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break None,
+            }
+        };
+        // The server never replies, so the fetch only ends by being aborted.
+        cancel.store(true, Ordering::SeqCst);
+        let result = rx.recv_timeout(Duration::from_secs(10));
+        let reached_server = socket.is_some();
+        drop(socket);
+        drop(listener);
+        worker.join().unwrap();
+        assert!(reached_server, "Git must reach the local server");
+        let err = result.expect("cancellation must finish promptly").unwrap_err();
+        assert!(is_cancellation(&err), "{err:#}");
+    }
+
+    #[test]
     fn copy_dir_contents_copies_nested_files() {
         let tmp = tempdir().unwrap();
         let src = tmp.path().join("src");
@@ -2834,6 +2979,124 @@ mod tests {
             fs::read_to_string(checkout.join("kept/f.txt")).unwrap(),
             "kept"
         );
+    }
+
+    /// A cancellation must stop the whole operation, not fall back to a second
+    /// fetch.
+    #[test]
+    fn a_cancelled_narrow_fetch_is_not_followed_by_a_whole_tree_fetch() {
+        let mut calls = Vec::new();
+        let err = narrow_then_whole(Some("skills/demo".to_string()), |sparse| {
+            calls.push(sparse.map(str::to_string));
+            Err(anyhow::anyhow!("Installation cancelled"))
+        })
+        .unwrap_err();
+        assert!(is_cancellation(&err));
+        assert_eq!(calls, vec![Some("skills/demo".to_string())]);
+    }
+
+    #[test]
+    fn a_failed_narrow_fetch_falls_back_to_the_whole_tree() {
+        let mut calls = Vec::new();
+        let dir = narrow_then_whole(Some("skills/demo".to_string()), |sparse| {
+            calls.push(sparse.map(str::to_string));
+            match sparse {
+                Some(_) => Err(anyhow::anyhow!("server does not support filters")),
+                None => Ok(PathBuf::from("whole")),
+            }
+        })
+        .unwrap();
+        assert_eq!(dir, PathBuf::from("whole"));
+        assert_eq!(calls, vec![Some("skills/demo".to_string()), None]);
+    }
+
+    /// An earlier commit is not in any `--depth 1` checkout, so reading the
+    /// installed revision has to fetch it by id. Served over `file://` from a
+    /// repo whose tip has since moved on, narrowed and whole.
+    #[test]
+    fn checks_out_an_earlier_commit_by_id_narrowed_and_whole() {
+        fn git(dir: &Path, args: &[&str]) -> String {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+                .args(args)
+                .output()
+                .expect("git must be runnable");
+            assert!(
+                out.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        }
+        fn file_url(path: &Path) -> String {
+            let raw = path.display().to_string().replace('\\', "/");
+            if raw.starts_with('/') {
+                format!("file://{raw}")
+            } else {
+                format!("file:///{raw}")
+            }
+        }
+
+        let tmp = tempdir().unwrap();
+        let source = tmp.path().join("source");
+        fs::create_dir_all(source.join("skills/demo")).unwrap();
+        fs::create_dir_all(source.join("skills/other")).unwrap();
+        fs::write(source.join("skills/demo/SKILL.md"), "---\nname: demo\n---\nv1").unwrap();
+        fs::write(source.join("skills/other/SKILL.md"), "---\nname: other\n---\n").unwrap();
+        git(&source, &["init", "--quiet"]);
+        git(&source, &["config", "uploadpack.allowFilter", "true"]);
+        git(&source, &["add", "-A"]);
+        git(&source, &["commit", "--quiet", "-m", "v1"]);
+        let first = git(&source, &["rev-parse", "HEAD"]);
+        fs::write(source.join("skills/demo/SKILL.md"), "---\nname: demo\n---\nv2").unwrap();
+        git(&source, &["commit", "--quiet", "-am", "v2"]);
+        let url = file_url(&source);
+
+        let narrow = checkout_commit_scoped(&url, &first, Some("skills/demo"), None, None).unwrap();
+        assert_eq!(
+            fs::read_to_string(narrow.join("skills/demo/SKILL.md")).unwrap(),
+            "---\nname: demo\n---\nv1",
+            "the earlier commit, not the tip"
+        );
+        assert!(
+            !narrow.join("skills/other").exists(),
+            "narrowed to the requested skill"
+        );
+        let whole = checkout_commit_scoped(&url, &first, None, None, None).unwrap();
+        assert!(whole.join("skills/other/SKILL.md").is_file());
+        assert_eq!(
+            fs::read_to_string(whole.join("skills/demo/SKILL.md")).unwrap(),
+            "---\nname: demo\n---\nv1"
+        );
+        cleanup_temp(&whole);
+
+        // The baseline checkout should keep its materialized objects usable,
+        // but a missing sibling must not trigger a lazy fetch from its origin.
+        let sibling = git(&narrow, &["rev-parse", "HEAD:skills/other/SKILL.md"]);
+        for key in [
+            "remote.origin.promisor",
+            "remote.origin.partialclonefilter",
+            "extensions.partialClone",
+        ] {
+            let output = Command::new("git")
+                .arg("-C")
+                .arg(&narrow)
+                .args(["config", "--get", key])
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(1), "{key} should be absent");
+        }
+        let missing = Command::new("git")
+            .arg("-C")
+            .arg(&narrow)
+            .args(["cat-file", "-s", &sibling])
+            .output()
+            .unwrap();
+        assert!(!missing.status.success(), "the sibling blob must not be fetched");
+        assert_eq!(git(&narrow, &["show", "HEAD:skills/demo/SKILL.md"]), "---\nname: demo\n---\nv1");
+        cleanup_temp(&narrow);
     }
 
     // ── cache prune ──

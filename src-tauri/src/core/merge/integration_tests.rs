@@ -139,6 +139,7 @@ impl Device {
                 ref_: None,
                 subpath: None,
                 branch: None,
+                revision: None,
             },
         };
         let meta_dir = self.skills.join(".skills-manager/skills");

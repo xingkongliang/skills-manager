@@ -533,6 +533,7 @@ mod tests {
                     ref_: None,
                     subpath: None,
                     branch: None,
+                    revision: None,
                 },
             },
             content: Some(oid(content)),
@@ -583,6 +584,7 @@ mod tests {
             ref_: Some("https://example.com/r.git".to_string()),
             subpath: Some(subpath.to_string()),
             branch: None,
+            revision: None,
         };
         obj
     }
