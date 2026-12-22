@@ -217,7 +217,7 @@
     "restore": "Conectar y restaurar",
     "restoring": "Restaurando…",
     "restoreSuccess": "Copia restaurada: tus skills están listos.",
-    "hint": "Puedes conectar o restaurar una copia en cualquier momento desde la página Copia de seguridad en la barra lateral."
+    "hint": "Puedes conectar o restaurar una copia en cualquier momento desde la página Copia de seguridad, en Ajustes."
   },
   "mySkills": {
     "addFirst": "Haz clic en \"Instalar skills\" para agregar skills a la biblioteca central",

@@ -35,7 +35,7 @@ type Question =
   | { kind: "shared"; preset: Preset }
   // The pairs as asked about: a refresh must not add to what is removed.
   | { kind: "remove"; preset: Preset; pairs: SkillAgentPair[] }
-  | { kind: "blocked"; preset: Preset; paths: string[] };
+  | { kind: "blocked"; preset: Preset; paths: string[]; retry: () => Promise<void> };
 
 export function PresetBar({
   presets,
@@ -79,33 +79,38 @@ export function PresetBar({
       ),
   [agentKeys, existsInWorkspace, managedSkills]);
 
-  const handleActivate = useCallback(async (preset: Preset) => {
-    const missing = pairsOf(preset, false).length;
-    setLoadingKey(`${preset.id}-add`);
-    let blocked: string[] = [];
-    try {
-      const failures = await onAddPreset(preset);
-      const added = missing - failures.length;
-      if (added > 0) {
-        toast.success(t("presetActions.addedToast", { added, skipped: pairsOf(preset, true).length }));
+  const handleActivate = useCallback((preset: Preset) => {
+    // Named so that a retry adds to the agents this was for: the workspace may
+    // show others by the time it is blocked.
+    const run = async () => {
+      const missing = pairsOf(preset, false).length;
+      setLoadingKey(`${preset.id}-add`);
+      let blocked: string[] = [];
+      try {
+        const failures = await onAddPreset(preset);
+        const added = missing - failures.length;
+        if (added > 0) {
+          toast.success(t("presetActions.addedToast", { added, skipped: pairsOf(preset, true).length }));
+        }
+        if (failures.length > 0) {
+          toast.error(
+            `${t("presetActions.partialFailedToast", { count: failures.length })} — ${failures[0]}`
+          );
+        }
+      } catch (error) {
+        blocked = (isAppError(error) && error.details?.conflicts.map(({ path }) => path)) || [];
+        if (blocked.length === 0) toast.error(getErrorMessage(error, t("common.error")));
       }
-      if (failures.length > 0) {
-        toast.error(
-          `${t("presetActions.partialFailedToast", { count: failures.length })} — ${failures[0]}`
-        );
+      try {
+        await onComplete();
+      } catch (error) {
+        toast.error(getErrorMessage(error, t("common.error")));
+      } finally {
+        setLoadingKey(null);
       }
-    } catch (error) {
-      blocked = (isAppError(error) && error.details?.conflicts.map(({ path }) => path)) || [];
-      if (blocked.length === 0) toast.error(getErrorMessage(error, t("common.error")));
-    }
-    try {
-      await onComplete();
-    } catch (error) {
-      toast.error(getErrorMessage(error, t("common.error")));
-    } finally {
-      setLoadingKey(null);
-    }
-    if (blocked.length > 0) setQuestion({ kind: "blocked", preset, paths: blocked });
+      if (blocked.length > 0) setQuestion({ kind: "blocked", preset, paths: blocked, retry: run });
+    };
+    return run();
   }, [onAddPreset, onComplete, pairsOf, t]);
 
   const handleClick = (preset: Preset) => {
@@ -233,6 +238,7 @@ export function PresetBar({
           onClose={() => setQuestion((current) => (current === question ? null : current))}
           onConfirm={async () => {
             if (question.kind === "remove") void handleDeactivate(question.preset, question.pairs);
+            else if (question.kind === "blocked") void question.retry();
             else void handleActivate(question.preset);
           }}
         />

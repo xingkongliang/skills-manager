@@ -42,7 +42,7 @@ import { getTagActiveColor, getTagColor, pruneStaleTagFilters, UNTAGGED_FILTER }
 import { AddSkillsSheet } from "../components/AddSkillsSheet";
 import { useMultiSelect } from "../hooks/useMultiSelect";
 import { undeployFailureMessage, useGuardedRemoval } from "../hooks/useGuardedRemoval";
-import { alsoReadBy } from "../lib/sharedFolders";
+import { alsoReadBy, readersOf } from "../lib/sharedFolders";
 import { MultiSelectToolbar } from "../components/MultiSelectToolbar";
 
 interface WorkspaceSkillCardTag {
@@ -539,7 +539,7 @@ export function WorkspaceView() {
       for (const skill of selectedUnsyncable) {
         if (!skill.center_skill_id) continue;
         try {
-          await api.unsyncSkillFromTool(skill.center_skill_id, agentKey, false, otherReaders.length > 0);
+          await api.unsyncSkillFromTool(skill.center_skill_id, agentKey, false, readersOf(agentKey, tools));
           removed++;
         } catch (e) {
           failures.push(undeployFailureMessage(e, t));
@@ -589,7 +589,7 @@ export function WorkspaceView() {
     setRemovingLocalSkillId(skill.relative_path);
     try {
       await attemptRemoval(
-        (force) => api.unsyncSkillFromTool(skillId, agentKey, force, otherReaders.length > 0),
+        (force) => api.unsyncSkillFromTool(skillId, agentKey, force, readersOf(agentKey, tools)),
         async () => {
           await Promise.all([refreshManagedSkills(), refreshTools(), loadLocalSkills()]);
           toast.success(t("globalWorkspace.removedToast", { name: skill.name }));
@@ -724,7 +724,7 @@ export function WorkspaceView() {
   // message; an edited copy is kept, and this says so in the user's language.
   const handlePresetRemove = useCallback(async (skill: ManagedSkill, agentK: string) => {
     try {
-      await api.unsyncSkillFromTool(skill.id, agentK, false, alsoReadBy([agentK], tools).length > 0);
+      await api.unsyncSkillFromTool(skill.id, agentK, false, readersOf(agentK, tools));
     } catch (e) {
       throw new Error(undeployFailureMessage(e, t));
     }

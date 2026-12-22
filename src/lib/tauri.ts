@@ -462,11 +462,16 @@ export const syncSkillToTool = (skillId: string, tool: string) =>
   invoke<void>("sync_skill_to_tool", { skillId, tool });
 
 /** Refused with a `target_conflict` when the agent's copy holds content the
- *  library lacks; `force` deletes it anyway. `shared` takes the skill from every
- *  agent reading that folder; without it that is refused too. Ask first (see
- *  `useGuardedRemoval`). */
-export const unsyncSkillFromTool = (skillId: string, tool: string, force: boolean, shared: boolean) =>
-  invoke<void>("unsync_skill_from_tool", { skillId, tool, force, shared });
+ *  library lacks; `force` deletes it anyway. The skill goes from every agent
+ *  reading that folder: `sharedWith` are the keys of those the user was told
+ *  about (`tool.read_by`), and it is refused when there are more. Ask first
+ *  (see `useGuardedRemoval`). */
+export const unsyncSkillFromTool = (
+  skillId: string,
+  tool: string,
+  force: boolean,
+  sharedWith: string[]
+) => invoke<void>("unsync_skill_from_tool", { skillId, tool, force, sharedWith });
 
 // ── Scan ──
 
