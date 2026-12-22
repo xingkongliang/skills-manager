@@ -1629,6 +1629,19 @@ pub struct ProjectAgentGroup {
     pub disabled_root: Option<PathBuf>,
 }
 
+/// Why [`project_agent_group`] found nothing for `agent`: no such agent, or
+/// one without a skills directory in this project.
+pub fn no_project_agent(store: &SkillStore, agent: &str) -> AppError {
+    let known = tool_adapters::all_tool_adapters(store)
+        .iter()
+        .any(|adapter| adapter.key == agent);
+    AppError::not_found(if known {
+        format!("{agent} has no skills directory in this project")
+    } else {
+        tool_service::unknown_agent(store, agent)
+    })
+}
+
 /// Resolve any agent key to the project directory it writes into. Warp, Cline
 /// and GitLab Duo all read `.agents/skills`, and the row is filed under one of
 /// them, so a caller naming another member must land on the same directory
@@ -1759,7 +1772,7 @@ pub fn plan_project_deploy(
     let mut groups: Vec<ProjectAgentGroup> = Vec::new();
     for agent in agents {
         let group = project_agent_group(store, &project, agent)
-            .ok_or_else(|| AppError::not_found(format!("Unknown agent: {}", agent)))?;
+            .ok_or_else(|| no_project_agent(store, agent))?;
         if project.workspace_type != "linked" {
             let row = rows
                 .iter()
@@ -2030,7 +2043,7 @@ pub fn plan_project_undeploy(
         let mut groups: Vec<ProjectAgentGroup> = Vec::new();
         for agent in agents {
             let group = project_agent_group(store, &project, agent)
-                .ok_or_else(|| AppError::not_found(format!("Unknown agent: {}", agent)))?;
+                .ok_or_else(|| no_project_agent(store, agent))?;
             if !groups.iter().any(|existing| existing.key == group.key) {
                 groups.push(group);
             }

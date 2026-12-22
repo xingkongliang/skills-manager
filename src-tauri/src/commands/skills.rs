@@ -2913,8 +2913,9 @@ pub fn set_git_source_internal(
         }
         if content_changed && !force {
             return Err(AppError::invalid_input(
-                "New source content differs from the current library copy; \
-                 re-run with --dry-run to inspect, or --force to overwrite",
+                "New source content differs from the current library copy. \
+                 Ask the user before using --force: it replaces the whole library \
+                 directory, and files only the library has are deleted",
             ));
         }
 

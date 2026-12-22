@@ -16,12 +16,37 @@ use app_lib::core::{
 use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 
+/// Manage the Skills Manager library and what each agent can see.
+///
+/// Three states are separate. Library: `skills install` and `skills remove`
+/// decide what Skills Manager owns. Preset membership: `presets add-skill` and
+/// `presets remove-skill` group library skills and touch no agent. Deployment:
+/// `skills deploy` / `undeploy` and `presets deploy` / `undeploy` decide what
+/// an agent can see. Installing a skill does not deploy it. Copies inside one
+/// repository are separate again, see `projects`.
+///
+/// Output is JSON. With --json it is compact, and a failure is one JSON object
+/// on stderr with `ok: false`, `code` and `message`. Exit codes: 0 success,
+/// 1 failure, 2 invalid arguments.
+///
+/// Code TARGET_CONFLICT means the command refused to touch files that are not
+/// ours or that were edited; `details.conflicts` lists each `path` with the
+/// `reason`. Nothing was changed, except by the legacy `skills sync` and
+/// `presets apply`, which do the rest first. Tell the user the paths. --force,
+/// --shared and moving or deleting those files are the user's decision.
+///
+/// `<command> --help` describes that command's result fields and refusals.
+//
+// This text is the contract agents work from: it ships with the binary, so it
+// cannot describe another version. Keep it here rather than in the
+// `manage-skills` skill, which people install and update separately.
 #[derive(Parser, Debug)]
-#[command(name = "skills-manager-cli")]
-#[command(about = "Shared-core CLI for skills-manager", version)]
+#[command(name = "skills-manager-cli", version)]
 struct Cli {
+    /// Compact JSON on stdout, and errors as JSON on stderr
     #[arg(long, global = true)]
     json: bool,
+    /// Use another library folder instead of the configured one
     #[arg(long, global = true)]
     skills_root: Option<PathBuf>,
     #[command(subcommand)]
@@ -30,13 +55,28 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
+    /// Where the library is, and how much it holds
     Repo(RepoArgs),
+    /// The agents skills can be deployed to, and their keys
     #[command(name = "agents", visible_alias = "tools")]
     Tools(ToolsArgs),
+    /// Library skills: install, update, deploy, organize
     Skills(SkillsArgs),
+    /// Reusable groups of library skills
     #[command(alias = "scenarios")]
     Presets(PresetArgs),
+    /// Git backup of the library
     Git(GitArgs),
+    /// Skills inside one repository's own agent directories
+    ///
+    /// A project must be registered (`projects add`) before any other command
+    /// touches it. PROJECT is its id, its path (any spelling, `.` included) or
+    /// its exact name.
+    ///
+    /// These copies are not deployments: `skills status` and `deployed_to`
+    /// never show them, `projects show` does. Not available with
+    /// --skills-root. When the project's folder is gone (`path_exists: false`)
+    /// `deploy`, `undeploy` and `import` are refused; `remove` still works.
     Projects(ProjectsArgs),
 }
 
@@ -48,8 +88,11 @@ struct RepoArgs {
 
 #[derive(Subcommand, Debug)]
 enum RepoCommand {
+    /// Library paths, skill and preset counts. Read-only
     Status,
+    /// Move the library to another folder
     SetPath { path: String },
+    /// Move the library back to the default folder
     ResetPath,
 }
 
@@ -61,8 +104,12 @@ struct ToolsArgs {
 
 #[derive(Subcommand, Debug)]
 enum ToolsCommand {
+    /// Every known agent: key, folder, whether it is installed and enabled
+    ///
+    /// `key` is what --agent takes. `read_by` names the other agents that read
+    /// the same folder.
     List,
-    /// Make agents available again. Deploys nothing.
+    /// Make agents available again. Deploys nothing
     Enable {
         #[arg(required = true)]
         agents: Vec<String>,
@@ -97,25 +144,39 @@ struct SkillsArgs {
 
 #[derive(Subcommand, Debug)]
 enum SkillsCommand {
+    /// Library skills with their presets, tags, source and deployments
+    ///
+    /// `deployed_to` is checked on disk: a copy deleted by hand, or left in a
+    /// folder the agent no longer reads, is not listed. `enabled` is a legacy
+    /// field and says nothing about deployment. A whole library is a lot of
+    /// text, mostly descriptions: filter it, or pick the fields you need.
     List {
+        /// Match in name or description
         #[arg(long)]
         query: Option<String>,
+        /// Repeat to require several
         #[arg(long = "tag", conflicts_with = "untagged")]
         tags: Vec<String>,
+        /// Members of this preset (id or name)
         #[arg(long)]
         preset: Option<String>,
         #[arg(long, value_name = "AGENT")]
         deployed_to: Option<String>,
         #[arg(long)]
         untagged: bool,
+        /// Skills in no preset
         #[arg(long)]
         no_preset: bool,
+        /// Match in source type (git, skillssh, local, …) or source address
         #[arg(long)]
         source: Option<String>,
     },
+    /// One skill in full: the `list` fields, its note, files and SKILL.md
     Show {
+        /// Skill id, name, directory name or library path
         reference: String,
     },
+    /// Copy a library skill to a folder outside the library
     Export {
         reference: String,
         #[arg(long)]
@@ -125,8 +186,23 @@ enum SkillsCommand {
         #[arg(long)]
         force: bool,
     },
+    /// Add one skill to the library. Deploys nothing by itself
+    ///
+    /// The reference is read by its form alone. `./`, `../`, `/` or `~/` is a
+    /// local path. `://`, `git@` or a `.git` ending is a Git URL; a GitHub
+    /// `/tree/<branch>/<path>` URL names a folder in the repository.
+    /// `owner/repo`, `owner/repo/skill` and `owner/repo@skill` are looked up
+    /// on skills.sh. --local, --git and --skillssh override that.
+    ///
+    /// A source holding several skills is refused with code
+    /// MULTIPLE_SKILLS_FOUND and nothing is installed. `details.candidates`
+    /// lists each as `{path, name}`: show the user the names, then install the
+    /// chosen ones one at a time as `<repo>/tree/<branch>/<path>` or
+    /// `<folder>/<path>`. SKILL_NOT_FOUND means the source has no SKILL.md.
+    ///
+    /// Make it visible to an agent with `skills deploy`.
     Install {
-        /// Ref: local path, git URL, or owner/repo[@skill] / owner/repo/skill
+        /// Local path, Git URL, or owner/repo[@skill] / owner/repo/skill
         reference: String,
         #[arg(long, conflicts_with_all = ["git", "skillssh"])]
         local: bool,
@@ -134,6 +210,7 @@ enum SkillsCommand {
         git: bool,
         #[arg(long, conflicts_with_all = ["local", "git"])]
         skillssh: bool,
+        /// Library name, instead of the skill's own
         #[arg(long)]
         name: Option<String>,
         /// Legacy: add to the legacy active preset (an error when there is
@@ -141,52 +218,120 @@ enum SkillsCommand {
         #[arg(long, conflicts_with = "sync_preset")]
         sync: bool,
         /// Add to the given preset (by id or name), active or not, and deploy
-        /// to every enabled agent
+        /// to every enabled agent. The install can succeed while a deploy
+        /// fails, still with exit code 0: `synced` is true only when every
+        /// enabled agent has it, `not_deployed_to` names the others
         #[arg(long, alias = "sync-scenario", value_name = "REF")]
         sync_preset: Option<String>,
     },
+    /// Fetch skills again from their source into the library
+    ///
+    /// Returns one report per skill. `refreshed` is true when the library copy
+    /// was written; read `update_status` before calling the others up to date.
+    /// `source_gone` means the source no longer has the skill: the local copy
+    /// is kept, and naming the skill here looks for it again. `skipped` marks
+    /// what --all passes over. A skill that failed carries `error`, the exit
+    /// code is 1, and the others stay updated.
+    ///
+    /// An update replaces the skill's library directory. Files there that the
+    /// new version does not have would be lost, so such an update is held
+    /// back: `refreshed: false` with `held_back_removals` listing them.
+    /// Nothing changed and retrying does not help. Show the user the paths;
+    /// only the desktop app can go ahead. A library file the user edited and
+    /// the new version also has is overwritten without a word.
+    ///
+    /// Agents' copies are refreshed too, except edited ones: `kept_copies`
+    /// lists those, still on the old version. To replace one, let the user
+    /// save their edits first, then `skills undeploy --force` and deploy again.
+    ///
+    /// `held_back_removals` and `kept_copies` are omitted when empty.
     Update {
-        /// Skill ref (id / name / dir basename / central path). Omit for --all.
-        reference: Option<String>,
+        /// Skill ids, names, directory names or library paths. All of them
+        /// are looked up before any is updated
+        #[arg(value_name = "REFERENCE")]
+        references: Vec<String>,
+        /// Every skill that can be refreshed
         #[arg(long)]
         all: bool,
     },
+    /// See which skills have an update. Changes no skill
+    ///
+    /// Returns one report per skill with `update_status`. A skill installed
+    /// from a local folder is compared with that folder: `update_available`
+    /// means the folder changed, `source_missing` that it is gone. A skill
+    /// from a website has nothing to compare with and is `skipped`.
+    ///
+    /// `new_in_repo` (omitted when empty) lists skill directories its
+    /// repository has gained and the library does not have. Tell the user;
+    /// install the ones they pick.
     Check {
-        reference: Option<String>,
+        /// Skill ids, names, directory names or library paths
+        #[arg(value_name = "REFERENCE")]
+        references: Vec<String>,
         #[arg(long)]
         all: bool,
+        /// Ask the remotes again, even if checked within the hour
         #[arg(long)]
         force: bool,
     },
+    /// Delete skills from the library and from every agent
+    ///
+    /// Cannot be undone except by installing again; tags, notes and preset
+    /// membership are lost. An agent's copy that was edited stays where it is
+    /// and is listed in `kept_copies` (omitted when empty).
     Remove {
         references: Vec<String>,
+        /// Required for the deletion itself, with --json too
         #[arg(long, short)]
         yes: bool,
         #[arg(long)]
         dry_run: bool,
     },
     /// Deprecated compatibility command: use skills deploy.
+    #[command(hide = true)]
     Enable {
         references: Vec<String>,
     },
     /// Deprecated compatibility command: use skills undeploy.
+    #[command(hide = true)]
     Disable {
         references: Vec<String>,
     },
-    /// Deploy library skills to one or more agents' global skill directories.
+    /// Deploy library skills to one or more agents' global skill directories
+    ///
+    /// Safe to repeat. A path that holds something Skills Manager did not put
+    /// there is refused with TARGET_CONFLICT, and nothing in the batch is
+    /// deployed. The user can have it imported with `skills adopt`, or move it
+    /// aside. --dry-run refuses the same way.
+    ///
+    /// A copy edited in the agent's folder is never overwritten: it counts as
+    /// deployed and is listed in `preserved` (omitted when empty). It may be
+    /// an old version. To replace it, let the user save their edits first,
+    /// then `skills undeploy --force` and deploy again.
     Deploy {
         #[arg(required = true)]
         references: Vec<String>,
+        /// Agent key from `agents list`. Repeat for several
         #[arg(long = "agent", alias = "to", value_name = "AGENT", required = true)]
         agents: Vec<String>,
         #[arg(long)]
         dry_run: bool,
     },
-    /// Remove managed deployments from one or more agents. Refuses copies
-    /// that hold content not in the library unless --force.
+    /// Take library skills away from one or more agents. The library keeps them
+    ///
+    /// Refused with TARGET_CONFLICT, --dry-run included and nothing changed,
+    /// in two cases. The agent's copy holds content the library does not have
+    /// (it was edited), or could not be compared: --force deletes it. Other
+    /// agents read the same folder and would lose the skill too: --shared
+    /// removes it for all of them. Either flag is the user's decision; tell
+    /// them the path, and which agents, first.
+    ///
+    /// Works on disabled agents, and on agents that are no longer registered.
+    /// `agents` in the report includes those --shared added.
     Undeploy {
         #[arg(required = true)]
         references: Vec<String>,
+        /// Agent key from `agents list`. Repeat for several
         #[arg(long = "agent", alias = "from", value_name = "AGENT", required = true)]
         agents: Vec<String>,
         /// Also delete copies that hold content not in the library: edited,
@@ -204,9 +349,14 @@ enum SkillsCommand {
     Status {
         reference: String,
     },
-    /// Deploy a preset's skills to its agents, adding to what is deployed: no
-    /// other preset's skills are removed and the active preset is not
-    /// changed. Prefer `presets deploy`.
+    /// Legacy: deploy a preset's skills to every enabled agent. Prefer
+    /// `presets deploy`.
+    ///
+    /// Only adds: no other preset's skills are removed and the active preset
+    /// is not changed. Unlike `presets deploy`, a refused path does not stop
+    /// the rest: the command deploys the others, then fails naming the paths
+    /// it left.
+    #[command(hide = true)]
     Sync {
         /// Preset id or name (default = the legacy active preset)
         #[arg(long, alias = "scenario")]
@@ -217,13 +367,29 @@ enum SkillsCommand {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Search skills.sh
+    ///
+    /// `install_ref` goes straight into `skills install`. `installs` is how
+    /// many people installed it: look at the source of a skill few people use
+    /// before installing it.
     Search {
         query: String,
+        /// 60 by default, at most 300
         #[arg(long)]
         limit: Option<usize>,
     },
     /// Re-point an installed skill at a git source in place, keeping its id,
     /// tags, preset membership and deployments.
+    ///
+    /// Use it to make a local skill updatable, or to correct a wrong
+    /// repository. Removing and reinstalling would lose all of the above.
+    ///
+    /// `content_changed` compares the new source with the library copy as it
+    /// was recorded; edits made in the library since are not noticed. When it
+    /// is false the library copy is left alone. When it is true the command is
+    /// refused without --force, which replaces the whole library directory:
+    /// files only the library has are deleted, and nothing lists them first.
+    /// Leave that to the user.
     SetSource {
         /// Skill ref (id / name / dir basename / central path)
         reference: String,
@@ -237,14 +403,21 @@ enum SkillsCommand {
         /// Branch to track. Overrides a branch encoded in the URL.
         #[arg(long)]
         branch: Option<String>,
-        /// Overwrite the central copy when the new source's content differs.
-        /// Without this, a content difference is refused.
+        /// Replace the whole library directory when the new source's content
+        /// differs. Without this, a content difference is refused.
         #[arg(long)]
         force: bool,
         /// Resolve and compare without writing anything.
         #[arg(long)]
         dry_run: bool,
     },
+    /// Bring skills that already sit in an agent's folder into the library
+    ///
+    /// Skips what the library already has or deployed, so it is safe to
+    /// repeat. An adopted skill is `local` and cannot be updated from Git
+    /// unless --git-url is given. For a skill already in the library use
+    /// `skills set-source` instead. Preview with --dry-run and let the user
+    /// confirm the list.
     Adopt {
         /// Agent skill dirs to scan (e.g. ~/.claude/skills), or a single skill dir
         paths: Vec<PathBuf>,
@@ -259,6 +432,7 @@ enum SkillsCommand {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Tags on library skills
     Tag(TagArgs),
     /// Read or set your own note on a skill. Notes stay on this device: they
     /// are not written into SKILL.md or the Git backup.
@@ -280,29 +454,36 @@ struct TagArgs {
 
 #[derive(Subcommand, Debug)]
 enum TagCommand {
+    /// Add tags to a skill
     Add {
         reference: String,
         tags: Vec<String>,
     },
+    /// Remove tags from a skill
     Remove {
         reference: String,
         tags: Vec<String>,
     },
+    /// Replace all of a skill's tags
     Set {
         reference: String,
         tags: Vec<String>,
     },
+    /// Rename a tag on every skill
     Rename {
         old_name: String,
         new_name: String,
     },
+    /// Remove a tag from every skill
     Delete {
         name: String,
+        /// Required for the deletion itself, with --json too
         #[arg(long, short)]
         yes: bool,
         #[arg(long)]
         dry_run: bool,
     },
+    /// Tags on one skill, or every tag in use
     List {
         reference: Option<String>,
     },
@@ -316,11 +497,15 @@ struct PresetArgs {
 
 #[derive(Subcommand, Debug)]
 enum PresetCommand {
+    /// Every preset
     List,
+    /// The legacy active preset, or null
     Current,
+    /// One preset. For its members use `skills list --preset`
     Show {
         reference: String,
     },
+    /// Create an empty preset
     Create {
         name: String,
         #[arg(long)]
@@ -328,6 +513,7 @@ enum PresetCommand {
         #[arg(long)]
         icon: Option<String>,
     },
+    /// Change a preset's name, description or icon
     Update {
         reference: String,
         #[arg(long)]
@@ -337,28 +523,43 @@ enum PresetCommand {
         #[arg(long)]
         icon: Option<String>,
     },
+    /// Delete a preset. Its skills stay in the library and deployed
     Delete {
         reference: String,
+        /// Required for the deletion itself, with --json too
         #[arg(long, short)]
         yes: bool,
         #[arg(long)]
         dry_run: bool,
     },
+    /// Where every enabled agent would get this preset's skills. Read-only
     Preview {
         reference: String,
     },
     /// Legacy exclusive switch: removes the active preset's skills that this
     /// one lacks, deploys this one and makes it active. Prefer deploy/undeploy.
+    ///
+    /// Does not refuse over an edited copy it removes: the copy stays in the
+    /// agent's folder and is no longer tracked.
+    #[command(hide = true)]
     Apply {
         reference: String,
     },
     /// Legacy: remove this preset's skills. For the active preset, leaves no
     /// preset active; for another, keeps what the active preset deploys.
     /// Prefer undeploy.
+    ///
+    /// Does not refuse over an edited copy: the copy stays in the agent's
+    /// folder and is no longer tracked.
+    #[command(hide = true)]
     Deactivate {
         reference: String,
     },
-    /// Additively deploy this preset without removing other deployed presets.
+    /// Deploy a preset's skills, next to whatever else is deployed
+    ///
+    /// Without --agent: every installed and enabled coding agent. Refusals and
+    /// `preserved` work as in `skills deploy`. Skills added to the preset
+    /// later are not deployed until you run this again.
     #[command(alias = "activate", alias = "enable", alias = "start", alias = "open")]
     Deploy {
         reference: String,
@@ -367,8 +568,11 @@ enum PresetCommand {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Remove this preset's deployed pairs without changing its membership.
-    /// Refuses copies that hold content not in the library unless --force.
+    /// Take a preset's skills away from agents. Its membership stays
+    ///
+    /// Without --agent: every agent that has them, disabled and unregistered
+    /// ones included, without asking about shared folders. Otherwise refusals,
+    /// --force and --shared work as in `skills undeploy`.
     #[command(alias = "disable", alias = "stop", alias = "close", alias = "off")]
     Undeploy {
         reference: String,
@@ -385,16 +589,19 @@ enum PresetCommand {
         #[arg(long)]
         dry_run: bool,
     },
+    /// How much of a preset each agent has
     Status {
         reference: String,
         #[arg(long = "agent", value_name = "AGENT")]
         agents: Vec<String>,
     },
+    /// Put library skills into a preset. Deploys nothing
     AddSkill {
         preset: String,
         #[arg(required = true)]
         skills: Vec<String>,
     },
+    /// Take skills out of a preset. Undeploys nothing
     RemoveSkill {
         preset: String,
         #[arg(required = true)]
@@ -408,13 +615,15 @@ struct ProjectsArgs {
     command: ProjectsCommand,
 }
 
-/// `<project>` is a project id, its path (any spelling of it, `.` included)
-/// or its exact name.
 #[derive(Subcommand, Debug)]
 enum ProjectsCommand {
     /// List registered project workspaces.
     List,
     /// Show a project's agent directories and the skills found in them.
+    ///
+    /// Several agents can read one directory: `shared_by` names the others,
+    /// and `agent` is the key it is filed under. A skill with `sync_status:
+    /// project_only` matches nothing in the library.
     Show {
         project: String,
         /// Only list skills in this agent's project directory.
@@ -436,6 +645,10 @@ enum ProjectsCommand {
     },
     /// Deploy library skills (or a preset's current skills) into a project.
     /// Refuses the whole batch if any target holds something else.
+    ///
+    /// Safe to repeat: a target that already holds the skill reports
+    /// `already_deployed` with its `sync_status`. Agents must be installed and
+    /// enabled.
     #[command(group(clap::ArgGroup::new("what").required(true).args(["skills", "preset"])))]
     Deploy {
         project: String,
@@ -449,8 +662,16 @@ enum ProjectsCommand {
         dry_run: bool,
     },
     /// Remove a library skill's copies from a project. Without --agent, from
-    /// every agent directory of the project. Refuses copies that may hold
-    /// content not in the library unless --force.
+    /// every agent directory of the project.
+    ///
+    /// A skill that exists only in the project is never removed; the user can
+    /// delete it in the app. Refused with
+    /// TARGET_CONFLICT, --dry-run included and nothing changed, in three
+    /// cases. The copy may hold content not in the library: `projects import`
+    /// keeps it, --force deletes it. Another installed agent reads the
+    /// directory: --shared removes the skill for all of them. The project's
+    /// skills folder is a link to the library itself: no flag helps, the user
+    /// has to replace that link. Either flag is the user's decision.
     #[command(group(clap::ArgGroup::new("what").required(true).args(["skills", "preset"])))]
     Undeploy {
         project: String,
@@ -471,6 +692,10 @@ enum ProjectsCommand {
     },
     /// Copy a skill from a project into the library. Refuses to overwrite a
     /// differing library copy unless --force.
+    ///
+    /// `action` is `create`, `overwrite` or `unchanged`. When several agents'
+    /// copies of the skill in this project were edited differently, --force
+    /// does not help: the user has to pick one by hand.
     Import {
         project: String,
         /// Path under the agent's project skills directory, as `projects show`
@@ -494,23 +719,31 @@ struct GitArgs {
 
 #[derive(Subcommand, Debug)]
 enum GitCommand {
+    /// State of the backup repository. Read-only
     Status,
+    /// Make the library a backup repository
     Init,
     /// Restore the library from a backup. Deploys nothing to agents: run
     /// `presets deploy` or `skills deploy` afterwards.
     Clone {
         url: String,
     },
+    /// Set the backup remote
     SetRemote {
         url: String,
     },
+    /// Merge the backup remote into the library
     Pull,
+    /// Push committed changes to the backup remote
     Push,
+    /// Commit the library and tag it as a version `git restore` accepts
     Commit {
         #[arg(short, long)]
         message: String,
     },
+    /// Saved versions, newest first
     Versions {
+        /// 30 by default
         #[arg(long)]
         limit: Option<usize>,
     },
@@ -863,6 +1096,9 @@ fn main() {
             eprintln!("{}", serde_json::to_string(&error_envelope(&err)).unwrap());
         } else {
             eprintln!("error: {err:#}");
+            for line in unnamed_conflicts(&err) {
+                eprintln!("{line}");
+            }
         }
         std::process::exit(1);
     }
@@ -985,7 +1221,7 @@ fn run_set_agents_enabled(
         let info = infos
             .iter()
             .find(|info| info.key == *key)
-            .ok_or_else(|| anyhow!("unknown agent: {key}"))?;
+            .ok_or_else(|| anyhow!(tool_service::unknown_agent(store, key)))?;
         if !resolved
             .iter()
             .any(|existing: &String| existing == &info.key)
@@ -1073,17 +1309,17 @@ fn run_skills(args: SkillsArgs, store: &SkillStore, json: bool) -> anyhow::Resul
             let report = run_install(store, &reference, name.as_deref(), kind, sync_target)?;
             print_json(&report, json);
         }
-        SkillsCommand::Update { reference, all } => {
-            let reports = run_update(store, reference.as_deref(), all)?;
+        SkillsCommand::Update { references, all } => {
+            let reports = run_update(store, &references, all)?;
             print_json(&reports, json);
             update_outcome(&reports)?;
         }
         SkillsCommand::Check {
-            reference,
+            references,
             all,
             force,
         } => {
-            let reports = run_check(store, reference.as_deref(), all, force)?;
+            let reports = run_check(store, &references, all, force)?;
             print_json(&reports, json);
         }
         SkillsCommand::Remove {
@@ -1237,7 +1473,7 @@ fn list_skills_filtered(
         .transpose()?;
     if let Some(agent) = deployed_to {
         if tool_adapters::find_adapter_with_store(store, agent).is_none() {
-            bail!("unknown agent: {agent}");
+            bail!(tool_service::unknown_agent(store, agent));
         }
     }
     let query = query
@@ -1566,7 +1802,7 @@ fn run_skill_deployment(
             .map_err(map_app_err)?;
     } else if dry_run && !force {
         scenario_service::refuse_edited_copies(store, &skill_ids, &agent_keys)
-            .map_err(map_app_err)?;
+            .map_err(undeploy_refused)?;
     } else if !dry_run {
         let written = if deploy {
             scenario_service::add_skills_to_tools(store, &skill_ids, &agent_keys)
@@ -1579,7 +1815,7 @@ fn run_skill_deployment(
             scenario_service::apply_skills_to_tools(store, &skill_ids, &agent_keys, mode)
                 .map(|_| Vec::new())
         }
-        .map_err(map_app_err)?;
+        .map_err(if deploy { map_app_err } else { undeploy_refused })?;
         let verification = verify_deployment_state(
             store,
             &skill_ids,
@@ -2305,7 +2541,7 @@ fn dirs_home() -> anyhow::Result<PathBuf> {
 // ── update / check ────────────────────────────────────────────────────────
 
 /// The reports go to stdout either way; a failure among them makes the command
-/// fail too (stderr envelope, exit 1), as the manage-skills contract promises.
+/// fail too (stderr envelope, exit 1), as `skills update --help` promises.
 /// The other skills' updates stay applied. A held-back update is not a failure.
 fn update_outcome(reports: &[UpdateReport]) -> anyhow::Result<()> {
     let failed = reports.iter().filter(|r| r.error.is_some()).count();
@@ -2321,10 +2557,10 @@ fn update_outcome(reports: &[UpdateReport]) -> anyhow::Result<()> {
 
 fn run_update(
     store: &SkillStore,
-    reference: Option<&str>,
+    references: &[String],
     all: bool,
 ) -> anyhow::Result<Vec<UpdateReport>> {
-    let targets = select_skill_ids(store, reference, all)?;
+    let targets = select_skills(store, references, all)?;
     let proxy_url = store.proxy_url();
     let mut reports = Vec::new();
 
@@ -2424,11 +2660,11 @@ fn run_update(
 
 fn run_check(
     store: &SkillStore,
-    reference: Option<&str>,
+    references: &[String],
     all: bool,
     force: bool,
 ) -> anyhow::Result<Vec<CheckReport>> {
-    let targets = select_skill_ids(store, reference, all)?;
+    let targets = select_skills(store, references, all)?;
     let proxy_url = store.proxy_url();
     let mut reports = Vec::new();
 
@@ -2486,20 +2722,16 @@ fn run_check(
     Ok(reports)
 }
 
-fn select_skill_ids(
+fn select_skills(
     store: &SkillStore,
-    reference: Option<&str>,
+    references: &[String],
     all: bool,
 ) -> anyhow::Result<Vec<app_lib::core::skill_store::SkillRecord>> {
-    if let Some(r) = reference {
-        if all {
-            bail!("pass either a ref or --all, not both");
-        }
-        Ok(vec![resolve_skill(store, r)?])
-    } else if all {
-        Ok(store.get_all_skills()?)
-    } else {
-        bail!("pass a skill ref or --all")
+    match (references.is_empty(), all) {
+        (false, true) => bail!("pass either skill refs or --all, not both"),
+        (false, false) => resolve_skill_references(store, references),
+        (true, true) => Ok(store.get_all_skills()?),
+        (true, false) => bail!("pass a skill ref or --all"),
     }
 }
 
@@ -3307,7 +3539,7 @@ fn select_preset_agents(
         let agent = infos
             .iter()
             .find(|agent| agent.key == *key)
-            .ok_or_else(|| anyhow!("unknown agent: {key}"))?;
+            .ok_or_else(|| anyhow!(tool_service::unknown_agent(store, key)))?;
         if require_available && !agent.installed {
             bail!("agent is not installed: {}", agent.display_name);
         }
@@ -3348,7 +3580,7 @@ fn select_agent_keys_for_removal(
     let mut selected = Vec::new();
     for key in requested {
         if !known_keys.contains(key) && !deployed_keys.contains(key) {
-            bail!("unknown agent: {key}");
+            bail!(tool_service::unknown_agent(store, key));
         }
         if !selected.contains(key) {
             selected.push(key.clone());
@@ -3482,7 +3714,7 @@ fn run_preset_deployment(
             .map_err(map_app_err)?;
     } else if dry_run && !force {
         scenario_service::refuse_edited_copies(store, &skill_ids, &agent_keys)
-            .map_err(map_app_err)?;
+            .map_err(undeploy_refused)?;
     } else if !dry_run {
         let written = if deploy {
             scenario_service::add_skills_to_tools(store, &skill_ids, &agent_keys)
@@ -3495,7 +3727,7 @@ fn run_preset_deployment(
             scenario_service::apply_skills_to_tools(store, &skill_ids, &agent_keys, mode)
                 .map(|_| Vec::new())
         }
-        .map_err(map_app_err)?;
+        .map_err(if deploy { map_app_err } else { undeploy_refused })?;
         let verification = verify_deployment_state(
             store,
             &skill_ids,
@@ -3863,7 +4095,7 @@ fn show_project(
     let filter = match agent {
         Some(agent) => Some(
             project_cmd::project_agent_group(store, &record, agent)
-                .ok_or_else(|| anyhow!("unknown agent for this project: {agent}"))?
+                .ok_or_else(|| map_app_err(project_cmd::no_project_agent(store, agent)))?
                 .key,
         ),
         None => None,
@@ -4032,7 +4264,11 @@ fn undeploy_from_project(
     }
     if !force {
         if let Some(conflict) = project_cmd::project_removal_conflicts(&plan) {
-            return Err(map_app_err(conflict));
+            return Err(refused(
+                conflict,
+                "`projects import` keeps that content. Ask the user before using --force: \
+                 it deletes it",
+            ));
         }
     }
 
@@ -4092,12 +4328,15 @@ fn import_from_project(
     dry_run: bool,
 ) -> anyhow::Result<ProjectImportReport> {
     let record = resolve_project(store, reference)?;
+    let plan = project_cmd::plan_project_import(store, &record.id, relative_path, agent)
+        .map_err(map_app_err)?;
+    if let Some(refusal) = project_cmd::project_import_refusal(&plan, force) {
+        return Err(refused(
+            refusal,
+            "Ask the user before using --force: it replaces the library copy",
+        ));
+    }
     let result = if dry_run {
-        let plan = project_cmd::plan_project_import(store, &record.id, relative_path, agent)
-            .map_err(map_app_err)?;
-        if let Some(refusal) = project_cmd::project_import_refusal(&plan, force) {
-            return Err(map_app_err(refusal));
-        }
         plan
     } else {
         project_cmd::import_project_skill_to_center_internal(
@@ -4255,6 +4494,38 @@ fn error_envelope(err: &anyhow::Error) -> serde_json::Value {
 
 fn map_app_err(e: AppError) -> anyhow::Error {
     anyhow::Error::new(e)
+}
+
+/// Add to a refusal what its caller should do next. An agent often runs a
+/// command without having read any documentation, so the refusal itself has to
+/// say whose decision a flag is. Only the CLI adds this: the app shows the
+/// same errors and has no flags. Other errors pass through unchanged.
+fn refused(mut e: AppError, next: &str) -> anyhow::Error {
+    if e.details.is_some() {
+        e.message = format!("{}. {next}", e.message);
+    }
+    map_app_err(e)
+}
+
+/// See [`refused`]; for the edited copies an undeploy will not delete.
+fn undeploy_refused(e: AppError) -> anyhow::Error {
+    refused(e, "Ask the user before using --force: it deletes that content")
+}
+
+/// The refused paths a plain-text error message does not name already.
+fn unnamed_conflicts(err: &anyhow::Error) -> Vec<String> {
+    let message = format!("{err:#}");
+    err.downcast_ref::<AppError>()
+        .and_then(|e| e.details.as_ref())
+        .map(|details| {
+            details
+                .conflicts
+                .iter()
+                .filter(|c| !message.contains(&c.path))
+                .map(|c| format!("  {}: {}", c.path, c.reason))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn print_json<T: Serialize>(value: &T, json: bool) {
@@ -4644,6 +4915,108 @@ mod tests {
         ));
     }
 
+    /// `--help` is where an agent learns a command, so none may be blank, and
+    /// the legacy commands still run without being offered.
+    #[test]
+    fn every_offered_command_says_what_it_does() {
+        fn walk(command: &clap::Command, path: &str, hidden: &mut Vec<String>) {
+            for sub in command.get_subcommands() {
+                let path = format!("{path} {}", sub.get_name());
+                if sub.is_hide_set() {
+                    hidden.push(path.trim().to_string());
+                    continue;
+                }
+                assert!(sub.get_about().is_some(), "no description:{path}");
+                walk(sub, &path, hidden);
+            }
+        }
+        let mut hidden = Vec::new();
+        walk(&<Cli as clap::CommandFactory>::command(), "", &mut hidden);
+        assert_eq!(
+            hidden,
+            [
+                "skills enable",
+                "skills disable",
+                "skills sync",
+                "presets apply",
+                "presets deactivate"
+            ]
+        );
+        assert!(Cli::try_parse_from(["skills-manager-cli", "skills", "sync"]).is_ok());
+    }
+
+    #[test]
+    fn an_unknown_agent_error_names_the_installed_ones() {
+        let tmp = tempdir().unwrap();
+        let (store, _) = sync_mode_fixture(tmp.path(), "copy");
+        let demo = ["demo".to_string()];
+        let claude = ["claude".to_string()];
+        let deployment = |deploy| run_skill_deployment(&store, &demo, &claude, deploy, true, false);
+        for err in [
+            deployment(true).unwrap_err(),
+            deployment(false).unwrap_err(),
+            run_set_agents_enabled(&store, &claude, false).unwrap_err(),
+            list_skills_filtered(&store, None, &[], None, Some("claude"), false, false, None)
+                .unwrap_err(),
+        ] {
+            let message = err.to_string();
+            assert!(message.starts_with("unknown agent: claude. "), "{message}");
+            assert!(message.contains("test_agent"), "{message}");
+        }
+    }
+
+    #[test]
+    fn update_and_check_take_several_skills() {
+        let tmp = tempdir().unwrap();
+        let (store, _) = sync_mode_fixture(tmp.path(), "copy");
+        let mut record = store.get_skill_by_id("skill-demo").unwrap().unwrap();
+        record.id = "skill-site".to_string();
+        record.name = "site".to_string();
+        record.source_type = "well-known".to_string();
+        record.central_path = tmp.path().join("central/site").to_string_lossy().to_string();
+        store.insert_skill(&record).unwrap();
+
+        let dispatch = |args: &[&str]| {
+            let cli = Cli::try_parse_from(
+                ["skills-manager-cli", "skills"].iter().chain(args).copied(),
+            )
+            .unwrap();
+            match cli.command {
+                Commands::Skills(SkillsArgs {
+                    command: SkillsCommand::Check { references, all, force },
+                }) => run_check(&store, &references, all, force)
+                    .map(|reports| reports.into_iter().map(|r| r.name).collect::<Vec<_>>()),
+                Commands::Skills(SkillsArgs {
+                    command: SkillsCommand::Update { references, all },
+                }) => run_update(&store, &references, all)
+                    .map(|reports| reports.into_iter().map(|r| r.name).collect()),
+                _ => unreachable!(),
+            }
+        };
+        for command in ["check", "update"] {
+            // Naming one twice is still one report.
+            assert_eq!(dispatch(&[command, "site", "demo", "site"]).unwrap(), ["site", "demo"]);
+            assert!(dispatch(&[command, "demo", "--all"]).is_err());
+            assert!(dispatch(&[command]).is_err());
+        }
+
+        // A name that does not exist stops the command before it updates any.
+        let source = tmp.path().join("source/demo");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("SKILL.md"), "---\nname: demo\n---\nnew\n").unwrap();
+        let mut demo = store.get_skill_by_id("skill-demo").unwrap().unwrap();
+        demo.id = "skill-moved".to_string();
+        demo.name = "moved".to_string();
+        demo.source_ref = Some(source.to_string_lossy().to_string());
+        demo.central_path = tmp.path().join("central/moved").to_string_lossy().to_string();
+        fs::create_dir_all(&demo.central_path).unwrap();
+        let installed = Path::new(&demo.central_path).join("SKILL.md");
+        fs::write(&installed, "---\nname: demo\n---\nold\n").unwrap();
+        store.insert_skill(&demo).unwrap();
+        assert!(dispatch(&["update", "moved", "missing"]).is_err());
+        assert!(fs::read_to_string(&installed).unwrap().contains("old"));
+    }
+
     /// One library skill `demo` and one custom agent `test_agent` deploying to
     /// `<tmp>/agent-skills`, with `sync_mode` set to `mode`.
     fn point_test_agent_at(store: &SkillStore, root: &Path) {
@@ -4724,6 +5097,9 @@ mod tests {
             assert_eq!(conflicts.len(), 1);
             assert_eq!(conflicts[0]["path"], copy.to_string_lossy().as_ref());
             assert_eq!(conflicts[0]["reason"], "is also read by neighbour");
+            // An agent that never read the docs learns here whose call it is.
+            let message = envelope["message"].as_str().unwrap();
+            assert!(message.contains("if they agree, --shared"), "{message}");
             assert!(copy.join("SKILL.md").is_file());
         };
 
@@ -4897,6 +5273,11 @@ mod tests {
                 assert_eq!(
                     envelope["code"], "TARGET_CONFLICT",
                     "{command} dry_run={dry_run}"
+                );
+                let message = envelope["message"].as_str().unwrap();
+                assert!(
+                    message.contains("Ask the user before using --force"),
+                    "{command} dry_run={dry_run}: {message}"
                 );
                 assert_eq!(
                     envelope["details"]["conflicts"][0]["path"],
@@ -5874,13 +6255,13 @@ mod tests {
             .unwrap();
 
         // Asked for by name: it cannot be refreshed, and the exit code says so.
-        let named = run_update(&store, Some("site"), false).unwrap();
+        let named = run_update(&store, &["site".to_string()], false).unwrap();
         assert!(named[0].error.is_some());
         assert!(!named[0].skipped);
         assert!(update_outcome(&named).is_err());
 
         // `--all` means every skill that can be refreshed: passed over, no failure.
-        let all = run_update(&store, None, true).unwrap();
+        let all = run_update(&store, &[], true).unwrap();
         assert!(all[0].error.is_none());
         assert!(all[0].skipped);
         assert!(update_outcome(&all).is_ok());
@@ -5942,7 +6323,7 @@ mod tests {
                 last_check_error: None,
             })
             .unwrap();
-        let reports = run_update(&store, None, true).unwrap();
+        let reports = run_update(&store, &[], true).unwrap();
         assert_eq!(reports.len(), 1);
         let json = serde_json::to_value(&reports[0]).unwrap();
         assert_eq!(json["update_status"], "source_gone");
@@ -5950,7 +6331,7 @@ mod tests {
         assert_eq!(json["refreshed"], false);
         assert!(json["error"].is_null());
         assert!(update_outcome(&reports).is_ok());
-        let check = run_check(&store, None, true, false).unwrap();
+        let check = run_check(&store, &[], true, false).unwrap();
         assert_eq!(check[0].update_status, "source_gone");
     }
 
@@ -6018,7 +6399,7 @@ mod tests {
         installed.last_checked_at = Some(chrono::Utc::now().timestamp_millis());
         store.insert_skill(&installed).unwrap();
         let check = || {
-            run_check(&store, Some("demo"), false, false)
+            run_check(&store, &["demo".to_string()], false, false)
                 .unwrap()
                 .remove(0)
         };
@@ -6034,13 +6415,13 @@ mod tests {
         assert_eq!(check().update_status, "source_missing");
 
         store.insert_skill(&record("imported", "import")).unwrap();
-        let report = run_check(&store, Some("imported"), false, false)
+        let report = run_check(&store, &["imported".to_string()], false, false)
             .unwrap()
             .remove(0);
         assert_eq!(report.update_status, "source_missing");
 
         store.insert_skill(&record("site", "well-known")).unwrap();
-        let report = run_check(&store, Some("site"), false, true)
+        let report = run_check(&store, &["site".to_string()], false, true)
             .unwrap()
             .remove(0);
         assert!(report.skipped);
@@ -6246,6 +6627,11 @@ mod project_tests {
         for dry_run in [true, false] {
             let err = undeploy_from_project(&fx.store, &repo, &["demo".into()], None, &[], false, false, dry_run).unwrap_err();
             assert_eq!(envelope_code(&err), "TARGET_CONFLICT", "dry_run={dry_run}");
+            assert!(err.to_string().contains("Ask the user before using --force"), "{err}");
+            // Without --json the paths are not in the sentence.
+            let lines = unnamed_conflicts(&err);
+            assert_eq!(lines.len(), 1);
+            assert!(lines[0].contains("demo: has content not in the library"), "{lines:?}");
             assert!(copy.join("SKILL.md").is_file());
         }
         let report = undeploy_from_project(&fx.store, &repo, &["demo".into()], None, &[], true, false, false).unwrap();
@@ -6278,7 +6664,7 @@ mod project_tests {
         for dry_run in [true, false] {
             let err = undeploy(&["test_agent"], false, dry_run).unwrap_err();
             assert_eq!(envelope_code(&err), "TARGET_CONFLICT");
-            assert!(format!("{err:#}").contains("is also read by neighbour. Use --shared"), "{err:#}");
+            assert!(format!("{err:#}").contains("is also read by neighbour. Tell the user which agents; if they agree, --shared"), "{err:#}");
             assert!(fs::symlink_metadata(&copy).is_ok());
         }
         for (agents, shared) in [
@@ -6370,8 +6756,11 @@ mod project_tests {
         deploy_to_project(&fx.store, &repo, &["demo".into()], None, &["test_agent".into()], false).unwrap();
         fs::write(fx.repo.join(".test/skills/demo/SKILL.md"), "---\nname: demo\n---\n# Better\n").unwrap();
 
-        let err = import_from_project(&fx.store, &repo, "demo", "test_agent", false, true).unwrap_err();
-        assert_eq!(envelope_code(&err), "TARGET_CONFLICT");
+        for dry_run in [true, false] {
+            let err = import_from_project(&fx.store, &repo, "demo", "test_agent", false, dry_run).unwrap_err();
+            assert_eq!(envelope_code(&err), "TARGET_CONFLICT");
+            assert!(err.to_string().contains("Ask the user before using --force"), "{err}");
+        }
         let ok = import_from_project(&fx.store, &repo, "demo", "test_agent", true, true).unwrap();
         assert_eq!(ok.result.action, project_cmd::ProjectImportAction::Overwrite);
     }
