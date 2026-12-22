@@ -218,6 +218,10 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
   const [noteInput, setNoteInput] = useState("");
 
   const [presetSkillOrder, setPresetSkillOrder] = useState<string[]>([]);
+  // The order on screen when a switch was first used. Cards keep it, so that
+  // they do not jump away from under the pointer; dragging or leaving the page
+  // drops it.
+  const [heldOrder, setHeldOrder] = useState<string[] | null>(null);
 
   // Fetch sort order whenever the preset changes
   useEffect(() => {
@@ -330,6 +334,25 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
     return displayNames;
   }, [skills]);
 
+  // The preset's own skills first, in the preset's order; then the rest by name.
+  const presetOrder = useMemo(() => {
+    if (!viewedPreset) return [];
+    const position = new Map(presetSkillOrder.map((id, index) => [id, index]));
+    const positionOf = (skill: ManagedSkill) => position.get(skill.id) ?? position.size;
+    const outside = (skill: ManagedSkill) => (skill.preset_ids.includes(viewedPreset.id) ? 0 : 1);
+    return [...skills]
+      .sort((a, b) =>
+        outside(a) - outside(b) ||
+        positionOf(a) - positionOf(b) ||
+        a.name.localeCompare(b.name))
+      .map((skill) => skill.id);
+  }, [skills, viewedPreset, presetSkillOrder]);
+  // What the page shows: the held order, then skills that arrived since.
+  const pageOrder = useMemo(
+    () => (heldOrder ? [...new Set([...heldOrder, ...presetOrder])] : presetOrder),
+    [heldOrder, presetOrder]
+  );
+
   const { filtered, sourceOptions, preSelectionSourceGroups } = useMemo(() => {
     const result = skills.filter((skill) => {
       const displayName = skillDisplayNames.get(skill.id) || skill.name;
@@ -338,6 +361,7 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
         displayName,
         centralDirName(skill),
         skill.description,
+        skill.note,
       ]);
       if (!matchesSearch) return false;
 
@@ -358,20 +382,10 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
       return true;
     });
 
-    // Always sort enabled skills first; within enabled group, use custom sort order
     if (viewedPreset) {
-      result.sort((a, b) => {
-        const aEnabled = a.preset_ids.includes(viewedPreset.id) ? 0 : 1;
-        const bEnabled = b.preset_ids.includes(viewedPreset.id) ? 0 : 1;
-        if (aEnabled !== bEnabled) return aEnabled - bEnabled;
-        // Within same group, use preset sort order
-        const aOrder = presetSkillOrder.indexOf(a.id);
-        const bOrder = presetSkillOrder.indexOf(b.id);
-        if (aOrder !== -1 && bOrder !== -1) return aOrder - bOrder;
-        if (aOrder !== -1) return -1;
-        if (bOrder !== -1) return 1;
-        return a.name.localeCompare(b.name);
-      });
+      const rank = new Map(pageOrder.map((id, index) => [id, index]));
+      const rankOf = (skill: ManagedSkill) => rank.get(skill.id) ?? rank.size;
+      result.sort((a, b) => rankOf(a) - rankOf(b));
     }
 
     // Candidates, and the grouping to reuse below, come from the result
@@ -390,7 +404,7 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
       sourceOptions: candidates,
       preSelectionSourceGroups: groups,
     };
-  }, [skills, skillDisplayNames, normalizedQuery, channelFilters, tagFilters, sourceSelection, filterMode, viewedPreset, presetSkillOrder]);
+  }, [skills, skillDisplayNames, normalizedQuery, channelFilters, tagFilters, sourceSelection, filterMode, viewedPreset, pageOrder]);
 
   // Without a source selection the groups from above already describe
   // `filtered`; only a narrowing selection forces a rebuild. That rebuild must
@@ -476,27 +490,30 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
       const { active, over } = event;
       if (!over || active.id === over.id || !viewedPreset) return;
 
-      // Only reorder enabled skills (they are always at the front)
-      const enabledSkills = filtered.filter((s) => s.preset_ids.includes(viewedPreset.id));
-      const oldIndex = enabledSkills.findIndex((s) => s.id === active.id);
-      const newIndex = enabledSkills.findIndex((s) => s.id === over.id);
-      if (oldIndex === -1 || newIndex === -1) return;
-
-      const reordered = [...enabledSkills];
-      const [moved] = reordered.splice(oldIndex, 1);
-      reordered.splice(newIndex, 0, moved);
+      // Move within the whole page's order, also when a filter hides part of
+      // it, then keep the preset's own skills: only those have an order.
+      const inPreset = new Set(
+        skills.filter((s) => s.preset_ids.includes(viewedPreset.id)).map((s) => s.id)
+      );
+      const moving = [...pageOrder];
+      const oldIndex = moving.indexOf(String(active.id));
+      const newIndex = moving.indexOf(String(over.id));
+      if (oldIndex === -1 || newIndex === -1 || !inPreset.has(String(active.id))) return;
+      moving.splice(newIndex, 0, ...moving.splice(oldIndex, 1));
+      const reordered = moving.filter((id) => inPreset.has(id));
 
       // Optimistic update
-      setPresetSkillOrder(reordered.map((s) => s.id));
+      setPresetSkillOrder(reordered);
+      setHeldOrder(null);
 
       try {
-        await api.reorderPresetSkills(viewedPreset.id, reordered.map((s) => s.id));
+        await api.reorderPresetSkills(viewedPreset.id, reordered);
       } catch {
         // Revert on failure
         await api.getPresetSkillOrder(viewedPreset.id).then(setPresetSkillOrder).catch(() => {});
       }
     },
-    [filtered, viewedPreset]
+    [skills, viewedPreset, pageOrder]
   );
 
   // Grouped order is source order, not the preset's order, so dragging would
@@ -832,6 +849,7 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
   const handleTogglePreset = async (skill: ManagedSkill) => {
     if (!viewedPreset) return;
     const enabledInPreset = skill.preset_ids.includes(viewedPreset.id);
+    setHeldOrder((held) => held ?? presetOrder);
     if (enabledInPreset) {
       await api.removeSkillFromPreset(skill.id, viewedPreset.id);
       toast.success(`${skill.name} ${t("mySkills.disabledInPreset")}`);
@@ -1845,8 +1863,11 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
                   {displayName}
                 </h3>
 
-                <p className="min-w-0 flex-1 truncate text-[13px] text-muted">
-                  {skill.description || "—"}
+                <p
+                  className="min-w-0 flex-1 truncate text-[13px] text-muted"
+                  title={skill.note ? skill.description ?? undefined : undefined}
+                >
+                  {skill.note || skill.description || "—"}
                 </p>
 
                 <div className="flex shrink-0 items-center gap-1.5">
