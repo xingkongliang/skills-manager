@@ -24,7 +24,7 @@
       },
       "presets": {
         "title": "Presets",
-        "description": "Group skills into named presets. In any workspace, click a Preset pill to add the skills the current agent scope is missing, or the × next to it to remove them. Active presets show ✓; partially installed ones show a count. Applying a preset is a one-time copy — not a live sync."
+        "description": "Group skills into named presets; open one from the sidebar to pick its skills. In any workspace, click a Preset pill to add the skills the current agent scope is missing, or the × next to it to remove them. Active presets show ✓; partially installed ones show a count. Applying a preset is a one-time copy — not a live sync."
       },
       "install": {
         "title": "Install Skills",
@@ -255,7 +255,7 @@
     "notInPreset": "Not enabled in current preset",
     "deployed": "Deployed",
     "notDeployed": "Not deployed to any agent",
-    "presetHint": "Switch on the skills this preset should contain.",
+    "presetHint": "Switch on the skills this preset should contain. Deploy it to agents from a workspace.",
     "remove": "Remove from preset",
     "moreActions": "More actions",
     "dragToReorder": "Drag to reorder",

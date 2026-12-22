@@ -24,7 +24,7 @@
       },
       "presets": {
         "title": "Preset",
-        "description": "把 Skills 组织成命名的 Preset。在任意工作区点击 Preset 标签，即可一键补齐缺少的 Skills，点旁边的 × 则移除。激活的 Preset 显示 ✓，部分安装的显示数量。应用 Preset 是一次性操作，不会自动同步。"
+        "description": "把 Skills 组织成命名的 Preset，从侧边栏点开它即可挑选包含哪些 Skills。在任意工作区点击 Preset 标签，即可一键补齐缺少的 Skills，点旁边的 × 则移除。激活的 Preset 显示 ✓，部分安装的显示数量。应用 Preset 是一次性操作，不会自动同步。"
       },
       "install": {
         "title": "安装 Skills",
@@ -255,7 +255,7 @@
     "notInPreset": "当前 Preset 未启用",
     "deployed": "已部署",
     "notDeployed": "没有部署到任何 Agent",
-    "presetHint": "打开开关，把 Skill 加入这个 Preset。",
+    "presetHint": "打开开关，把 Skill 加入这个 Preset。部署到 Agent 在工作区里操作。",
     "remove": "从当前 Preset 移除",
     "moreActions": "更多操作",
     "dragToReorder": "拖动排序",

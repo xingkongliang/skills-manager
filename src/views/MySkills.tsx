@@ -219,7 +219,6 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
 
   const [presetSkillOrder, setPresetSkillOrder] = useState<string[]>([]);
 
-
   // Fetch sort order whenever the preset changes
   useEffect(() => {
     if (!viewedPreset) {
