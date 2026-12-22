@@ -36,7 +36,13 @@ import { useLocation, useSearchParams, useNavigate } from "react-router-dom";
 import { listen } from "@tauri-apps/api/event";
 import { StatusBanner } from "../components/StatusBanner";
 import { getErrorMessage, getErrorKind } from "../lib/error";
-import { previewSelections, type GitPreviewSelection } from "../lib/gitPreview";
+import {
+  installedRepos,
+  missingSelections,
+  previewSelections,
+  type GitPreviewSelection,
+  type InstalledRepo,
+} from "../lib/gitPreview";
 import { normalizeSkillSearch, skillSearchMatches } from "../lib/skillSearch";
 
 const MARKET_PAGE_SIZE = 24;
@@ -482,8 +488,10 @@ export function InstallSkills() {
     return () => { left.current = true; };
   }, []);
 
-  /** `only`: tick just these directories (see `previewSelections`). */
-  const previewRepo = async (url: string, only?: string[]) => {
+  const knownRepos = useMemo(() => installedRepos(managedSkills), [managedSkills]);
+
+  /** `only`: tick just these directories, or for a known repository what is not installed yet. */
+  const previewRepo = async (url: string, only?: string[] | InstalledRepo) => {
     if (!url) return;
     setGitLoading(true);
     setGitCancelKey(url);
@@ -515,7 +523,11 @@ export function InstallSkills() {
       setGitPreview(preview);
       setGitPreviewRepoUrl(url);
       setGitSearchQuery("");
-      setGitSelections(previewSelections(preview.skills, only));
+      setGitSelections(
+        only && !Array.isArray(only)
+          ? missingSelections(preview.skills, only)
+          : previewSelections(preview.skills, only)
+      );
     } catch (error: unknown) {
       if (getErrorKind(error) === "cancelled") {
         toast.info(t("install.toast.cancelled"), { id: toastId });
@@ -741,10 +753,15 @@ export function InstallSkills() {
     );
     return gitSelections.filter((s) => found.has(s.rel_path));
   }, [gitPreview, gitSelections, gitSearchQuery]);
-  /** Acts on the rows a search leaves: the user cannot see the others change. */
+  /**
+   * Acts on the rows a search leaves: the user cannot see the others change.
+   * Installed ones are ticked by hand only: importing one again can add a copy.
+   */
   const selectShownGitSkills = (selected: boolean) => {
     const shown = new Set(filteredGitSelections.map((s) => s.rel_path));
-    setGitSelections((prev) => prev.map((s) => (shown.has(s.rel_path) ? { ...s, selected } : s)));
+    setGitSelections((prev) =>
+      prev.map((s) => (shown.has(s.rel_path) && !(selected && s.installed) ? { ...s, selected } : s))
+    );
   };
   const gitSelectedCount = gitSelections.filter((s) => s.selected).length;
 
@@ -1570,6 +1587,24 @@ export function InstallSkills() {
                   </button>
                 )}
               </div>
+              {knownRepos.length > 0 && (
+                <div className="border-t border-border-faint pt-3">
+                  <p className="mb-2 text-[12px] text-muted">{t("install.knownRepos")}</p>
+                  <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto scrollbar-hide">
+                    {knownRepos.map((repo) => (
+                      <button
+                        key={repo.url}
+                        type="button"
+                        onClick={() => previewRepo(repo.url, repo)}
+                        disabled={gitLoading}
+                        className="max-w-full truncate rounded-full bg-surface-hover px-2.5 py-0.5 text-[12px] font-medium text-tertiary transition-colors hover:text-primary disabled:opacity-50"
+                      >
+                        {repo.label} <span className="tabular-nums text-muted">{repo.installed.length}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -1672,6 +1707,9 @@ export function InstallSkills() {
                           placeholder={t("install.gitPreview.namePlaceholder")}
                           className="app-input w-full bg-background py-1 text-[13px] font-medium"
                         />
+                        {item.installed ? (
+                          <p className="mt-1 text-[11px] font-medium text-accent">{t("install.installed")}</p>
+                        ) : null}
                         {item.description ? (
                           <p className="mt-1 line-clamp-2 text-[12px] leading-4 text-muted">{item.description}</p>
                         ) : null}
