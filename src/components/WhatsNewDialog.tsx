@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
-import { ExternalLink, Sparkles, X } from "lucide-react";
+import { ExternalLink, Sparkles, Star, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -13,7 +13,8 @@ import {
 } from "../lib/changelog";
 import * as api from "../lib/tauri";
 
-const RELEASES_URL = "https://github.com/xingkongliang/skills-manager/releases";
+const REPO_URL = "https://github.com/xingkongliang/skills-manager";
+const RELEASES_URL = `${REPO_URL}/releases`;
 
 // No remark-gfm: its autolink regex uses lookbehind, which old WebKit rejects
 // with a SyntaxError that unmounts the app (#613, see SkillMarkdown.tsx). The
@@ -120,14 +121,24 @@ export function WhatsNewDialog({ entries, onClose }: Props) {
         </div>
 
         <div className="flex items-center justify-between gap-2 border-t border-border-faint px-5 py-4">
-          <button
-            type="button"
-            onClick={() => { openUrl(RELEASES_URL).catch(() => {}); }}
-            className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[13px] font-medium text-tertiary outline-none transition-colors hover:bg-surface-hover hover:text-secondary"
-          >
-            <ExternalLink className="h-3.5 w-3.5" />
-            {t("whatsNew.fullChangelog")}
-          </button>
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              onClick={() => { openUrl(RELEASES_URL).catch(() => {}); }}
+              className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[13px] font-medium text-tertiary outline-none transition-colors hover:bg-surface-hover hover:text-secondary"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              {t("whatsNew.fullChangelog")}
+            </button>
+            <button
+              type="button"
+              onClick={() => { openUrl(REPO_URL).catch(() => {}); }}
+              className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[13px] font-medium text-tertiary outline-none transition-colors hover:bg-surface-hover hover:text-secondary"
+            >
+              <Star className="h-3.5 w-3.5" />
+              {t("whatsNew.star")}
+            </button>
+          </div>
           <button type="button" onClick={onClose} className="app-button-primary px-3 py-1.5">
             {t("whatsNew.gotIt")}
           </button>
