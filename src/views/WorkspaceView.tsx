@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useParams, useNavigate, Navigate } from "react-router-dom";
+import { useParams, useNavigate } from "react-router-dom";
 import {
   ChevronRight,
   Download,
@@ -35,15 +35,15 @@ import { DetailEmptyPaper, DetailPaper } from "../components/DetailPaper";
 import { SkillMarkdown } from "../components/SkillMarkdown";
 import { DocumentDiffViewer } from "../components/DocumentDiffViewer";
 import * as api from "../lib/tauri";
-import type { ManagedSkill, ProjectSkill } from "../lib/tauri";
+import type { ManagedSkill, Preset, ProjectSkill, ToolCategory } from "../lib/tauri";
 import { getErrorMessage } from "../lib/error";
 import { normalizeSkillSearch, skillSearchMatches } from "../lib/skillSearch";
 import { getTagActiveColor, getTagColor, pruneStaleTagFilters, UNTAGGED_FILTER } from "../lib/skillTags";
 import { AddSkillsSheet } from "../components/AddSkillsSheet";
 import { useMultiSelect } from "../hooks/useMultiSelect";
-import { undeployFailureMessage, useEditedCopyOffer } from "../hooks/useEditedCopyOffer";
+import { undeployFailureMessage, useGuardedRemoval } from "../hooks/useGuardedRemoval";
+import { alsoReadBy, readersOf } from "../lib/sharedFolders";
 import { MultiSelectToolbar } from "../components/MultiSelectToolbar";
-import type { WorkspaceConfig } from "./workspaceConfigs";
 
 interface WorkspaceSkillCardTag {
   label: string;
@@ -243,7 +243,7 @@ function getLocalStatusMeta(t: (key: string) => string, status: ProjectSkill["sy
   }
 }
 
-export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
+export function WorkspaceView() {
   const { agentKey } = useParams<{ agentKey?: string }>();
   const navigate = useNavigate();
   const { t } = useTranslation();
@@ -254,7 +254,7 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
   const [tagFilters, setTagFilters] = useState<Set<string>>(new Set());
   const [addDialogOpen, setAddDialogOpen] = useState(false);
   const [removingLocalSkillId, setRemovingLocalSkillId] = useState<string | null>(null);
-  const { attempt: attemptRemoval, dialog: editedCopyDialog } = useEditedCopyOffer();
+  const { attempt: attemptRemoval, dialog: removalDialog } = useGuardedRemoval();
   const [localSkills, setLocalSkills] = useState<ProjectSkill[]>([]);
   const [localSkillsLoading, setLocalSkillsLoading] = useState(false);
   const [localActionKey, setLocalActionKey] = useState<string | null>(null);
@@ -272,26 +272,17 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
   const [batchRunning, setBatchRunning] = useState(false);
   const localDetailRequestRef = useRef(0);
 
-  // Cross-category redirect: a deep link like /global-workspace/openclaw should
-  // land on /lobster-workspace/openclaw. Compute it before any filtering so a
-  // category mismatch doesn't briefly render "agent not found".
-  const requestedTool = useMemo(
-    () => (agentKey ? tools.find((t) => t.key === agentKey) ?? null : null),
-    [agentKey, tools]
-  );
-  const needsRedirect =
-    !!agentKey &&
-    !!requestedTool &&
-    requestedTool.category !== config.category;
-  const redirectTarget = needsRedirect && requestedTool
-    ? (requestedTool.category === "lobster"
-        ? `/lobster-workspace/${requestedTool.key}`
-        : `/global-workspace/${requestedTool.key}`)
-    : null;
-
   const installedTools = useMemo(
-    () => tools.filter((t) => t.installed && t.enabled && t.category === config.category),
-    [tools, config.category]
+    () => tools.filter((t) => t.installed && t.enabled),
+    [tools]
+  );
+  // The overview shows one category at a time: a preset added there goes to
+  // every agent shown, and must not reach the other kind unnoticed.
+  const [category, setCategory] = useState<ToolCategory>("coding");
+  const hasBothCategories = new Set(installedTools.map((tool) => tool.category)).size > 1;
+  const overviewTools = useMemo(
+    () => hasBothCategories ? installedTools.filter((t) => t.category === category) : installedTools,
+    [category, hasBothCategories, installedTools]
   );
 
   const skillCountByAgent = useMemo(() => {
@@ -318,13 +309,13 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
   );
 
   // Preset actions must target what is actually rendered: a single agent when
-  // `currentTool` resolves, otherwise every installed agent in this category.
+  // `currentTool` resolves, otherwise every agent on the overview.
   // Falling back to the raw URL `agentKey` would let a stale deep link (a
   // bookmarked route for a since-disabled or uninstalled agent) mutate the
   // hidden agent while the overview is shown.
   const presetBarAgentKeys = useMemo(
-    () => (currentTool ? [currentTool.key] : installedTools.map((t) => t.key)),
-    [currentTool, installedTools]
+    () => (currentTool ? [currentTool.key] : overviewTools.map((t) => t.key)),
+    [currentTool, overviewTools]
   );
   const currentToolKey = currentTool?.key ?? null;
 
@@ -535,6 +526,10 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
     [visibleLocalSkills, selectedIds, managedLocalIds]
   );
 
+  const otherReaders = useMemo(
+    () => (agentKey ? alsoReadBy([agentKey], tools) : []),
+    [agentKey, tools]
+  );
   const handleBatchUnsync = async () => {
     if (!agentKey) return;
     setBatchRunning(true);
@@ -544,7 +539,7 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
       for (const skill of selectedUnsyncable) {
         if (!skill.center_skill_id) continue;
         try {
-          await api.unsyncSkillFromTool(skill.center_skill_id, agentKey);
+          await api.unsyncSkillFromTool(skill.center_skill_id, agentKey, false, readersOf(agentKey, tools));
           removed++;
         } catch (e) {
           failures.push(undeployFailureMessage(e, t));
@@ -594,11 +589,12 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
     setRemovingLocalSkillId(skill.relative_path);
     try {
       await attemptRemoval(
-        (force) => api.unsyncSkillFromTool(skillId, agentKey, force),
+        (force) => api.unsyncSkillFromTool(skillId, agentKey, force, readersOf(agentKey, tools)),
         async () => {
           await Promise.all([refreshManagedSkills(), refreshTools(), loadLocalSkills()]);
           toast.success(t("globalWorkspace.removedToast", { name: skill.name }));
-        }
+        },
+        otherReaders
       );
     } catch (e) {
       toast.error(getErrorMessage(e, t("common.error")));
@@ -715,19 +711,24 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
     []
   );
 
-  const handlePresetAdd = useCallback(async (skill: ManagedSkill, agentK: string) => {
-    await api.syncSkillToTool(skill.id, agentK);
-  }, []);
+  const handlePresetAdd = useCallback(
+    (preset: Preset) => api.addPresetToAgents(preset.id, presetBarAgentKeys),
+    [presetBarAgentKeys]
+  );
+  const presetAlsoAffects = useMemo(
+    () => alsoReadBy(presetBarAgentKeys, tools),
+    [presetBarAgentKeys, tools]
+  );
 
-  // PresetBar reports the first failure's message; an edited copy is kept,
-  // and this says so in the user's language.
+  // PresetBar has named the other readers, and reports the first failure's
+  // message; an edited copy is kept, and this says so in the user's language.
   const handlePresetRemove = useCallback(async (skill: ManagedSkill, agentK: string) => {
     try {
-      await api.unsyncSkillFromTool(skill.id, agentK);
+      await api.unsyncSkillFromTool(skill.id, agentK, false, readersOf(agentK, tools));
     } catch (e) {
       throw new Error(undeployFailureMessage(e, t));
     }
-  }, [t]);
+  }, [t, tools]);
 
   const handlePresetComplete = useCallback(async () => {
     await Promise.all([refreshManagedSkills(), refreshTools(), loadLocalSkills()]);
@@ -827,10 +828,6 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
     );
   };
 
-  if (redirectTarget) {
-    return <Navigate to={redirectTarget} replace />;
-  }
-
   if (installedTools.length === 0) {
     return (
       <div className="app-page">
@@ -838,9 +835,9 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
           <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-surface-hover">
             <Globe className="h-5 w-5 text-muted" />
           </div>
-          <p className="text-[13px] font-medium text-secondary">{t(config.i18nKeys.noAgents)}</p>
+          <p className="text-[13px] font-medium text-secondary">{t("globalWorkspace.noAgents")}</p>
           <p className="mt-1 max-w-[260px] text-[12px] leading-relaxed text-muted">
-            {t(config.i18nKeys.noAgentsHint)}
+            {t("globalWorkspace.noAgentsHint")}
           </p>
         </div>
       </div>
@@ -855,10 +852,24 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
             <div className="min-w-0 flex-1">
               <h1 className="app-page-title flex items-center gap-2.5">
                 <Globe className="h-5 w-5 text-accent" />
-                {t(config.i18nKeys.title)}
-                <span className="app-badge">{installedTools.length}</span>
+                {t("globalWorkspace.title")}
+                <span className="app-badge">{overviewTools.length}</span>
               </h1>
             </div>
+            {hasBothCategories && (
+              <div className="app-segmented shrink-0">
+                {(["coding", "lobster"] as const).map((key) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setCategory(key)}
+                    className={cn("app-segmented-button", category === key && "app-segmented-button-active")}
+                  >
+                    {t(`globalWorkspace.categories.${key}`)}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {presets.length > 0 && (
@@ -867,7 +878,8 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
               managedSkills={managedSkills}
               agentKeys={presetBarAgentKeys}
               existsInWorkspace={existsInGlobal}
-              onAddSkill={handlePresetAdd}
+              onAddPreset={handlePresetAdd}
+              alsoAffects={presetAlsoAffects}
               onRemoveSkill={handlePresetRemove}
               onComplete={handlePresetComplete}
             />
@@ -875,12 +887,12 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
         </div>
 
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-          {installedTools.map((tool) => {
+          {overviewTools.map((tool) => {
             const count = localCountByAgent[tool.key] ?? skillCountByAgent[tool.key] ?? 0;
             return (
               <button
                 key={tool.key}
-                onClick={() => navigate(`${config.basePath}/${tool.key}`)}
+                onClick={() => navigate(`/global-workspace/${tool.key}`)}
                 className="app-panel group flex items-center gap-3 p-3.5 text-left transition-all hover:border-border hover:bg-surface-hover"
               >
                 <AgentIcon
@@ -1067,7 +1079,8 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
             managedSkills={managedSkills}
             agentKeys={presetBarAgentKeys}
             existsInWorkspace={existsInGlobal}
-            onAddSkill={handlePresetAdd}
+            onAddPreset={handlePresetAdd}
+            alsoAffects={presetAlsoAffects}
             onRemoveSkill={handlePresetRemove}
             onComplete={handlePresetComplete}
           />
@@ -1270,10 +1283,13 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
       <ConfirmDialog
         open={batchUnsyncConfirm}
         title={t("globalWorkspace.removeSkill")}
-        message={t("globalWorkspace.batchRemoveConfirm", {
-          count: selectedUnsyncable.length,
-          agent: currentTool?.display_name ?? "",
-        })}
+        message={[
+          t("globalWorkspace.batchRemoveConfirm", {
+            count: selectedUnsyncable.length,
+            agent: currentTool?.display_name ?? "",
+          }),
+          otherReaders.length > 0 && t("sharedFolder.message", { agents: otherReaders.join(", ") }),
+        ].filter(Boolean).join(" ")}
         details={selectedUnsyncable.map((skill) => skill.name)}
         tone="warning"
         confirmLabel={t("globalWorkspace.removeSkill")}
@@ -1306,7 +1322,7 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
         onClose={() => setDeleteLocalConfirmSkill(null)}
         onConfirm={() => deleteLocalConfirmSkill ? handleDeleteLocalSkill(deleteLocalConfirmSkill) : Promise.resolve()}
       />
-      {editedCopyDialog}
+      {removalDialog}
     </div>
   );
 }

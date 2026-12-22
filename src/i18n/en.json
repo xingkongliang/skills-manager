@@ -3,10 +3,8 @@
     "name": "Skills Manager"
   },
   "sidebar": {
-    "dashboard": "Dashboard",
     "mySkills": "Library",
     "globalWorkspace": "Global Workspace",
-    "lobsterAgents": "Lobster Agents",
     "installSkills": "Install Skills",
     "backup": "Backup",
     "presets": "Presets",
@@ -26,7 +24,7 @@
       },
       "presets": {
         "title": "Presets",
-        "description": "Group skills into named presets. In any workspace, click a Preset pill to instantly activate or deactivate all its skills for the current agent scope. Active presets show ✓; partially installed ones show a count. Applying a preset is a one-time copy — not a live sync."
+        "description": "Group skills into named presets; open one from the sidebar to pick its skills. In any workspace, click a Preset pill to add the skills the current agent scope is missing, or the × next to it to remove them. Active presets show ✓; partially installed ones show a count. Applying a preset is a one-time copy — not a live sync."
       },
       "install": {
         "title": "Install Skills",
@@ -38,7 +36,7 @@
       },
       "global": {
         "title": "Global Workspace",
-        "description": "Each agent gets its own page listing every skill in its global folder — including ones installed outside Skills Manager — so the view matches what the agent actually sees. Use + Add Skills to pull from your central library with inline target-agent chips, or use the All Agents overview to manage every installed agent at once. Skills that only exist in an agent folder can be deleted directly from the card."
+        "description": "Each agent gets its own page listing every skill in its global folder — including ones installed outside Skills Manager — so the view matches what the agent actually sees. Use + Add Skills to pull from your central library with inline target-agent chips, or add a preset to several agents at once from the All Agents overview. Skills that only exist in an agent folder can be deleted directly from the card."
       },
       "projects": {
         "title": "Project Workspaces",
@@ -68,18 +66,6 @@
       "open": "open",
       "toggle": "toggle"
     }
-  },
-  "dashboard": {
-    "greeting": "Hello!",
-    "summary": "{{skills}} Skills in Library · {{agents}} Agents connected · {{projects}} Projects",
-    "librarySkills": "Library Skills",
-    "syncCoverage": "Sync Coverage",
-    "connectedAgents": "Connected Agents",
-    "synced": "Synced",
-    "notSynced": "Not synced",
-    "scanImport": "Scan & Import Local Skills",
-    "installNew": "Install New Skills",
-    "recentActivity": "Recent Activity"
   },
   "agentControl": {
     "title": "Let your agents manage skills",
@@ -224,6 +210,14 @@
     "credentialsMigrated": "The access token found in your backup URL was moved to the system keychain. It no longer appears in any file.",
     "restoreSafetyPoint": "Your previous state was saved as snapshot {{tag}} — you can restore it from the history at any time."
   },
+  "restoreDeploy": {
+    "title": "Deploy the restored skills?",
+    "description": "The restore left your agents' folders as they were. Pick the skills and the agents to add them to; what an agent already has stays as it is. You can skip this and deploy later.",
+    "skillsLabel": "Skills to deploy",
+    "allSkills": "All skills ({{count}})",
+    "preset": "Preset {{name}} ({{count}})",
+    "skip": "Skip"
+  },
   "firstRun": {
     "title": "Start fresh, or restore from a backup?",
     "subtitle": "Your skill library is empty. If you already back up skills on another machine, paste the backup repository URL to bring everything here.",
@@ -232,7 +226,7 @@
     "restore": "Connect & Restore",
     "restoring": "Restoring…",
     "restoreSuccess": "Backup restored — your skills are ready.",
-    "hint": "You can connect or restore a backup at any time from the Backup page in the sidebar."
+    "hint": "You can connect or restore a backup at any time from the Backup page, under Settings."
   },
   "mySkills": {
     "title": "Library",
@@ -259,6 +253,9 @@
     "disabledInPreset": "Removed from current preset",
     "inPreset": "Enabled in current preset",
     "notInPreset": "Not enabled in current preset",
+    "deployed": "Deployed globally",
+    "notDeployed": "Not deployed globally to any agent",
+    "presetHint": "Switch on the skills this preset should contain. Deploy it to agents from a workspace.",
     "remove": "Remove from preset",
     "moreActions": "More actions",
     "dragToReorder": "Drag to reorder",
@@ -268,10 +265,11 @@
     "viewDoc": "View docs",
     "noSkills": "No skills to display",
     "addFirst": "Click \"Install Skills\" to add skills into the central library",
+    "scanImport": "Scan & Import Local Skills",
+    "installNew": "Install New Skills",
     "noMatch": "No skills match the current search or filter",
     "clearFilters": "Clear filters",
     "noPreset": "No preset is currently available",
-    "currentPresetFallback": "Current preset",
     "presetCount": "{{count}} presets",
     "syncCoverage": "Sync coverage",
     "syncSummary": "{{synced}} / {{total}} synced",
@@ -358,12 +356,8 @@
     "agentCount": "{{count}} agents",
     "ready": "Ready",
     "standby": "Standby",
-    "agentToggleEnabled": "{{agent}} enabled",
-    "agentToggleDisabled": "{{agent}} disabled",
     "agentToggleNotInstalled": "Not installed",
     "agentToggleDisabledGlobally": "Disabled in Settings",
-    "agentTogglePendingSync": "Pending sync",
-    "agentTogglePendingSyncHint": "Enabled in this preset but not deployed to this agent yet. Click to deploy.",
     "agentUnavailableCount": "{{count}} unavailable",
     "updateStatus": {
       "unknown": "Unknown",
@@ -441,6 +435,11 @@
     "notShownCount": "({{count}} not shown)",
     "selectHint": "Click skills to select",
     "batchUpdate": "Update {{count}}",
+    "newRepoSkills": {
+      "message": "{{repo}} added {{count}} Skill(s): {{names}}",
+      "choose": "Choose…",
+      "dismiss": "Dismiss"
+    },
     "batchUpdated": "{{count}} skills refreshed",
     "batchSourceGone": "{{count}} skills removed upstream; local copies kept",
     "batchAlreadyUpToDate": "{{count}} skills already up to date",
@@ -471,6 +470,8 @@
       "clickToRemove": "Click to mark for removal",
       "undoRemove": "Click to keep this tag"
     },
+    "keptCopies": "An agent's copy of {{names}} was edited, so it stays on the old version. To replace it, remove the skill from that agent and deploy it again.",
+    "keptCopiesOnDelete": "The edited copies in agent folders were kept: {{paths}}",
     "batchHeldBack": "{{count}} skill(s) were left alone — updating them would remove files ({{names}}). Update them one at a time to see what.",
     "batchSyncAgents": "Sync to agents ({{count}})",
     "batchSynced": "Synced {{count}} skill targets",
@@ -567,6 +568,7 @@
     "gitDesc": "Enter a public or private Git repository URL. For private repos, ensure SSH keys are configured.",
     "repoUrl": "Repository URL",
     "repoUrlPlaceholder": "https://github.com/user/repo.git or git@github.com...",
+    "knownRepos": "Pick more from a repository you installed from",
     "gitAlreadyInstalled": "\"{{name}}\" is already installed. Reinstalling will update it.",
     "onlyThisContributor": "Only this contributor",
     "installClone": "Clone & Preview",
@@ -576,6 +578,9 @@
       "selectAll": "Select All",
       "deselectAll": "Deselect All",
       "namePlaceholder": "Skill name",
+      "searchPlaceholder": "Search skills by name or description...",
+      "noMatch": "No skills match your search",
+      "selected": "{{count}} selected",
       "confirm": "Import Selected",
       "empty": "No importable skills found"
     },
@@ -628,7 +633,7 @@
     "customAgent": "Custom",
     "addCustomAgent": "New Agent",
     "removeCustomAgent": "Remove custom agent",
-    "removeCustomAgentConfirm": "Remove custom agent \"{{name}}\"? Synced skills will be unlinked.",
+    "removeCustomAgentConfirm": "Remove custom agent \"{{name}}\"? Skills already in its folder stay there.",
     "agentName": "Agent Name",
     "agentKey": "Agent Key",
     "skillsPath": "Skills Path",
@@ -1017,6 +1022,7 @@
     "searchCenterSkills": "Search skills in the central library...",
     "targetAgent": "Target agent",
     "targetAgents": "Target agents",
+    "presetAgents": "Use presets for",
     "selectTargetAgents": "Select at least one target agent",
     "agentPickerHint": "Enabled agents are shown first; others stay collapsed",
     "saveDefaultAgents": "Save as default",
@@ -1078,7 +1084,7 @@
     "preset": "Preset",
     "action": "Action",
     "addMissing": "Add missing skills",
-    "removeMatching": "Remove matching skills",
+    "removeMatching": "Remove",
     "removePreset": "Remove {{name}} from this workspace",
     "agents": "Agents",
     "selectAgents": "Select at least one agent",
@@ -1099,6 +1105,12 @@
     "partialFailedToast": "{{count}} operation(s) failed",
     "nothingToAdd": "No missing skills to add",
     "nothingToRemove": "No matching skills to remove",
+    "sharedTitle": "Add {{name}}",
+    "sharedMessage": "These agents read the same folder and will get the skills too: {{agents}}.",
+    "blockedTitle": "{{name}} was not added",
+    "blockedMessage": "Something else is already at the paths below. Nothing was changed. Add it to your library or move it away, then retry.",
+    "removeTitle": "Remove {{name}}",
+    "removeMessage": "{{count}} skill(s) will be removed from this workspace. Your library keeps them.",
     "statusActive": "Active",
     "statusPartial": "{{installed}} / {{total}}",
     "statusInactive": "Not added",
@@ -1110,15 +1122,13 @@
     "skillCount": "{{count}} skills",
     "deactivateConfirm": "Remove all {{count}} installed skills from \"{{name}}\"?"
   },
-  "lobsterWorkspace": {
-    "title": "Lobster Agents",
-    "allAgents": "All Lobster Agents",
-    "noAgents": "No Lobster agents installed",
-    "noAgentsHint": "Install OpenClaw, Hermes Agent, or another lobster-class personal assistant to see it here."
-  },
   "globalWorkspace": {
     "title": "Global Workspace",
     "allAgents": "All Agents",
+    "categories": {
+      "coding": "Coding Agents",
+      "lobster": "Lobster Agents"
+    },
     "subtitle": "Skills installed globally for each agent",
     "skillCount": "{{count}} skills",
     "addSkill": "Add Skill",
@@ -1187,7 +1197,13 @@
     "title": "What's new",
     "gotIt": "Got it",
     "fullChangelog": "Full changelog",
+    "star": "Find it useful? Star it on GitHub",
     "close": "Close"
+  },
+  "sharedFolder": {
+    "title": "Remove it from other agents too?",
+    "message": "These agents read the same folder and will lose it too: {{agents}}.",
+    "confirm": "Remove for all"
   },
   "editedCopy": {
     "title": "Delete the agent's edited copy?",

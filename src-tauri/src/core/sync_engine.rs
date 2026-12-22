@@ -1,6 +1,9 @@
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
+use super::content_hash;
+use super::removals::is_regenerable;
+
 /// Refuse to sync when `src` and `dst` overlap in either direction (equal,
 /// dst inside src, or src inside dst). Otherwise the recursive copy walks
 /// into the freshly-created `dst` and produces unbounded nesting (issue #61),
@@ -387,7 +390,7 @@ pub fn sync_skill(
                                     target,
                                     source
                                 );
-                                copy_dir_recursive(source, target)?;
+                                write_copy(source, target)?;
                                 Ok(SyncMode::Copy)
                             }
                         }
@@ -396,12 +399,12 @@ pub fn sync_skill(
             }
             #[cfg(all(not(unix), not(windows)))]
             {
-                copy_dir_recursive(source, target)?;
+                write_copy(source, target)?;
                 Ok(SyncMode::Copy)
             }
         }
         SyncMode::Copy => {
-            copy_dir_recursive(source, target)?;
+            write_copy(source, target)?;
             Ok(SyncMode::Copy)
         }
     }
@@ -517,30 +520,6 @@ pub fn remove_recorded_target(target: &Path, recorded_mode: &str) -> Result<bool
     Ok(true)
 }
 
-/// Row-driven removal for cleanup paths: remove only while the disk still
-/// matches the record, and report a preserved replacement instead of falling
-/// back to [`remove_target`]. Every caller that deletes what a `skill_targets`
-/// row points at should go through here (or [`remove_recorded_target`]) — a
-/// row is a statement about the past, never proof that whatever is on disk is
-/// ours (#363 expectation 5, #435).
-pub fn remove_recorded_target_or_warn(target: &Path, recorded_mode: &str) -> bool {
-    match remove_recorded_target(target, recorded_mode) {
-        Ok(true) => true,
-        Ok(false) => {
-            log::warn!(
-                "Preserving {}: no longer matches its recorded {recorded_mode} deployment; \
-                 removing the record only",
-                target.display()
-            );
-            false
-        }
-        Err(e) => {
-            log::warn!("Failed to remove sync target {}: {e}", target.display());
-            false
-        }
-    }
-}
-
 /// Whether what is at `target` is still consistent with a deployment recorded
 /// as `recorded_mode`. `false` means something else took the path over, which
 /// is why an undeploy may leave a path behind on purpose.
@@ -557,28 +536,33 @@ pub fn matches_recorded_deployment(target: &Path, recorded_mode: &str) -> Result
 
 /// Whether removing what a `skill_targets` row points at would destroy only
 /// what we put there: the object still has the recorded type and, when it is
-/// a copy, it still holds exactly the library's content (see
-/// [`copy_is_unedited`]). `source` is the skill's library directory; without
-/// it a copy cannot be vouched for.
+/// a copy, nobody has edited it (see [`copy_is_unedited`]). `source` is the
+/// skill's library directory; without it a copy cannot be vouched for.
 pub fn is_removable_deployment(
     target: &Path,
     recorded_mode: &str,
     source: Option<&Path>,
+    recorded_hashes: &[&str],
 ) -> Result<bool> {
     Ok(matches_recorded_deployment(target, recorded_mode)?
-        && !is_edited_copy(target, recorded_mode, source)?)
+        && !is_edited_copy(target, recorded_mode, source, recorded_hashes)?)
 }
 
 /// Whether `target` is a copy the user has written into: the row says `copy`,
-/// a real directory is there, and it differs from the library (see
+/// a real directory is there, and it is not what we deployed (see
 /// [`copy_is_unedited`]). `source` is the skill's library directory; without
 /// it a copy cannot be vouched for, so it counts as edited.
-pub fn is_edited_copy(target: &Path, recorded_mode: &str, source: Option<&Path>) -> Result<bool> {
+pub fn is_edited_copy(
+    target: &Path,
+    recorded_mode: &str,
+    source: Option<&Path>,
+    recorded_hashes: &[&str],
+) -> Result<bool> {
     if recorded_mode != "copy" || classify_target(target, None)? != TargetState::RealDir {
         return Ok(false);
     }
     match source {
-        Some(source) => Ok(!copy_is_unedited(target, source)?),
+        Some(source) => Ok(!copy_is_unedited(target, source, recorded_hashes)?),
         None => Ok(true),
     }
 }
@@ -596,10 +580,11 @@ pub fn remove_recorded_deployment(
     target: &Path,
     recorded_mode: &str,
     source: Option<&Path>,
+    recorded_hashes: &[&str],
 ) -> Result<bool> {
-    if is_edited_copy(target, recorded_mode, source)? {
+    if is_edited_copy(target, recorded_mode, source, recorded_hashes)? {
         log::warn!(
-            "Preserving {}: the copy differs from the library and may hold edits",
+            "Preserving {}: the copy is not what was deployed and may hold edits",
             target.display()
         );
         return Ok(false);
@@ -655,8 +640,9 @@ pub fn remove_recorded_deployment_or_warn(
     target: &Path,
     recorded_mode: &str,
     source: Option<&Path>,
+    recorded_hashes: &[&str],
 ) -> bool {
-    match remove_recorded_deployment(target, recorded_mode, source) {
+    match remove_recorded_deployment(target, recorded_mode, source, recorded_hashes) {
         Ok(true) => true,
         Ok(false) => {
             log::warn!(
@@ -673,32 +659,83 @@ pub fn remove_recorded_deployment_or_warn(
     }
 }
 
-/// Whether the copy at `target` holds exactly what [`copy_dir_recursive`]
-/// writes from `source`: the same names, kinds, bytes and (on Unix) execute
-/// bits, skipping only the `.git` directories of the source, which the copy
-/// skips too.
+/// Whether nobody has edited the copy at `target` since it was deployed. Either
+/// of these shows it:
 ///
-/// Stricter than `content_hash` on purpose. The hash skips `.gitignore` and
-/// caches, so equal hashes do not prove a copy is unedited (#593). Here a
-/// changed `.gitignore`, a file added anywhere and a link inside the copy (the
-/// copy never writes one) all count as edits. An unreadable entry is an error.
+/// - It holds exactly what [`copy_dir_recursive`] writes from `source` (the
+///   skill's library directory): the same names, kinds, bytes and (on Unix)
+///   execute bits, skipping only the `.git` directories of the source, which
+///   the copy skips too.
+/// - The library has moved on, but the copy still has the content hash its row
+///   recorded (`recorded_hashes`, one per row naming it). The hash skips
+///   `.gitignore`, `.git` and links, so equal hashes alone do not prove it
+///   (#593): those must be as in the library.
 ///
-/// Never `true` when the comparison could be with the copy itself: `target`
-/// and `source` overlap (an agent folder linked into the library), or a link
+/// So a changed `.gitignore`, a file added anywhere and a link inside the copy
+/// (the copy never writes one) all count as edits. Files that come back by
+/// themselves (`__pycache__`, `.DS_Store`) do not. An unreadable entry is an
+/// error.
+///
+/// Never `true` when the comparison could be with the copy itself: `target` is
+/// a library directory (an agent folder linked into the library), or a link
 /// in the source points into `target`. A link to a directory in the source
 /// counts as an edit too, since the copy cannot have come from it.
-pub fn copy_is_unedited(target: &Path, source: &Path) -> Result<bool> {
-    if overlaps(target, source)? {
+pub fn copy_is_unedited(target: &Path, source: &Path, recorded_hashes: &[&str]) -> Result<bool> {
+    if is_library_dir(target, "copy", Some(source))? {
         return Ok(false);
     }
-    copy_matches(target, source, &target.canonicalize()?)
+    if source.try_exists()? && copy_matches(target, source, &target.canonicalize()?)? {
+        return Ok(true);
+    }
+    Ok(!recorded_hashes.is_empty()
+        && recorded_hashes.contains(&content_hash::hash_directory_strict(target)?.as_str())
+        && unhashed_entries_match(target, source)?)
+}
+
+/// Whether everything in `target` that the content hash does not see is as in
+/// `source`. An empty directory is no loss, so it is not looked at.
+fn unhashed_entries_match(target: &Path, source: &Path) -> Result<bool> {
+    // Deleting a `.gitignore` is an edit too, and the hash does not show it.
+    if source.try_exists()? {
+        for entry in walkdir::WalkDir::new(source).min_depth(1) {
+            let entry = entry?;
+            if entry.file_name() == ".gitignore"
+                && !target.join(entry.path().strip_prefix(source)?).try_exists()?
+            {
+                return Ok(false);
+            }
+        }
+    }
+    let entries = walkdir::WalkDir::new(target)
+        .min_depth(1)
+        .into_iter()
+        .filter_entry(|entry| !is_regenerable(&entry.file_name().to_string_lossy()));
+    for entry in entries {
+        let entry = entry?;
+        let kind = entry.file_type();
+        if entry.file_name() == ".git" || !(kind.is_dir() || kind.is_file()) {
+            return Ok(false);
+        }
+        if entry.file_name() == ".gitignore" {
+            let library = source.join(entry.path().strip_prefix(target)?);
+            if !kind.is_file()
+                || !std::fs::symlink_metadata(&library).is_ok_and(|meta| meta.is_file())
+                || std::fs::read(entry.path())? != std::fs::read(&library)?
+            {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 fn copy_matches(target: &Path, source: &Path, target_root: &Path) -> Result<bool> {
     let mut expected = std::collections::BTreeMap::new();
     for entry in std::fs::read_dir(source)? {
         let entry = entry?;
-        if entry.file_type()?.is_dir() && entry.file_name() == ".git" {
+        if entry.file_type()?.is_dir() && entry.file_name() == ".git"
+            || is_regenerable(&entry.file_name().to_string_lossy())
+        {
             continue;
         }
         expected.insert(entry.file_name(), entry.path());
@@ -707,6 +744,9 @@ fn copy_matches(target: &Path, source: &Path, target_root: &Path) -> Result<bool
     let mut seen = 0usize;
     for entry in std::fs::read_dir(target)? {
         let entry = entry?;
+        if is_regenerable(&entry.file_name().to_string_lossy()) {
+            continue;
+        }
         let kind = entry.file_type()?;
         let Some(source_path) = expected.get(&entry.file_name()) else {
             return Ok(false);
@@ -831,6 +871,15 @@ pub fn remove_target(target: &Path) -> Result<()> {
         std::fs::remove_file(target)?;
     }
     Ok(())
+}
+
+/// Write a new copy at `target`, where nothing is. One that fails partway is
+/// taken away again: what is left would pass for a copy the user edited.
+fn write_copy(source: &Path, target: &Path) -> Result<()> {
+    std::fs::create_dir(target)?;
+    copy_dir_recursive(source, target).inspect_err(|_| {
+        let _ = std::fs::remove_dir_all(target);
+    })
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
@@ -1335,7 +1384,7 @@ mod tests {
     fn a_fresh_copy_is_unedited_and_the_source_git_dir_is_ignored() {
         let (_tmp, source, target) = library_and_copy();
         assert!(!target.join(".git").exists(), "the copy skips .git");
-        assert!(copy_is_unedited(&target, &source).unwrap());
+        assert!(copy_is_unedited(&target, &source, &[]).unwrap());
     }
 
     /// Every edit the user can make in a copy, including the ones
@@ -1350,12 +1399,11 @@ mod tests {
             ("changed .gitignore", |t| {
                 fs::write(t.join(".gitignore"), "*.tmp\n").unwrap()
             }),
+            ("removed .gitignore", |t| {
+                fs::remove_file(t.join(".gitignore")).unwrap()
+            }),
             ("added a file", |t| {
                 fs::write(t.join("notes.md"), "mine").unwrap()
-            }),
-            ("added a cache file", |t| {
-                fs::create_dir_all(t.join("__pycache__")).unwrap();
-                fs::write(t.join("__pycache__/x.pyc"), "bytes").unwrap();
             }),
             ("removed a file", |t| {
                 fs::remove_file(t.join("scripts/run.sh")).unwrap()
@@ -1369,9 +1417,36 @@ mod tests {
         ];
         for (name, edit) in edits {
             let (_tmp, source, target) = library_and_copy();
+            // What was deployed, for when the library has moved on since.
+            let deployed = content_hash::hash_directory_strict(&target).unwrap();
             edit(&target);
-            assert!(!copy_is_unedited(&target, &source).unwrap(), "{name}");
+            assert!(!copy_is_unedited(&target, &source, &[]).unwrap(), "{name}");
+            fs::write(source.join("SKILL.md"), "v2").unwrap();
+            assert!(
+                !copy_is_unedited(&target, &source, &[deployed.as_str()]).unwrap(),
+                "{name}, library updated"
+            );
         }
+    }
+
+    /// The library moved on, or is gone: the recorded hash still says whether
+    /// the copy is what we deployed. Without one, nothing does.
+    #[test]
+    fn an_old_copy_is_unedited_while_it_has_its_recorded_hash() {
+        let (_tmp, source, target) = library_and_copy();
+        let deployed = content_hash::hash_directory_strict(&target).unwrap();
+        fs::create_dir_all(target.join("__pycache__")).unwrap();
+        fs::write(target.join("__pycache__/x.pyc"), "bytes").unwrap();
+        assert!(copy_is_unedited(&target, &source, &[]).unwrap(), "caches are no edit");
+
+        fs::write(source.join("SKILL.md"), "v2").unwrap();
+        assert!(copy_is_unedited(&target, &source, &["other", deployed.as_str()]).unwrap());
+        assert!(!copy_is_unedited(&target, &source, &["other"]).unwrap());
+        assert!(!copy_is_unedited(&target, &source, &[]).unwrap());
+
+        fs::remove_file(target.join(".gitignore")).unwrap();
+        fs::remove_dir_all(&source).unwrap();
+        assert!(copy_is_unedited(&target, &source, &[deployed.as_str()]).unwrap());
     }
 
     #[cfg(unix)]
@@ -1381,7 +1456,14 @@ mod tests {
         fs::remove_file(target.join("scripts/run.sh")).unwrap();
         std::os::unix::fs::symlink(source.join("scripts/run.sh"), target.join("scripts/run.sh"))
             .unwrap();
-        assert!(!copy_is_unedited(&target, &source).unwrap());
+        assert!(!copy_is_unedited(&target, &source, &[]).unwrap());
+
+        // An added link, which the recorded hash cannot see.
+        let (_tmp, source, target) = library_and_copy();
+        let deployed = content_hash::hash_directory_strict(&target).unwrap();
+        std::os::unix::fs::symlink(&source, target.join("mine")).unwrap();
+        fs::write(source.join("SKILL.md"), "v2").unwrap();
+        assert!(!copy_is_unedited(&target, &source, &[deployed.as_str()]).unwrap());
     }
 
     /// The copy keeps permissions and `content_hash` counts execute bits, so
@@ -1393,7 +1475,7 @@ mod tests {
         let (_tmp, source, target) = library_and_copy();
         let script = target.join("scripts/run.sh");
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(!copy_is_unedited(&target, &source).unwrap());
+        assert!(!copy_is_unedited(&target, &source, &[]).unwrap());
     }
 
     /// A link in the library that points into the copy would compare the copy
@@ -1406,12 +1488,12 @@ mod tests {
         fs::remove_file(source.join("scripts/run.sh")).unwrap();
         std::os::unix::fs::symlink(target.join("scripts/run.sh"), source.join("scripts/run.sh"))
             .unwrap();
-        assert!(!copy_is_unedited(&target, &source).unwrap());
+        assert!(!copy_is_unedited(&target, &source, &[]).unwrap());
 
         let (_tmp, source, target) = library_and_copy();
         fs::remove_dir_all(source.join("scripts")).unwrap();
         std::os::unix::fs::symlink(target.join("scripts"), source.join("scripts")).unwrap();
-        assert!(!copy_is_unedited(&target, &source).unwrap());
+        assert!(!copy_is_unedited(&target, &source, &[]).unwrap());
     }
 
     /// The agent folder was linked into the library after the copy was
@@ -1430,8 +1512,8 @@ mod tests {
             TargetState::RealDir
         );
 
-        assert!(!copy_is_unedited(&target, &source).unwrap());
-        assert!(!remove_recorded_deployment(&target, "copy", Some(&source)).unwrap());
+        assert!(!copy_is_unedited(&target, &source, &[]).unwrap());
+        assert!(!remove_recorded_deployment(&target, "copy", Some(&source), &[]).unwrap());
         assert!(!remove_recorded_deployment_anyway(&target, "copy", Some(&source)).unwrap());
         assert!(
             source.join("SKILL.md").is_file(),
@@ -1443,8 +1525,8 @@ mod tests {
     fn undeploy_keeps_an_edited_copy_and_removes_an_unedited_one() {
         let (_tmp, source, target) = library_and_copy();
         fs::write(target.join(".gitignore"), "edited\n").unwrap();
-        assert!(!is_removable_deployment(&target, "copy", Some(&source)).unwrap());
-        assert!(!remove_recorded_deployment(&target, "copy", Some(&source)).unwrap());
+        assert!(!is_removable_deployment(&target, "copy", Some(&source), &[]).unwrap());
+        assert!(!remove_recorded_deployment(&target, "copy", Some(&source), &[]).unwrap());
         assert_eq!(
             fs::read_to_string(target.join(".gitignore")).unwrap(),
             "edited\n"
@@ -1452,11 +1534,11 @@ mod tests {
 
         // Without a library to compare against, nothing vouches for the copy.
         fs::write(target.join(".gitignore"), "*.log\n").unwrap();
-        assert!(!remove_recorded_deployment(&target, "copy", None).unwrap());
+        assert!(!remove_recorded_deployment(&target, "copy", None, &[]).unwrap());
         assert!(target.exists());
 
-        assert!(is_removable_deployment(&target, "copy", Some(&source)).unwrap());
-        assert!(remove_recorded_deployment(&target, "copy", Some(&source)).unwrap());
+        assert!(is_removable_deployment(&target, "copy", Some(&source), &[]).unwrap());
+        assert!(remove_recorded_deployment(&target, "copy", Some(&source), &[]).unwrap());
         assert!(!target.exists());
     }
 
@@ -1499,6 +1581,22 @@ mod tests {
         assert!(!dst.join(".git").exists());
         assert!(dst.join("subdir/file.md").exists());
         assert!(dst.join("root.md").exists());
+    }
+
+    /// The disk filling up partway left half a skill, which then passed for a
+    /// copy the user had edited and was never completed.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_that_fails_partway_leaves_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_tmp, source, target) = library_and_copy();
+        fs::remove_dir_all(&target).unwrap();
+        fs::set_permissions(source.join("scripts/run.sh"), fs::Permissions::from_mode(0o000))
+            .unwrap();
+
+        sync_skill(&source, &target, SyncMode::Copy, ReplacePolicy::NoClobber).unwrap_err();
+
+        assert!(!target.exists());
     }
 
     // ── ensure_dst_not_inside_src ──

@@ -1,11 +1,12 @@
 import { useEffect } from "react";
-import { Outlet, useNavigate } from "react-router-dom";
+import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { Sidebar } from "./Sidebar";
 import { StatusBanner } from "./StatusBanner";
 import { CommandPalette } from "./CommandPalette";
 import { useApp } from "../context/AppContext";
 import { useTranslation } from "react-i18next";
 import { useDragWindow } from "../hooks/useDragWindow";
+import { rememberWorkspace } from "../lib/lastWorkspace";
 import { IS_MACOS } from "../lib/platform";
 import { cn } from "../utils";
 
@@ -14,6 +15,8 @@ export function Layout() {
   const { appError, refreshAppData } = useApp();
   const onDrag = useDragWindow();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
+  useEffect(() => rememberWorkspace(pathname), [pathname]);
 
   // Cmd+, to open Settings
   useEffect(() => {

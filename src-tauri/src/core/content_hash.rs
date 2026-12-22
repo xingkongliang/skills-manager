@@ -296,6 +296,12 @@ pub fn hash_directory(dir: &Path) -> Result<String> {
     Ok(hash_entries(&list_content_files(dir)))
 }
 
+/// [`hash_directory`], except that a file or directory that cannot be read is
+/// an error instead of hashing as if it were empty or absent.
+pub fn hash_directory_strict(dir: &Path) -> Result<String> {
+    hash_entries_reading(&list_content_files_strict(dir)?, true)
+}
+
 /// True when `content` is text this may safely fold: valid UTF-8 with no NUL.
 ///
 /// Both halves are needed, and both are deliberately stricter than git's

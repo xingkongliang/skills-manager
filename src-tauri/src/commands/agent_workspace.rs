@@ -518,21 +518,13 @@ pub fn backfill_stranded_agent_targets(store: &SkillStore) -> usize {
             // we now run concurrently with the user (post-#248 the backfill is
             // off the setup path). Re-hash both sides of THIS skill immediately
             // before writing so an edit made since the scan is never clobbered
-            // by the central copy. One dir each — cheap. Explicit existence
-            // checks because hash_directory treats a missing dir like an empty
-            // one instead of failing.
+            // by the central copy. One dir each — cheap. Not by hash, which does
+            // not see an edited `.gitignore`. Fail closed: if either side can't
+            // be read, don't write.
             let local_path = Path::new(&skill.path);
             let center_path = Path::new(&matched.central_path);
             let fresh_match = local_path.exists()
-                && center_path.exists()
-                && match (
-                    content_hash::hash_directory(local_path),
-                    content_hash::hash_directory(center_path),
-                ) {
-                    (Ok(local), Ok(center)) => local == center,
-                    // Fail closed: if either side can't be read, don't write.
-                    _ => false,
-                };
+                && sync_engine::copy_is_unedited(local_path, center_path, &[]).unwrap_or(false);
             if !fresh_match {
                 log::info!(
                     "backfill: skipping stranded skill '{}' on agent '{}': content changed since scan",
@@ -543,7 +535,7 @@ pub fn backfill_stranded_agent_targets(store: &SkillStore) -> usize {
             }
 
             // AdoptExisting: this repairs a target row that was never written,
-            // so no record vouches for the directory. The hash equality check
+            // so no record vouches for the directory. The comparison
             // above is what makes overwriting it safe.
             match scenario_service::sync_single_skill_to_tool(
                 store,
@@ -766,18 +758,19 @@ mod tests {
             })
             .unwrap();
         store.add_skill_to_scenario("active", &skill_id).unwrap();
-        for adapter in tool_adapters::enabled_installed_adapters(&store) {
-            if adapter.key != "hermes" {
-                store
-                    .set_scenario_skill_tool_enabled("active", &skill_id, &adapter.key, false)
-                    .unwrap();
-            }
-        }
+        // Hermes is the only agent the deploy below may reach; the others
+        // resolve under the real `$HOME`.
+        let others: Vec<String> = tool_adapters::all_tool_adapters(&store)
+            .into_iter()
+            .map(|adapter| adapter.key)
+            .filter(|key| key != "hermes")
+            .collect();
+        crate::core::tool_service::set_disabled_tools(&store, &others).unwrap();
         store.set_active_scenario("active").unwrap();
         let desired = scenario_service::collect_scenario_sync_targets(&store, "active").unwrap();
         assert_eq!(desired.len(), 1);
         assert_eq!(desired[0].target, nested_skill);
-        scenario_service::sync_skill_to_active_scenario(&store, "active", &skill_id).unwrap();
+        scenario_service::deploy_skill_to_enabled_agents(&store, &skill_id).unwrap();
         assert!(!skills_root.join("github").join("SKILL.md").exists());
         assert_eq!(
             std::fs::read_to_string(other_skill.join("mine.txt")).unwrap(),
@@ -787,6 +780,34 @@ mod tests {
             store.get_all_targets().unwrap()[0].target_path,
             nested_skill.to_string_lossy()
         );
+
+        // Hermes pointed at another spelling of the same folder: the nested
+        // deployment is still where it reads, so a sync keeps it in place
+        // instead of moving it out and redeploying at the top level.
+        #[cfg(unix)]
+        {
+            let alias = temp.path().join("hermes-alias");
+            std::os::unix::fs::symlink(&skills_root, &alias).unwrap();
+            store
+                .set_setting(
+                    "custom_tool_paths",
+                    &serde_json::json!({ "hermes": alias.to_string_lossy() }).to_string(),
+                )
+                .unwrap();
+            let desired =
+                scenario_service::collect_scenario_sync_targets(&store, "active").unwrap();
+            let refused = scenario_service::sync_desired_targets(&store, &desired).unwrap();
+            assert!(refused.is_empty(), "{refused:?}");
+            let outcome =
+                scenario_service::deploy_skill_to_enabled_agents(&store, &skill_id).unwrap();
+            assert!(outcome.failed.is_empty(), "{outcome:?}");
+            assert!(nested_skill.join("SKILL.md").exists());
+            assert!(!skills_root.join("github").join("SKILL.md").exists());
+            assert_eq!(
+                std::fs::read_to_string(other_skill.join("mine.txt")).unwrap(),
+                "keep this category"
+            );
+        }
 
         central_repo::set_test_base_dir_override(None);
     }
@@ -1243,6 +1264,12 @@ mod tests {
 
         // Stranded precondition: no targets at all.
         assert!(store.get_all_targets().unwrap().is_empty());
+
+        // Equal by hash, which does not see `.gitignore`: not ours to replace.
+        std::fs::write(skill_dir.join(".gitignore"), "mine\n").unwrap();
+        assert_eq!(backfill_stranded_agent_targets(&store), 0);
+        std::fs::remove_file(skill_dir.join(".gitignore")).unwrap();
+        store.set_setting(super::BACKFILL_SIG_KEY, "").unwrap();
 
         let repaired = backfill_stranded_agent_targets(&store);
         assert_eq!(repaired, 1);

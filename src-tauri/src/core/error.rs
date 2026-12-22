@@ -19,9 +19,8 @@ pub struct AppError {
 
 /// The paths a deployment refused to write, because they belong to someone
 /// else (#363). Nothing at them was touched. Carried only by
-/// `ErrorKind::TargetConflict`, which is what says how to read them — the ways
-/// out are documented once, in the `manage-skills` skill, not repeated here on
-/// every error.
+/// `ErrorKind::TargetConflict`, which is what says how to read them. The ways
+/// out are in the message, and per command in the CLI's `--help`.
 #[derive(Debug, Serialize)]
 pub struct ErrorDetails {
     pub conflicts: Vec<TargetConflictDetail>,

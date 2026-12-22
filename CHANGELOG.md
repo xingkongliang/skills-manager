@@ -5,6 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.47.0] - 2026-12-22
+
+### Release Overview
+- Skills Manager now writes to an agent's folder only when you ask it to, shows what is really on disk, and keeps the edits you made there. The sidebar is shorter, every preset has a page of its own, and a large library with many linked projects no longer brings the app to a standstill.
+
+### User-facing
+- **Behaviour change: nothing is deployed behind your back** — Starting the app, enabling an agent, changing its path and restoring a backup no longer deploy the active preset, and disabling an agent no longer removes its skills. After a restore, the app offers to add the library or a preset to the agents you choose; you can skip that (#761).
+- **Behaviour change: clicking a preset only adds** — Clicking a preset pill adds the skills that are missing, all in one step. If something else is in the way, nothing is written and the app lists the paths. Clicking a preset that is fully installed no longer removes it: use the × next to it, which asks first (#769).
+- **What you see is what is on disk** — A skill counts as deployed only when its link or copy is really in the folder the agent reads. One you deleted by hand is no longer shown as installed (#767).
+- **Your edits in an agent's folder are kept** — With Sync Mode set to Copy, updating, deploying or deleting a skill no longer overwrites or removes a copy you have edited; the app tells you which ones it kept. Removing the skill from that agent asks before deleting the copy. If an agent's or a project's skills folder is a link to the library, removing a skill there no longer deletes it from the library (#759, #768).
+- **Asks before taking a skill from other agents** — Some agents read the same folder: Codex also reads `~/.agents/skills`, for example, where Cline and Warp keep theirs. Removing a skill from such a folder now names the other agents and asks first (#772).
+- **New skills in a repository are pointed out** — When a repository you installed from has gained skills, the Library names them after an update check. Choose the ones you want or dismiss the notice; nothing is installed by itself (#771, #349).
+- **A shorter sidebar** — The Dashboard is gone, and the app opens the workspace you used last. Lobster agents are in the All Agents overview, with a switch between the two kinds. Backup opens from Settings and from the Library toolbar (#773).
+- **Every preset has its own page** — Choose a preset's skills on its page. The Library no longer carries the switches of whichever preset you looked at last; each card shows the presets a skill is in and whether it is deployed (#774).
+- **No more standstill with a large library** — Updating one skill used to rewrite the records of all of them, and each write started two more scans of every project, until twenty ran at once. Unchanged records are no longer written, and scans no longer overlap. Thanks to @FurmaPanda for a very thorough report (#775, #765).
+
+### Developer & Governance
+- **CLI changes** (the CLI is the agents' interface). The bundled `manage-skills` skill describes all of them:
+  - `skills undeploy` and `presets undeploy` refuse a copy that was edited, with `TARGET_CONFLICT`, and change nothing. New `--force` deletes it anyway (#759).
+  - `skills undeploy`, `presets undeploy` and `projects undeploy` with `--agent` refuse when another installed agent reads the same folder, and name it. New `--shared` removes the skill for all of them (#770).
+  - `skills check` gains `new_in_repo`: skills the repository has gained, omitted when empty (#771).
+  - `skills update`, `skills set-source` and `skills remove` gain `kept_copies`; `skills deploy` and `presets deploy` list edited copies in `preserved`. `held_back_removals` now covers library files only (#768).
+  - `deployed_to` and `skills status` no longer list a deployment that is not on disk where the agent reads it (#767).
+  - `agents enable` and `agents disable` only change availability. `skills sync --preset` no longer changes the active preset, and `presets deactivate` no longer switches to another one. `install --sync-preset` deploys whether or not that preset is active, and reports `not_deployed_to` (#761).
+  - `skills deploy` and `presets deploy` report writes that failed, even when an earlier deployment left a record (#769).
+- Presets, agents and the library keep their own load errors, so one that loads no longer hides that another failed (#773).
+- Sync metadata files are written only when their content changes, which also spares the Git backup needless work (#775).
+- README screenshots show the new interface.
+
 ## [1.46.0] - 2026-12-17
 
 ### Release Overview

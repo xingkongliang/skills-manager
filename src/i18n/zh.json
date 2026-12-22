@@ -3,10 +3,8 @@
     "name": "Skills Manager"
   },
   "sidebar": {
-    "dashboard": "Dashboard",
     "mySkills": "技能库",
     "globalWorkspace": "全局工作区",
-    "lobsterAgents": "龙虾 Agent",
     "installSkills": "安装 Skills",
     "backup": "备份",
     "presets": "Preset",
@@ -26,7 +24,7 @@
       },
       "presets": {
         "title": "Preset",
-        "description": "把 Skills 组织成命名的 Preset。在任意工作区点击 Preset 标签，即可一键激活或停用其全部 Skills。激活的 Preset 显示 ✓，部分安装的显示数量。应用 Preset 是一次性操作，不会自动同步。"
+        "description": "把 Skills 组织成命名的 Preset，从侧边栏点开它即可挑选包含哪些 Skills。在任意工作区点击 Preset 标签，即可一键补齐缺少的 Skills，点旁边的 × 则移除。激活的 Preset 显示 ✓，部分安装的显示数量。应用 Preset 是一次性操作，不会自动同步。"
       },
       "install": {
         "title": "安装 Skills",
@@ -38,7 +36,7 @@
       },
       "global": {
         "title": "全局工作区",
-        "description": "每个 Agent 都有自己的页面，列出其全局目录里的所有 Skills（包括不是通过 Skills Manager 安装的），与 Agent 实际看到的内容保持一致。点击 + 添加 Skills 从中央库挑选，并通过内嵌的 Agent 标签选择目标；也可通过「全部 Agents」总览跨所有已安装 Agent 统一管理。仅存在于某个 Agent 目录的 Skills 可直接在卡片上删除。"
+        "description": "每个 Agent 都有自己的页面，列出其全局目录里的所有 Skills（包括不是通过 Skills Manager 安装的），与 Agent 实际看到的内容保持一致。点击 + 添加 Skills 从中央库挑选，并通过内嵌的 Agent 标签选择目标；也可以在「全部 Agents」总览里把一个 Preset 一次加给多个 Agent。仅存在于某个 Agent 目录的 Skills 可直接在卡片上删除。"
       },
       "projects": {
         "title": "项目工作区",
@@ -68,18 +66,6 @@
       "open": "打开",
       "toggle": "呼出"
     }
-  },
-  "dashboard": {
-    "greeting": "你好！",
-    "summary": "Library 中 {{skills}} 个 Skills · 已接入 {{agents}} 个 Agent · {{projects}} 个 Project",
-    "librarySkills": "Library Skills",
-    "syncCoverage": "同步覆盖",
-    "connectedAgents": "已接入 Agent",
-    "synced": "已同步",
-    "notSynced": "未同步",
-    "scanImport": "扫描本地 Skills 导入",
-    "installNew": "安装新 Skills",
-    "recentActivity": "近期动态"
   },
   "agentControl": {
     "title": "让你的 Agent 管理 Skills",
@@ -224,6 +210,14 @@
     "credentialsMigrated": "检测到备份地址中包含访问令牌，已将其转移至系统钥匙串，不再出现在任何文件中。",
     "restoreSafetyPoint": "恢复前的状态已保存为备份点 {{tag}}，可随时从历史中恢复。"
   },
+  "restoreDeploy": {
+    "title": "部署恢复的 Skill？",
+    "description": "恢复没有改动 Agent 目录。选择要添加的 Skill 和 Agent，Agent 已有的保持不变。也可以跳过，之后再部署。",
+    "skillsLabel": "要部署的 Skill",
+    "allSkills": "全部 Skill（{{count}}）",
+    "preset": "Preset {{name}}（{{count}}）",
+    "skip": "跳过"
+  },
   "firstRun": {
     "title": "全新开始，还是从备份恢复？",
     "subtitle": "你的技能库还是空的。如果你在其他设备上已有备份，粘贴备份仓库地址即可把所有技能同步过来。",
@@ -232,7 +226,7 @@
     "restore": "连接并恢复",
     "restoring": "正在恢复…",
     "restoreSuccess": "备份已恢复，技能已就绪。",
-    "hint": "之后随时可以在侧边栏的「备份」页连接或恢复备份。"
+    "hint": "之后随时可以从「设置」打开备份页，连接或恢复备份。"
   },
   "mySkills": {
     "title": "技能库",
@@ -259,6 +253,9 @@
     "disabledInPreset": "已从当前 Preset 移除",
     "inPreset": "当前 Preset 已启用",
     "notInPreset": "当前 Preset 未启用",
+    "deployed": "已全局部署",
+    "notDeployed": "没有全局部署到任何 Agent",
+    "presetHint": "打开开关，把 Skill 加入这个 Preset。部署到 Agent 在工作区里操作。",
     "remove": "从当前 Preset 移除",
     "moreActions": "更多操作",
     "dragToReorder": "拖动排序",
@@ -268,10 +265,11 @@
     "viewDoc": "查看文档",
     "noSkills": "没有可显示的 Skills",
     "addFirst": "点击“安装 Skills”开始添加到中央仓库",
+    "scanImport": "扫描本地 Skills 导入",
+    "installNew": "安装新 Skills",
     "noMatch": "没有符合当前搜索或筛选条件的 Skills",
     "clearFilters": "清除筛选",
     "noPreset": "当前还没有可用 Preset",
-    "currentPresetFallback": "当前 Preset",
     "presetCount": "{{count}} 个 Preset",
     "syncCoverage": "同步覆盖",
     "syncSummary": "已同步 {{synced}} / {{total}}",
@@ -358,12 +356,8 @@
     "agentCount": "{{count}} 个 Agent",
     "ready": "已就绪",
     "standby": "待启用",
-    "agentToggleEnabled": "{{agent}} 已开启",
-    "agentToggleDisabled": "{{agent}} 已关闭",
     "agentToggleNotInstalled": "未安装",
     "agentToggleDisabledGlobally": "已在设置中禁用",
-    "agentTogglePendingSync": "待同步",
-    "agentTogglePendingSyncHint": "已在此 Preset 中启用，但还没有部署到这个 Agent。点击即部署。",
     "agentUnavailableCount": "{{count}} 个不可用",
     "updateStatus": {
       "unknown": "未知",
@@ -441,6 +435,11 @@
     "notShownCount": "（其中 {{count}} 个未显示）",
     "selectHint": "点击 Skill 开始选择",
     "batchUpdate": "更新 {{count}} 个",
+    "newRepoSkills": {
+      "message": "{{repo}} 新增了 {{count}} 个 Skill：{{names}}",
+      "choose": "选择安装",
+      "dismiss": "忽略"
+    },
     "batchUpdated": "已批量更新 {{count}} 个 Skill",
     "batchSourceGone": "{{count}} 个 Skill 上游已删除，已保留本地副本",
     "batchAlreadyUpToDate": "{{count}} 个 Skill 已是最新",
@@ -471,6 +470,8 @@
       "clickToRemove": "点击标记为移除",
       "undoRemove": "点击保留此标签"
     },
+    "keptCopies": "{{names}} 在 Agent 目录里的副本被改过，保留旧版本没有覆盖。要换成新版本，先从该 Agent 移除这个 Skill，再重新部署。",
+    "keptCopiesOnDelete": "Agent 目录里被改过的副本已保留：{{paths}}",
     "batchHeldBack": "有 {{count}} 个 skill 未更新——更新会删除文件（{{names}}）。逐个更新可以看到具体是哪些。",
     "batchSyncAgents": "同步到 Agent ({{count}})",
     "batchSynced": "已同步 {{count}} 项到 Agent",
@@ -567,6 +568,7 @@
     "gitDesc": "输入公共或私有 Git 仓库地址。私有仓库请确保本地已配置对应的 SSH 密钥。",
     "repoUrl": "仓库地址",
     "repoUrlPlaceholder": "https://github.com/user/repo.git 或 git@github.com...",
+    "knownRepos": "从装过的仓库里再选几个",
     "gitAlreadyInstalled": "\"{{name}}\" 已安装，重新安装将会更新。",
     "onlyThisContributor": "仅看该贡献者",
     "installClone": "克隆并预览",
@@ -576,6 +578,9 @@
       "selectAll": "全选",
       "deselectAll": "取消全选",
       "namePlaceholder": "技能名称",
+      "searchPlaceholder": "搜索 Skill 名称或描述...",
+      "noMatch": "没有匹配的 Skill",
+      "selected": "已选 {{count}} 项",
       "confirm": "导入选中项",
       "empty": "未发现可导入的技能"
     },
@@ -628,7 +633,7 @@
     "customAgent": "自定义",
     "addCustomAgent": "新增 Agent",
     "removeCustomAgent": "移除自定义 Agent",
-    "removeCustomAgentConfirm": "确定移除自定义 Agent \"{{name}}\" 吗？已同步的 Skills 将被解除关联。",
+    "removeCustomAgentConfirm": "确定移除自定义 Agent \"{{name}}\" 吗？它目录里已有的 Skill 会保留。",
     "agentName": "Agent 名称",
     "agentKey": "Agent 标识",
     "skillsPath": "Skills 路径",
@@ -1017,6 +1022,7 @@
     "searchCenterSkills": "搜索中央仓库中的 Skills...",
     "targetAgent": "目标 Agent",
     "targetAgents": "目标 Agents",
+    "presetAgents": "Preset 用于",
     "selectTargetAgents": "请至少选择一个目标 Agent",
     "agentPickerHint": "默认仅展开设置中已启用的 Agent",
     "saveDefaultAgents": "保存为默认",
@@ -1078,7 +1084,7 @@
     "preset": "Preset",
     "action": "操作",
     "addMissing": "添加缺失 Skills",
-    "removeMatching": "移除匹配 Skills",
+    "removeMatching": "移除",
     "removePreset": "从当前工作区移除 {{name}}",
     "agents": "Agents",
     "selectAgents": "请至少选择一个 Agent",
@@ -1099,6 +1105,12 @@
     "partialFailedToast": "{{count}} 个操作失败",
     "nothingToAdd": "没有缺失 Skills 可添加",
     "nothingToRemove": "没有匹配 Skills 可移除",
+    "sharedTitle": "添加 {{name}}",
+    "sharedMessage": "以下 Agent 读取同一个文件夹，也会得到这些 Skill：{{agents}}。",
+    "blockedTitle": "没有添加 {{name}}",
+    "blockedMessage": "下列位置已有其他内容，本次没有改动任何文件。请先把它收进 Skill 库或移走，再重试。",
+    "removeTitle": "移除 {{name}}",
+    "removeMessage": "将从当前工作区移除 {{count}} 个 Skill，Skill 库里仍会保留。",
     "statusActive": "已激活",
     "statusPartial": "{{installed}} / {{total}}",
     "statusInactive": "未添加",
@@ -1110,15 +1122,13 @@
     "skillCount": "{{count}} 个 Skills",
     "deactivateConfirm": "从 \"{{name}}\" 中移除全部 {{count}} 个已安装 Skills？"
   },
-  "lobsterWorkspace": {
-    "title": "龙虾 Agent",
-    "allAgents": "全部龙虾 Agent",
-    "noAgents": "未安装任何龙虾 Agent",
-    "noAgentsHint": "安装 OpenClaw、Hermes Agent 或其他龙虾类个人助手后会自动出现在这里。"
-  },
   "globalWorkspace": {
     "title": "全局工作区",
     "allAgents": "全部 Agents",
+    "categories": {
+      "coding": "编程 Agent",
+      "lobster": "龙虾 Agent"
+    },
     "subtitle": "各 Agent 当前全局安装的 Skills",
     "skillCount": "{{count}} 个 Skills",
     "addSkill": "添加 Skill",
@@ -1187,7 +1197,13 @@
     "title": "更新内容",
     "gotIt": "知道了",
     "fullChangelog": "查看完整更新日志",
+    "star": "觉得有用？去 GitHub 点个 Star",
     "close": "关闭"
+  },
+  "sharedFolder": {
+    "title": "同时从其他 Agent 移除？",
+    "message": "这些 Agent 读取同一个文件夹，也会一起失去它：{{agents}}。",
+    "confirm": "全部移除"
   },
   "editedCopy": {
     "title": "删除 Agent 里改过的副本？",

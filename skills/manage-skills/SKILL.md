@@ -43,7 +43,13 @@ description: Manage the user's shared agent-skill library via skills-manager-cli
 
    If nothing is printed at all, this skill doesn't apply — fall back to
    find-skills, or tell the user to install Skills Manager.
-2. **Always pass `--json` when you parse output yourself.** Pretty-printed output is for the user; JSON is for you. Errors include `ok=false`, a stable `code`, and `message` on stderr with a non-zero exit code.
+2. **Check its version once: `"$SM" --version`.** This document describes
+   1.47.0 and later. On an older CLI, use only read-only commands from here
+   (`list`, `show`, `status`, `check`) and ask the user to update the Skills
+   Manager app before changing anything. Before 1.47.0, `agents disable`
+   deletes every deployment of that agent, and `skills undeploy` and
+   `presets undeploy` delete a copy the user edited without saying so.
+3. **Always pass `--json` when you parse output yourself.** Pretty-printed output is for the user; JSON is for you. Errors include `ok=false`, a stable `code`, and `message` on stderr with a non-zero exit code.
 
 ```bash
 "$SM" --json skills list
@@ -52,7 +58,9 @@ description: Manage the user's shared agent-skill library via skills-manager-cli
 ### When a deployment is refused
 
 A deploy that would overwrite something that is not ours is refused outright —
-nothing at those paths is deleted, and nothing else in the batch is applied.
+nothing at those paths is deleted, and nothing else in the batch is applied
+(`skills sync` is the exception: it deploys the rest, then fails naming the
+paths it left).
 That failure is machine-readable, so report the actual paths rather than the
 sentence:
 
@@ -74,7 +82,9 @@ The project commands, and undeploying a global copy, refuse the same way, with t
 | `exists and is not this library skill` | `projects deploy` | that directory holds something else; it was left alone and nothing in the batch was written |
 | `skills "…" (…) and "…" (…) would both be written here` | `projects deploy` | two library skills have the same directory name and only one can live there; ask the user which one, then deploy just that one |
 | `has content not in the library (…)` | `projects undeploy` | the project copy may have edits, extra files (`.gitignore`, `.git`, links) or be a link the user made to somewhere else; `projects import` it first, or remove it with `--force` only if they say it can go |
-| `has content not in the library (it was edited, …)` or `cannot be compared with the library (…)` | `skills undeploy`, `presets undeploy` | the agent's copy holds changes the library lacks (an edit, an added or changed `.gitignore`, any extra file, link or execute bit), or could not be checked; nothing was removed; they can copy what they want to keep out of that folder first, and you rerun with `--force` only if they say the copy can go |
+| `has content not in the library (it was edited, …)` or `cannot be compared with the library (…)` | `skills undeploy`, `presets undeploy` | the agent's copy was edited after it was deployed (a changed file, an added or changed `.gitignore`, any extra file, link or execute bit), or could not be checked; nothing was removed; they can copy what they want to keep out of that folder first, and you rerun with `--force` only if they say the copy can go |
+| `is also read by …` | `skills undeploy`, `presets undeploy`, `projects undeploy` with `--agent` | several agents read that folder, so the skill cannot be taken from the named one alone; nothing was removed; tell the user which other agents would lose it, and rerun with `--shared` only if they agree |
+| `is the library's own folder` | `projects undeploy` | the project's skills folder is a link to the library, so removing there would delete the skill itself; `--force` does not change that; the user has to replace that link first |
 | `library copy differs from the project copy` | `projects import` | importing would overwrite the library version; `--force` only if they want the project version to win |
 | `another copy of this skill also differs from the library` | `projects import` | several agents' copies were edited differently; they must pick one by hand |
 
@@ -129,7 +139,7 @@ chosen ones one at a time: on GitHub, `<repo>/tree/<branch>/<path>`; locally,
 "$SM" skills deploy <skill> --agent claude_code --agent codex
 ```
 
-`--sync` and `--sync-preset` remain legacy shortcuts for the exclusive active-preset workflow.
+`--sync-preset <preset>` adds the skill to that preset and deploys it to every enabled agent, whether or not the preset is the legacy active one. `--sync` does the same for the legacy active preset and fails before installing when there is none. Both are legacy shortcuts; prefer the explicit deploy above. The install itself can succeed while the deploy partly fails, and the command still exits 0: check `synced`, which is true only when the deploy reached every enabled agent (false with no enabled agent at all). `not_deployed_to` lists the agents the write was refused or failed for (for example an unmanaged folder of the same name was in the way); the field is omitted when there are none. An agent whose earlier deployment is recorded as current counts as deployed without its files being re-read.
 
 **Ref resolution** is deterministic, no path-existence guessing:
 1. Starts with `./`, `../`, `/`, or `~/` → local path
@@ -168,6 +178,8 @@ Background checks and automatic updates skip these skills. `skills update --all`
 
 `check` is the dry-run partner of `update`. A skill installed from a local folder is compared with that folder, not with any Git remote: `update_available` means the folder changed since it was imported, and `source_missing` means the folder is gone. This check always runs; the cache that spares Git remotes a round-trip within an hour (bypass it with `--force`) does not apply to it. Website skills have nothing to compare against and come back `skipped: true`.
 
+`check` also notices when a Git repository has gained skills since: every report of a skill from that repository then carries `new_in_repo`, their directories relative to the repository root (omitted when empty). Nothing is installed. Tell the user the names, and install the ones they pick as after `MULTIPLE_SKILLS_FOUND` above. A skill stays listed until it is installed, dismissed in the app, or gone from the repository.
+
 **An update replaces the skill's directory wholesale**, so anything written inside it that the new version does not have would be destroyed. When the CLI detects that, it applies nothing and reports the paths instead:
 
 ```jsonc
@@ -175,9 +187,18 @@ Background checks and automatic updates skip these skills. `skills update --all`
   "held_back_removals": ["library: templates/mine.pptx"] }
 ```
 
-The field is omitted entirely when nothing is held back, so test for its presence rather than for an empty array. `refreshed: false` *with* `held_back_removals` is **not a failure and not something to retry** — the skill is untouched and still on its old version. Show the user the listed paths and ask. There is no CLI flag to override this; only the desktop app can confirm and proceed, because only a person can say those files are expendable. The paths are prefixed with where they live (`library`, or an agent key for a deployed copy).
+The field is omitted entirely when nothing is held back, so test for its presence rather than for an empty array. `refreshed: false` *with* `held_back_removals` is **not a failure and not something to retry** — the skill is untouched and still on its old version. Show the user the listed paths and ask. There is no CLI flag to override this; only the desktop app can confirm and proceed, because only a person can say those files are expendable. Every path is in the library directory, hence the `library: ` prefix.
 
-Note what this does *not* cover: a file the user edited that the new version also ships is reported as surviving, because its path survives — the update overwrites their edits silently. Warn anyone keeping local modifications inside a skill folder.
+Note what this does *not* cover: a library file the user edited that the new version also ships is reported as surviving, because its path survives — the update overwrites their edits silently. Warn anyone keeping local modifications inside a library skill.
+
+**Agents' copies (copy mode) are only refreshed while nobody has edited them.** An edited one stays on its old version, the library is updated all the same, and the report names the folder:
+
+```jsonc
+{ "name": "ppt-master", "refreshed": true,
+  "kept_copies": ["/Users/me/.claude/skills/ppt-master"] }
+```
+
+`kept_copies` is omitted when empty, and `skills set-source` reports it too. Tell the user that agent still has the old version with their edits. To move it to the new one, they copy out what they want to keep, then you `undeploy --force` and deploy again. A copy deleted by hand is not brought back by an update.
 
 ## Remove
 
@@ -189,7 +210,7 @@ Note what this does *not* cover: a file the user edited that the new version als
 "$SM" skills remove <skill> --yes
 ```
 
-Remove deletes the central-library copy, all synced targets across agents, and the DB row. It's not reversible without re-installing.
+Remove deletes the central-library copy, all synced targets across agents, and the DB row. It's not reversible without re-installing. An agent's copy that was edited stays in the agent's folder, and the report lists it in `kept_copies` (omitted when empty).
 
 ## Deploy / Undeploy
 
@@ -205,18 +226,24 @@ These commands change real managed deployments without deleting the central-libr
 
 `skills deploy` and `skills undeploy` always require at least one explicit `--agent`, whether the command names one skill or several. `skills status` also reports target rows left by a custom agent that is no longer registered, so stale deployments stay visible and can be cleaned with an explicit undeploy while the row exists.
 
-In copy mode, `skills undeploy` and `presets undeploy` remove a copy only while it still matches the library file for file. Otherwise the whole command, `--dry-run` included, is refused with `TARGET_CONFLICT` and nothing changes (see the reasons table above). `agents disable` does not refuse: it leaves such a copy in the agent folder and drops its record.
+In copy mode, a deploy never overwrites a copy that was edited in the agent's folder. It counts as already deployed, the rest of the batch goes ahead, and `skills deploy` / `presets deploy` list its path in `preserved` (omitted when empty). It may still be an old version: tell the user, and only if they want the library's version, let them copy out what they want to keep, then `undeploy --force` and deploy again. `skills sync` leaves such copies too, without listing them.
 
-## Legacy exclusive sync
+`skills undeploy` and `presets undeploy` remove a copy only while nobody has edited it: it matches the library, or it is still the version that was deployed. Otherwise the whole command, `--dry-run` included, is refused with `TARGET_CONFLICT` and nothing changes (see the reasons table above). The legacy `presets apply` / `presets deactivate` do not refuse: while removing the old preset's skills they leave such a copy in the agent folder and drop its record. The deploy step of `presets apply` can still stop on that folder afterwards with `TARGET_CONFLICT`, because its record is gone.
+
+Some agents read the same folder: Cline and Warp both use `~/.agents/skills`, and Codex, GitHub Copilot, Pi and others read it besides their own. A skill can only be taken from all of them, so an undeploy with `--agent` that leaves one out is refused with `TARGET_CONFLICT`, `--dry-run` included, and names the others. Ask the user, then rerun with `--shared`: the skill goes from that folder, and what those agents have in their own folders stays. `agents` in the report includes the others whose record went with it. `presets undeploy` without `--agent` removes the preset everywhere and does not ask.
+
+## Legacy sync
+
+`skills sync` deploys a preset's skills to every enabled agent and only adds: it removes no other skills (unlike the old preset switch) and does not change the legacy active preset. When an agent's folder has changed, it moves that skill's deployment to the new folder: the old link is removed and an old copy is moved aside into the library's kept copies, unless another agent still uses it. Prefer `presets deploy`.
 
 ```bash
-# Sync current active preset to all enabled agents
+# Deploy the legacy active preset to all enabled agents
 "$SM" skills sync
 
 # Preview the target list — safe, no writes
 "$SM" skills sync --dry-run
 
-# Switch the one legacy active preset, then sync
+# Deploy another preset as well (the active preset is not switched)
 "$SM" skills sync --preset "Web Dev"
 
 # Only sync to a single agent (useful when one agent's directory got out of sync)
@@ -270,7 +297,7 @@ deployments keyed to it all stay intact.
 
 - The flag is `--subpath` here, not `--git-subpath` — that one belongs to `adopt`. Pass `--subpath ""` when the skill is at the repo root, which must itself hold a `SKILL.md`.
 - `--branch` overrides a branch encoded in the URL.
-- The report carries `content_changed` — a single boolean, **not** a file list. It compares the new source against the hash currently recorded for the library copy, not a fresh hash of the directory on disk, so edits made inside the central copy afterwards do not register as a difference. When it is `false` the library copy is left untouched and those edits survive; copy-mode deployments are re-synced either way.
+- The report carries `content_changed` — a single boolean, **not** a file list. It compares the new source against the hash currently recorded for the library copy, not a fresh hash of the directory on disk, so edits made inside the central copy afterwards do not register as a difference. When it is `false` the library copy is left untouched and those edits survive; copy-mode deployments nobody edited are re-synced either way.
 
 **`--force` is destructive, and nothing stands between it and the user's files.**
 A content difference is refused without it. With it, the whole skill directory is
@@ -342,7 +369,9 @@ Useful organization queries:
 "$SM" --json presets status <preset>
 ```
 
-`deploy/undeploy` are additive and match the app's Preset pills. Explicit `presets apply/deactivate` commands remain for the legacy exclusive active-preset model; do not use them for normal "turn this preset on/off" requests.
+`deploy/undeploy` are additive and match the app's Preset pills. Explicit `presets apply/deactivate` commands remain for the legacy exclusive active-preset model; do not use them for normal "turn this preset on/off" requests. `presets deactivate` of the active preset leaves no preset active (it no longer switches to another one); of any other preset, it removes only the skills the active preset does not deploy.
+
+Nothing replays a preset by itself: launching the app or the CLI, enabling an agent and restoring a backup deploy nothing from presets. Some background work still writes to folders that already have a deployment: an update refreshes copy-mode deployments (not edited ones, nor those of a disabled, removed or moved agent), and a launch converts deployments recorded in a mode an agent no longer gets.
 
 The no-`--agent` defaults intentionally differ: deploy targets all installed, enabled coding agents; undeploy discovers the preset's actual target rows and removes them even when an agent is now disabled, uninstalled, or no longer registered. Use the no-agent undeploy for "turn this preset off everywhere."
 
@@ -372,7 +401,7 @@ A project must be registered before any project command touches it. `<project>` 
 ```
 
 - `deploy` needs at least one `--agent`, and the agent must be installed and enabled. Re-running it is safe: a target that already holds this skill reports `already_deployed` with its `sync_status`.
-- Several agents can read one project directory (`.agents/skills` is read by Cline, Warp, GitLab Duo and others). Any of their keys works; `shared_by` in the output says who else sees the change, and `agent` is the key the directory is filed under.
+- Several agents can read one project directory (`.agents/skills` is read by Cline, Warp, GitLab Duo and others). Any of their keys works; `shared_by` in the output says who else sees the change, and `agent` is the key the directory is filed under. An `undeploy` with `--agent` that leaves out another installed agent reading the directory is refused and names it; rerun with `--shared` once the user agrees.
 - `undeploy` only removes copies that match a library skill. A skill that exists only in the project (`sync_status: project_only`) is never removed by the CLI; tell the user to delete it in the app if they want it gone.
 - `import` takes the `relative_path` that `projects show` reports. `action` is `create` (new library skill), `overwrite` or `unchanged`.
 - If a project path no longer exists (`path_exists: false`), `deploy`, `undeploy` and `import` are refused. Ask the user whether it moved; do not `projects add` a new path on their behalf. `projects remove` still works to unregister it.
@@ -389,9 +418,9 @@ When sync misbehaves or a command errors in a confusing way:
 "$SM" agents disable claude_code
 ```
 
-`repo status` and `agents list` are read-only and are the first checks for "why isn't this skill showing up in Grok Build" questions. `agents disable` is a real mutation: it removes every managed deployment for that agent. `agents enable` makes the agent globally available again and re-syncs the legacy active preset, if one exists; use explicit skill or preset deployment afterward when the requested state is additive.
+`repo status` and `agents list` are read-only and are the first checks for "why isn't this skill showing up in Grok Build" questions. `agents enable` / `agents disable` only change whether the agent is offered for new deployments: enabling deploys nothing, disabling removes nothing. Changing an agent's path or removing a custom agent does not move or remove its deployments either.
 
-Use `agents disable <agent>` when the user wants the whole Agent integration turned off or wants every managed skill removed from it. If they only want one skill or preset removed while keeping the Agent available for future deployments, use `skills undeploy` or `presets undeploy` instead.
+To take skills away from an agent, use `skills undeploy` or `presets undeploy` (they work on a disabled agent too); to give it skills, use `skills deploy` or `presets deploy` after enabling it.
 
 ## Typical workflows
 
@@ -409,7 +438,7 @@ Use `agents disable <agent>` when the user wants the whole Agent integration tur
 "$SM" --json skills list
 ```
 
-The `preset_ids`, `presets`, `deployed_to`, `tags`, and `source_type` fields are usually the most informative. The legacy `enabled` field is not deployment state.
+The `preset_ids`, `presets`, `deployed_to`, `tags`, and `source_type` fields are usually the most informative. The legacy `enabled` field is not deployment state. `deployed_to` (and `skills status`) is checked on disk: a deployment deleted by hand, or left in a folder the agent no longer reads, is not listed, and deploying again writes it.
 
 ### "Add skill X to this repo for Claude Code"
 
@@ -442,7 +471,7 @@ Report which skills actually refreshed (`refreshed: true` in the JSON) vs which 
 
 - **Install succeeded but skill doesn't appear in the agent** → install defaults to library-only. Use `skills deploy <skill> --agent <key>`.
 - **Preset membership changed but agent files did not** → membership is organization only. Follow with `presets deploy` or `skills deploy` when the user also asked to make it visible.
-- **No active preset** only affects legacy `skills sync` / `presets apply`; additive deploy commands do not require one.
+- **No active preset** (launches no longer pick one) makes `skills sync` without `--preset` and `skills install --sync` fail with "no active preset"; pass a preset explicitly, or use the additive deploy commands, which never need one.
 - **Adopted skills can't be `update`d from git** → `npx skills add` and manual `git clone` don't leave source metadata, so adopt has to treat them as `local`. Re-point them with `skills set-source`. Do **not** reach for `adopt --git-url` here: adopt only ever creates new library entries, so on an already-adopted skill it refuses with `--git-url requires exactly one adoptable skill, found 0` (the `--dry-run` refuses the same way). Do **not** remove-then-reinstall either — that drops the skill id, and with it the tags, preset membership and every per-agent deployment.
 - **Deployed into a project but `skills status` does not show it** → expected. Project deployments are read with `projects show`.
 - **`projects ...` says "project not registered"** → run `projects add <path>` only if the user wants that folder managed.
