@@ -538,6 +538,9 @@ enum PresetCommand {
     },
     /// Legacy exclusive switch: removes the active preset's skills that this
     /// one lacks, deploys this one and makes it active. Prefer deploy/undeploy.
+    ///
+    /// Does not refuse over an edited copy it removes: the copy stays in the
+    /// agent's folder and is no longer tracked.
     #[command(hide = true)]
     Apply {
         reference: String,
@@ -545,6 +548,9 @@ enum PresetCommand {
     /// Legacy: remove this preset's skills. For the active preset, leaves no
     /// preset active; for another, keeps what the active preset deploys.
     /// Prefer undeploy.
+    ///
+    /// Does not refuse over an edited copy: the copy stays in the agent's
+    /// folder and is no longer tracked.
     #[command(hide = true)]
     Deactivate {
         reference: String,
@@ -658,7 +664,8 @@ enum ProjectsCommand {
     /// Remove a library skill's copies from a project. Without --agent, from
     /// every agent directory of the project.
     ///
-    /// A skill that exists only in the project is never removed. Refused with
+    /// A skill that exists only in the project is never removed; the user can
+    /// delete it in the app. Refused with
     /// TARGET_CONFLICT, --dry-run included and nothing changed, in three
     /// cases. The copy may hold content not in the library: `projects import`
     /// keeps it, --force deletes it. Another installed agent reads the
