@@ -43,7 +43,13 @@ description: Manage the user's shared agent-skill library via skills-manager-cli
 
    If nothing is printed at all, this skill doesn't apply — fall back to
    find-skills, or tell the user to install Skills Manager.
-2. **Always pass `--json` when you parse output yourself.** Pretty-printed output is for the user; JSON is for you. Errors include `ok=false`, a stable `code`, and `message` on stderr with a non-zero exit code.
+2. **Check its version once: `"$SM" --version`.** This document describes
+   1.47.0 and later. On an older CLI, use only read-only commands from here
+   (`list`, `show`, `status`, `check`) and ask the user to update the Skills
+   Manager app before changing anything. Before 1.47.0, `agents disable`
+   deletes every deployment of that agent, and `skills undeploy` and
+   `presets undeploy` delete a copy the user edited without saying so.
+3. **Always pass `--json` when you parse output yourself.** Pretty-printed output is for the user; JSON is for you. Errors include `ok=false`, a stable `code`, and `message` on stderr with a non-zero exit code.
 
 ```bash
 "$SM" --json skills list
