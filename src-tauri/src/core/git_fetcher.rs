@@ -3043,6 +3043,8 @@ mod tests {
         let source = tmp.path().join("source");
         fs::create_dir_all(source.join("skills/demo")).unwrap();
         fs::create_dir_all(source.join("skills/other")).unwrap();
+        // Compared byte for byte below, whatever `core.autocrlf` says.
+        fs::write(source.join(".gitattributes"), "* -text\n").unwrap();
         fs::write(source.join("skills/demo/SKILL.md"), "---\nname: demo\n---\nv1").unwrap();
         fs::write(source.join("skills/other/SKILL.md"), "---\nname: other\n---\n").unwrap();
         git(&source, &["init", "--quiet"]);

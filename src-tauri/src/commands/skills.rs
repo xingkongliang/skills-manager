@@ -4745,6 +4745,9 @@ mod tests {
         let upstream = repo._tmp.path().join("upstream");
         let skill_src = upstream.join("skills/demo");
         fs::create_dir_all(skill_src.join("templates")).unwrap();
+        // The library copy is taken from this tree and the baseline from a
+        // checkout of it: keep both byte-identical under `core.autocrlf`.
+        fs::write(upstream.join(".gitattributes"), "* -text\n").unwrap();
         fs::write(skill_src.join("SKILL.md"), "---\nname: demo\n---\nv1\n").unwrap();
         fs::write(skill_src.join("templates/default.md"), "default v1\n").unwrap();
         git_in(&upstream, &["init", "--quiet"]);
