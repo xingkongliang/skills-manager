@@ -303,34 +303,31 @@ pub fn edited_copy_conflicts(
         .collect();
 
     // Rows of one path decide together, as in `apply_remove`.
-    let mut by_path: Vec<(PathBuf, Vec<&str>, Vec<&str>)> = Vec::new();
+    let mut by_path: Vec<(PathBuf, Vec<&SkillTargetRecord>)> = Vec::new();
     for row in &doomed {
         let path = PathBuf::from(&row.target_path);
-        match by_path.iter_mut().find(|(p, _, _)| *p == path) {
-            Some((_, modes, ids)) => {
-                modes.push(&row.mode);
-                ids.push(&row.skill_id);
-            }
-            None => by_path.push((path, vec![&row.mode], vec![&row.skill_id])),
+        match by_path.iter_mut().find(|(p, _)| *p == path) {
+            Some((_, rows)) => rows.push(row),
+            None => by_path.push((path, vec![row])),
         }
     }
 
     let mut conflicts = Vec::new();
-    for (path, mut modes, mut ids) in by_path {
-        modes.sort_unstable();
-        modes.dedup();
+    for (path, rows) in by_path {
         // Conflicting records keep the object anyway, and only a copy can
         // hold edits.
-        if modes != ["copy"] || still_used.contains(&ownership_key(&path, &mut memo)) {
+        if rows.iter().any(|row| row.mode != "copy")
+            || still_used.contains(&ownership_key(&path, &mut memo))
+        {
             continue;
         }
-        ids.sort_unstable();
-        ids.dedup();
-        let source = match ids.as_slice() {
-            [id] => library_source(store, id),
-            _ => None,
-        };
-        let reason = match sync_engine::is_edited_copy(&path, "copy", source.as_deref()) {
+        let source = one_skill(&rows).and_then(|id| library_source(store, id));
+        let reason = match sync_engine::is_edited_copy(
+            &path,
+            "copy",
+            source.as_deref(),
+            &recorded_hashes(&rows),
+        ) {
             Ok(false) => continue,
             Ok(true) => EDITED_COPY_REASON.to_string(),
             Err(e) => format!("cannot be compared with the library ({e})"),
@@ -370,6 +367,18 @@ pub fn refuse_edited_copies(
             .join("; ")
     );
     Err(AppError::target_conflict(summary, conflicts))
+}
+
+/// The skill all of `rows` deploy, or `None` when they name several: such a
+/// path has no single library directory to be compared with.
+fn one_skill<'a>(rows: &[&'a SkillTargetRecord]) -> Option<&'a str> {
+    let first = rows.first()?.skill_id.as_str();
+    rows.iter().all(|row| row.skill_id == first).then_some(first)
+}
+
+/// The content hashes `rows` recorded for the copy they name.
+pub fn recorded_hashes<'a>(rows: &[&'a SkillTargetRecord]) -> Vec<&'a str> {
+    rows.iter().filter_map(|row| row.source_hash.as_deref()).collect()
 }
 
 /// The library directory a copy of `skill_id` is compared with before an
@@ -751,9 +760,9 @@ impl RecordedDirs {
 /// (symlinked ancestor, `..`) still counts as evidence about the same object.
 struct PathEvidence {
     memo: HashMap<PathBuf, PathBuf>,
-    /// `(skill_id, tool, mode, live)` of every row, by the directory entry it
-    /// names (`live_records`).
-    rows: HashMap<PathBuf, Vec<(String, String, String, bool)>>,
+    /// Every row and whether it is live (`live_records`), by the directory
+    /// entry it names.
+    rows: HashMap<PathBuf, Vec<(SkillTargetRecord, bool)>>,
     /// What this run itself wrote, as `(skill_id, mode)`. It outranks the
     /// rows: they describe the previous deployment, this describes what is on
     /// disk right now, and preferring them would make the second agent on a
@@ -774,46 +783,22 @@ enum Evidence {
     /// its row to rewrite the directory would undo that (H review, item 1).
     Borrowed(String),
     /// Only dormant rows of other agents (`live_records`): the agent that
-    /// wrote the directory no longer reads it, so nobody's skip check guards
-    /// the edits in it. Adopts like `Borrowed`; the batch replaces it only
-    /// when it holds exactly the library's content.
+    /// wrote the directory no longer reads it. Adopts like `Borrowed`; the
+    /// batch replaces a copy, never a link.
     Dormant(String),
     /// Nothing vouches for the object.
     Unvouched,
-}
-
-impl Evidence {
-    /// What the batch deploy may replace: the user selected these pairs and
-    /// confirmed the batch, so an agreeing row of a live agent authorizes
-    /// replacement. A dormant one only for a copy that is exactly the
-    /// library's (`copy_is_unedited`, which counts any change as an edit).
-    fn batch_mode(&self, source: &Path, target: &Path) -> Option<&str> {
-        match self {
-            Evidence::Own(mode) | Evidence::Borrowed(mode) => Some(mode),
-            Evidence::Dormant(mode)
-                if mode == "copy"
-                    && matches!(sync_engine::copy_is_unedited(target, source), Ok(true)) =>
-            {
-                Some(mode)
-            }
-            Evidence::Dormant(_) | Evidence::Unvouched => None,
-        }
-    }
 }
 
 impl PathEvidence {
     fn new(store: &SkillStore, rows: &[SkillTargetRecord]) -> Self {
         let live = live_records(store, rows);
         let mut memo = HashMap::new();
-        let mut by_key: HashMap<PathBuf, Vec<(String, String, String, bool)>> = HashMap::new();
+        let mut by_key: HashMap<PathBuf, Vec<(SkillTargetRecord, bool)>> = HashMap::new();
         for row in rows {
             let key = ownership_key(Path::new(&row.target_path), &mut memo);
-            by_key.entry(key).or_default().push((
-                row.skill_id.clone(),
-                row.tool.clone(),
-                row.mode.clone(),
-                live.contains(&(row.skill_id.clone(), row.tool.clone())),
-            ));
+            let live = live.contains(&(row.skill_id.clone(), row.tool.clone()));
+            by_key.entry(key).or_default().push((row.clone(), live));
         }
         Self {
             memo,
@@ -834,12 +819,12 @@ impl PathEvidence {
         let Some(rows) = self.rows.get(&key) else {
             return Evidence::Unvouched;
         };
-        let Some((_, _, first_mode, _)) = rows.first() else {
+        let Some((SkillTargetRecord { mode: first_mode, .. }, _)) = rows.first() else {
             return Evidence::Unvouched;
         };
         if !rows
             .iter()
-            .all(|(owner, _, mode, _)| owner == skill_id && mode == first_mode)
+            .all(|(row, _)| row.skill_id == skill_id && row.mode == *first_mode)
         {
             return Evidence::Unvouched;
         }
@@ -848,14 +833,70 @@ impl PathEvidence {
         // someone else's folder under the recorded name.
         if rows
             .iter()
-            .any(|(_, row_tool, _, live)| row_tool == tool && *live)
+            .any(|(row, live)| row.tool == tool && *live)
         {
             Evidence::Own(first_mode.clone())
-        } else if rows.iter().any(|(_, _, _, live)| *live) {
+        } else if rows.iter().any(|(_, live)| *live) {
             Evidence::Borrowed(first_mode.clone())
         } else {
             Evidence::Dormant(first_mode.clone())
         }
+    }
+
+    /// What a deploy does with `target`.
+    fn step(&mut self, skill_id: &str, tool: &str, source: &Path, target: &Path) -> DeployStep {
+        match self.judge(skill_id, tool, target) {
+            Evidence::Own(mode) if self.is_edited(&mode, source, target) => DeployStep::Keep,
+            Evidence::Own(mode) => DeployStep::Write(Some(mode)),
+            Evidence::Borrowed(mode) | Evidence::Dormant(mode)
+                if copy_matches_library(&mode, source, target) =>
+            {
+                DeployStep::Adopt(mode)
+            }
+            // A link to the source, or nothing at all, is still written: neither
+            // destroys anything. Anything else is refused, as it always was.
+            Evidence::Borrowed(_) | Evidence::Dormant(_) | Evidence::Unvouched => {
+                DeployStep::Write(None)
+            }
+        }
+    }
+
+    /// [`PathEvidence::step`] in a batch. The user selected these pairs and
+    /// confirmed the batch, so an agreeing row of another agent authorizes
+    /// replacing an unedited copy, and one of a live agent a link too.
+    fn batch_step(
+        &mut self,
+        skill_id: &str,
+        tool: &str,
+        source: &Path,
+        target: &Path,
+    ) -> DeployStep {
+        let evidence = self.judge(skill_id, tool, target);
+        let mode = match &evidence {
+            Evidence::Own(mode) | Evidence::Borrowed(mode) => mode,
+            Evidence::Dormant(mode) if mode == "copy" => mode,
+            Evidence::Dormant(_) | Evidence::Unvouched => return DeployStep::Write(None),
+        };
+        if !self.is_edited(mode, source, target) {
+            DeployStep::Write(Some(mode.clone()))
+        } else if matches!(evidence, Evidence::Own(_)) {
+            DeployStep::Keep
+        } else {
+            DeployStep::Write(None)
+        }
+    }
+
+    /// Whether the rows naming `target` recorded a copy that was edited since.
+    /// One that cannot be compared counts as edited.
+    fn is_edited(&mut self, mode: &str, source: &Path, target: &Path) -> bool {
+        let key = ownership_key(target, &mut self.memo);
+        let rows: Vec<&SkillTargetRecord> =
+            self.rows.get(&key).into_iter().flatten().map(|(row, _)| row).collect();
+        sync_engine::is_edited_copy(target, mode, Some(source), &recorded_hashes(&rows))
+            .unwrap_or_else(|e| {
+                log::warn!("Cannot tell whether {} was edited: {e}", target.display());
+                true
+            })
     }
 
     fn wrote(&mut self, skill_id: &str, target: &Path, mode: sync_engine::SyncMode) {
@@ -879,7 +920,6 @@ impl PathEvidence {
     }
 }
 
-/// What a deploy outside the batch does with [`PathEvidence::judge`]'s answer.
 enum DeployStep {
     /// Write, replacing only what this recorded mode authorizes (`None`:
     /// nothing of the user's may be destroyed).
@@ -887,22 +927,9 @@ enum DeployStep {
     /// The directory already holds exactly the library's content and another
     /// agent sharing it recorded it: add this agent's row, touch nothing.
     Adopt(String),
-}
-
-fn deploy_step(evidence: Evidence, source: &Path, target: &Path) -> DeployStep {
-    match evidence {
-        Evidence::Own(mode) => DeployStep::Write(Some(mode)),
-        Evidence::Borrowed(mode) | Evidence::Dormant(mode)
-            if copy_matches_library(&mode, source, target) =>
-        {
-            DeployStep::Adopt(mode)
-        }
-        // A link to the source, or nothing at all, is still written: neither
-        // destroys anything. Anything else is refused, as it always was.
-        Evidence::Borrowed(_) | Evidence::Dormant(_) | Evidence::Unvouched => {
-            DeployStep::Write(None)
-        }
-    }
+    /// This agent's own copy, edited since it was deployed. It is there, and
+    /// deploying never overwrites an edit: touch nothing.
+    Keep,
 }
 
 /// Whether a borrowed copy-mode directory holds exactly the library's content,
@@ -1069,8 +1096,9 @@ pub fn sync_desired_targets(
         // This agent's own row is what lets us replace a copy-mode directory;
         // another agent's row on a shared directory only lets us adopt an
         // identical copy. Anything else must be left alone (#363, `PathEvidence`).
-        let recorded_mode = match deploy_step(
-            evidence.judge(&desired.skill_id, &desired.tool, &desired.target),
+        let recorded_mode = match evidence.step(
+            &desired.skill_id,
+            &desired.tool,
             &desired.source,
             &desired.target,
         ) {
@@ -1091,6 +1119,10 @@ pub fn sync_desired_targets(
                 }
                 recorded.added(&desired.target, &desired.skill_id, &desired.tool);
                 synced_count += 1;
+                continue;
+            }
+            DeployStep::Keep => {
+                skipped_count += 1;
                 continue;
             }
         };
@@ -1188,13 +1220,14 @@ pub fn preflight_scenario_sync_targets(
             });
             continue;
         }
-        let recorded_mode = match deploy_step(
-            evidence.judge(&desired.skill_id, &desired.tool, &desired.target),
+        let recorded_mode = match evidence.step(
+            &desired.skill_id,
+            &desired.tool,
             &desired.source,
             &desired.target,
         ) {
             DeployStep::Write(mode) => mode,
-            DeployStep::Adopt(_) => continue,
+            DeployStep::Adopt(_) | DeployStep::Keep => continue,
         };
         match sync_engine::preflight_replace(
             &desired.source,
@@ -1315,6 +1348,7 @@ pub fn unsync_obsolete_scenario_targets(
                 &path,
                 &target.mode,
                 library_source(store, skill_id).as_deref(),
+                &recorded_hashes(&[&target]),
             );
         }
         if let Err(e) = store.delete_target(skill_id, &target.tool) {
@@ -1433,11 +1467,7 @@ pub fn deploy_skill_to_enabled_agents(
         }
         // As in `sync_desired_targets`: another agent sharing this
         // skills directory may hold a row that lets us adopt it.
-        let recorded_mode = match deploy_step(
-            evidence.judge(skill_id, &adapter.key, &target),
-            &source,
-            &target,
-        ) {
+        let recorded_mode = match evidence.step(skill_id, &adapter.key, &source, &target) {
             DeployStep::Write(mode) => mode,
             DeployStep::Adopt(mode) => {
                 let record = adopted_target_record(
@@ -1454,6 +1484,7 @@ pub fn deploy_skill_to_enabled_agents(
                 recorded.added(&target, skill_id, &adapter.key);
                 continue;
             }
+            DeployStep::Keep => continue,
         };
         match sync_engine::sync_skill(
             &source,
@@ -1663,8 +1694,7 @@ pub fn sync_single_skill_to_tool(
         DeployIntent::AdoptExisting(_) => DeployStep::Write(None),
         DeployIntent::Managed => {
             let all_targets = store.get_all_targets().map_err(AppError::db)?;
-            let evidence = PathEvidence::new(store, &all_targets).judge(skill_id, tool, &target);
-            deploy_step(evidence, &source, &target)
+            PathEvidence::new(store, &all_targets).step(skill_id, tool, &source, &target)
         }
     };
     let recorded_mode = match step {
@@ -1674,10 +1704,7 @@ pub fn sync_single_skill_to_tool(
                 adopted_target_record(skill_id, tool, &target, mode, skill.content_hash.clone());
             return store.insert_target(&record).map_err(AppError::db);
         }
-    };
-    let policy = match intent {
-        DeployIntent::AdoptExisting(_) => sync_engine::ReplacePolicy::UserConfirmed,
-        DeployIntent::Managed => replace_policy(recorded_mode.as_deref()),
+        DeployStep::Keep => return Ok(()),
     };
     if matches!(intent, DeployIntent::AdoptExisting(_)) {
         // The directory at `target` may still be the import source of the very
@@ -1700,6 +1727,10 @@ pub fn sync_single_skill_to_tool(
             return Ok(());
         }
     }
+    let policy = match intent {
+        DeployIntent::AdoptExisting(_) => sync_engine::ReplacePolicy::UserConfirmed,
+        DeployIntent::Managed => replace_policy(recorded_mode.as_deref()),
+    };
     let actual_mode = sync_engine::sync_skill(&source, &target, mode, policy).map_err(AppError::io)?;
 
     let now = chrono::Utc::now().timestamp_millis();
@@ -1875,29 +1906,32 @@ fn apply_add(
     // Shared skills directories: a row of another agent on the same path
     // vouches for it, see `PathEvidence`.
     let mut evidence = PathEvidence::new(store, &existing_targets);
-    let mut preflighted: HashSet<&Path> = HashSet::new();
     for pair in &plan {
-        if !preflighted.insert(pair.target.as_path()) {
+        let DeployStep::Write(recorded_mode) =
+            evidence.batch_step(&pair.skill.id, &pair.tool_key, &pair.source, &pair.target)
+        else {
             continue;
-        }
+        };
         if let Err(e) = sync_engine::preflight_replace(
             &pair.source,
             &pair.target,
             pair.mode,
-            replace_policy(
-                evidence
-                    .judge(&pair.skill.id, &pair.tool_key, &pair.target)
-                    .batch_mode(&pair.source, &pair.target),
-            ),
+            replace_policy(recorded_mode.as_deref()),
         ) {
             // Keep the refusal's own path and reason: the caller may be an
             // agent that has to name the directory in the way and offer the
             // way out, which a flattened sentence cannot support.
             match e.downcast_ref::<sync_engine::ReplaceRefused>() {
-                Some(refused) => conflicts.push(TargetConflictDetail {
-                    path: refused.target.display().to_string(),
-                    reason: refused.reason.to_string(),
-                }),
+                // Agents sharing a folder are refused for the same path.
+                Some(refused) => {
+                    let path = refused.target.display().to_string();
+                    if !conflicts.iter().any(|c| c.path == path) {
+                        conflicts.push(TargetConflictDetail {
+                            path,
+                            reason: refused.reason.to_string(),
+                        });
+                    }
+                }
                 // Failing to even inspect the target (permissions, a broken
                 // mount) is an IO problem. Reporting it as a conflict would
                 // tell the caller to adopt or move content that may not exist.
@@ -1962,12 +1996,17 @@ fn apply_add(
                 continue;
             }
         }
-        let recorded = evidence.judge(skill_id, tool_key, target);
+        let DeployStep::Write(recorded_mode) =
+            evidence.batch_step(skill_id, tool_key, source, target)
+        else {
+            left += 1;
+            continue;
+        };
         match sync_engine::sync_skill(
             source,
             target,
             *mode,
-            replace_policy(recorded.batch_mode(source, target)),
+            replace_policy(recorded_mode.as_deref()),
         ) {
             Ok(actual_mode) => {
                 evidence.wrote(skill_id, target, actual_mode);
@@ -2024,19 +2063,10 @@ fn apply_remove(
     // Keep each row's recorded mode: it is the only evidence of what we put at
     // that path, and it has to survive until after the filesystem is inspected
     // (#363, expectation 5).
-    let mut to_delete: Vec<(String, String, PathBuf, String)> = Vec::new();
+    let mut to_delete: Vec<SkillTargetRecord> = Vec::new();
     for skill_id in skill_ids {
         let targets = store.get_targets_for_skill(skill_id).unwrap_or_default();
-        for target in targets {
-            if tool_set.contains(&target.tool) {
-                to_delete.push((
-                    skill_id.clone(),
-                    target.tool.clone(),
-                    PathBuf::from(&target.target_path),
-                    target.mode.clone(),
-                ));
-            }
-        }
+        to_delete.extend(targets.into_iter().filter(|t| tool_set.contains(&t.tool)));
     }
 
     if to_delete.is_empty() {
@@ -2048,7 +2078,7 @@ fn apply_remove(
     // afterwards keeps the survivor set honest if any delete failed. Reading
     // must not fail open — treating a DB error as "nothing survives" would
     // authorize removing a path another tool is still using.
-    for (skill_id, tool, _, _) in &to_delete {
+    for SkillTargetRecord { skill_id, tool, .. } in &to_delete {
         if let Err(e) = store.delete_target(skill_id, tool) {
             log::warn!(
                 "apply_skills_to_tools(Remove): failed to delete target record for skill {skill_id} / {tool}: {e}"
@@ -2084,24 +2114,22 @@ fn apply_remove(
     // ambiguous evidence has to preserve. (Taking whichever mode happens to
     // match would let a stale `copy` row authorize deleting a user directory
     // that replaced our symlink.)
-    let mut candidates: Vec<(&PathBuf, Vec<&String>, Vec<&String>)> = Vec::new();
-    let mut seen: HashMap<&PathBuf, usize> = HashMap::new();
-    for (skill_id, _, path, mode) in &to_delete {
+    let mut candidates: Vec<(&Path, Vec<&SkillTargetRecord>)> = Vec::new();
+    let mut seen: HashMap<&Path, usize> = HashMap::new();
+    for row in &to_delete {
+        let path = Path::new(&row.target_path);
         match seen.get(path) {
-            Some(index) => {
-                candidates[*index].1.push(mode);
-                candidates[*index].2.push(skill_id);
-            }
+            Some(index) => candidates[*index].1.push(row),
             None => {
                 seen.insert(path, candidates.len());
-                candidates.push((path, vec![mode], vec![skill_id]));
+                candidates.push((path, vec![row]));
             }
         }
     }
 
     let mut removed = 0usize;
     let mut preserved = 0usize;
-    for (path, recorded_modes, mut skill_ids) in candidates {
+    for (path, rows) in candidates {
         if still_referenced.contains(&ownership_key(path, &mut key_memo)) {
             log::debug!(
                 "apply_skills_to_tools(Remove): keeping {} (still referenced by another target)",
@@ -2109,23 +2137,23 @@ fn apply_remove(
             );
             continue;
         }
-        let mut modes: Vec<&str> = recorded_modes.iter().map(|m| m.as_str()).collect();
+        let mut modes: Vec<&str> = rows.iter().map(|row| row.mode.as_str()).collect();
         modes.sort_unstable();
         modes.dedup();
         let outcome = match modes.as_slice() {
             [single] => {
                 // A copy is compared with its skill's library directory; rows
                 // of different skills at one path vouch for no single source.
-                skill_ids.sort_unstable();
-                skill_ids.dedup();
-                let source = match skill_ids.as_slice() {
-                    [skill_id] => library_source(store, skill_id),
-                    _ => None,
-                };
+                let source = one_skill(&rows).and_then(|id| library_source(store, id));
                 if force {
                     sync_engine::remove_recorded_deployment_anyway(path, single, source.as_deref())
                 } else {
-                    sync_engine::remove_recorded_deployment(path, single, source.as_deref())
+                    sync_engine::remove_recorded_deployment(
+                        path,
+                        single,
+                        source.as_deref(),
+                        &recorded_hashes(&rows),
+                    )
                 }
             }
             // Contradictory records: keep the object, drop the rows.
@@ -2149,11 +2177,7 @@ fn apply_remove(
                     "apply_skills_to_tools(Remove): preserving {} — no longer matches its \
                      recorded deployment ({}); removing the record only",
                     path.display(),
-                    recorded_modes
-                        .iter()
-                        .map(|m| m.as_str())
-                        .collect::<Vec<_>>()
-                        .join("/")
+                    modes.join("/")
                 );
             }
             Err(e) => {

@@ -52,7 +52,9 @@ description: Manage the user's shared agent-skill library via skills-manager-cli
 ### When a deployment is refused
 
 A deploy that would overwrite something that is not ours is refused outright —
-nothing at those paths is deleted, and nothing else in the batch is applied.
+nothing at those paths is deleted, and nothing else in the batch is applied
+(`skills sync` is the exception: it deploys the rest, then fails naming the
+paths it left).
 That failure is machine-readable, so report the actual paths rather than the
 sentence:
 
@@ -74,7 +76,8 @@ The project commands, and undeploying a global copy, refuse the same way, with t
 | `exists and is not this library skill` | `projects deploy` | that directory holds something else; it was left alone and nothing in the batch was written |
 | `skills "…" (…) and "…" (…) would both be written here` | `projects deploy` | two library skills have the same directory name and only one can live there; ask the user which one, then deploy just that one |
 | `has content not in the library (…)` | `projects undeploy` | the project copy may have edits, extra files (`.gitignore`, `.git`, links) or be a link the user made to somewhere else; `projects import` it first, or remove it with `--force` only if they say it can go |
-| `has content not in the library (it was edited, …)` or `cannot be compared with the library (…)` | `skills undeploy`, `presets undeploy` | the agent's copy holds changes the library lacks (an edit, an added or changed `.gitignore`, any extra file, link or execute bit), or could not be checked; nothing was removed; they can copy what they want to keep out of that folder first, and you rerun with `--force` only if they say the copy can go |
+| `has content not in the library (it was edited, …)` or `cannot be compared with the library (…)` | `skills undeploy`, `presets undeploy` | the agent's copy was edited after it was deployed (a changed file, an added or changed `.gitignore`, any extra file, link or execute bit), or could not be checked; nothing was removed; they can copy what they want to keep out of that folder first, and you rerun with `--force` only if they say the copy can go |
+| `is the library's own folder` | `projects undeploy` | the project's skills folder is a link to the library, so removing there would delete the skill itself; `--force` does not change that; the user has to replace that link first |
 | `library copy differs from the project copy` | `projects import` | importing would overwrite the library version; `--force` only if they want the project version to win |
 | `another copy of this skill also differs from the library` | `projects import` | several agents' copies were edited differently; they must pick one by hand |
 
@@ -175,9 +178,18 @@ Background checks and automatic updates skip these skills. `skills update --all`
   "held_back_removals": ["library: templates/mine.pptx"] }
 ```
 
-The field is omitted entirely when nothing is held back, so test for its presence rather than for an empty array. `refreshed: false` *with* `held_back_removals` is **not a failure and not something to retry** — the skill is untouched and still on its old version. Show the user the listed paths and ask. There is no CLI flag to override this; only the desktop app can confirm and proceed, because only a person can say those files are expendable. The paths are prefixed with where they live (`library`, or an agent key for a deployed copy).
+The field is omitted entirely when nothing is held back, so test for its presence rather than for an empty array. `refreshed: false` *with* `held_back_removals` is **not a failure and not something to retry** — the skill is untouched and still on its old version. Show the user the listed paths and ask. There is no CLI flag to override this; only the desktop app can confirm and proceed, because only a person can say those files are expendable. Every path is in the library directory, hence the `library: ` prefix.
 
-Note what this does *not* cover: a file the user edited that the new version also ships is reported as surviving, because its path survives — the update overwrites their edits silently. Warn anyone keeping local modifications inside a skill folder.
+Note what this does *not* cover: a library file the user edited that the new version also ships is reported as surviving, because its path survives — the update overwrites their edits silently. Warn anyone keeping local modifications inside a library skill.
+
+**Agents' copies (copy mode) are only refreshed while nobody has edited them.** An edited one stays on its old version, the library is updated all the same, and the report names the folder:
+
+```jsonc
+{ "name": "ppt-master", "refreshed": true,
+  "kept_copies": ["/Users/me/.claude/skills/ppt-master"] }
+```
+
+`kept_copies` is omitted when empty, and `skills set-source` reports it too. Tell the user that agent still has the old version with their edits. To move it to the new one, they copy out what they want to keep, then you `undeploy --force` and deploy again. A copy deleted by hand is not brought back by an update.
 
 ## Remove
 
@@ -189,7 +201,7 @@ Note what this does *not* cover: a file the user edited that the new version als
 "$SM" skills remove <skill> --yes
 ```
 
-Remove deletes the central-library copy, all synced targets across agents, and the DB row. It's not reversible without re-installing.
+Remove deletes the central-library copy, all synced targets across agents, and the DB row. It's not reversible without re-installing. An agent's copy that was edited stays in the agent's folder, and the report lists it in `kept_copies` (omitted when empty).
 
 ## Deploy / Undeploy
 
@@ -205,7 +217,9 @@ These commands change real managed deployments without deleting the central-libr
 
 `skills deploy` and `skills undeploy` always require at least one explicit `--agent`, whether the command names one skill or several. `skills status` also reports target rows left by a custom agent that is no longer registered, so stale deployments stay visible and can be cleaned with an explicit undeploy while the row exists.
 
-In copy mode, `skills undeploy` and `presets undeploy` remove a copy only while it still matches the library file for file. Otherwise the whole command, `--dry-run` included, is refused with `TARGET_CONFLICT` and nothing changes (see the reasons table above). The legacy `presets apply` / `presets deactivate` do not refuse: while removing the old preset's skills they leave such a copy in the agent folder and drop its record. The deploy step of `presets apply` can still stop on that folder afterwards with `TARGET_CONFLICT`.
+In copy mode, a deploy never overwrites a copy that was edited in the agent's folder. It counts as already deployed, the rest of the batch goes ahead, and `skills deploy` / `presets deploy` list its path in `preserved` (omitted when empty). It may still be an old version: tell the user, and only if they want the library's version, let them copy out what they want to keep, then `undeploy --force` and deploy again. `skills sync` leaves such copies too, without listing them.
+
+`skills undeploy` and `presets undeploy` remove a copy only while nobody has edited it: it matches the library, or it is still the version that was deployed. Otherwise the whole command, `--dry-run` included, is refused with `TARGET_CONFLICT` and nothing changes (see the reasons table above). The legacy `presets apply` / `presets deactivate` do not refuse: while removing the old preset's skills they leave such a copy in the agent folder and drop its record. The deploy step of `presets apply` can still stop on that folder afterwards with `TARGET_CONFLICT`, because its record is gone.
 
 ## Legacy sync
 
@@ -272,7 +286,7 @@ deployments keyed to it all stay intact.
 
 - The flag is `--subpath` here, not `--git-subpath` — that one belongs to `adopt`. Pass `--subpath ""` when the skill is at the repo root, which must itself hold a `SKILL.md`.
 - `--branch` overrides a branch encoded in the URL.
-- The report carries `content_changed` — a single boolean, **not** a file list. It compares the new source against the hash currently recorded for the library copy, not a fresh hash of the directory on disk, so edits made inside the central copy afterwards do not register as a difference. When it is `false` the library copy is left untouched and those edits survive; copy-mode deployments are re-synced either way.
+- The report carries `content_changed` — a single boolean, **not** a file list. It compares the new source against the hash currently recorded for the library copy, not a fresh hash of the directory on disk, so edits made inside the central copy afterwards do not register as a difference. When it is `false` the library copy is left untouched and those edits survive; copy-mode deployments nobody edited are re-synced either way.
 
 **`--force` is destructive, and nothing stands between it and the user's files.**
 A content difference is refused without it. With it, the whole skill directory is
@@ -346,7 +360,7 @@ Useful organization queries:
 
 `deploy/undeploy` are additive and match the app's Preset pills. Explicit `presets apply/deactivate` commands remain for the legacy exclusive active-preset model; do not use them for normal "turn this preset on/off" requests. `presets deactivate` of the active preset leaves no preset active (it no longer switches to another one); of any other preset, it removes only the skills the active preset does not deploy.
 
-Nothing replays a preset by itself: launching the app or the CLI, enabling an agent and restoring a backup deploy nothing from presets. Some background work still writes to folders that already have a deployment: an update refreshes copy-mode deployments (not those of a disabled, removed or moved agent), and a launch converts deployments recorded in a mode an agent no longer gets.
+Nothing replays a preset by itself: launching the app or the CLI, enabling an agent and restoring a backup deploy nothing from presets. Some background work still writes to folders that already have a deployment: an update refreshes copy-mode deployments (not edited ones, nor those of a disabled, removed or moved agent), and a launch converts deployments recorded in a mode an agent no longer gets.
 
 The no-`--agent` defaults intentionally differ: deploy targets all installed, enabled coding agents; undeploy discovers the preset's actual target rows and removes them even when an agent is now disabled, uninstalled, or no longer registered. Use the no-agent undeploy for "turn this preset off everywhere."
 

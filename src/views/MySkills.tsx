@@ -31,6 +31,7 @@ import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { cn } from "../utils";
+import { warnKeptCopies } from "../lib/keptCopies";
 import { useApp } from "../context/AppContext";
 import { useSkillViewMode } from "../hooks/useSkillViewMode";
 import { useMultiSelect } from "../hooks/useMultiSelect";
@@ -601,6 +602,14 @@ export function MySkills() {
     };
   }, []);
 
+  const warnCopiesLeftByDelete = useCallback(
+    (paths: string[]) => {
+      if (paths.length === 0) return;
+      toast.warning(t("mySkills.keptCopiesOnDelete", { paths: paths.slice(0, 3).join("、") }));
+    },
+    [t]
+  );
+
   const handleDeleteSkill = useCallback(
     (skill: ManagedSkill) => {
       setDeletingIds((prev) => {
@@ -611,9 +620,10 @@ export function MySkills() {
       });
       void (async () => {
         try {
-          await api.deleteManagedSkill(skill.id);
+          const result = await api.deleteManagedSkill(skill.id);
           if (selectedSkill?.id === skill.id) closeSkillDetail();
           toast.success(`${skill.name} ${t("mySkills.deleted")}`);
+          warnCopiesLeftByDelete(result.kept_copies);
         } catch (error: unknown) {
           toast.error(getErrorMessage(error, t("common.error")));
         } finally {
@@ -627,7 +637,7 @@ export function MySkills() {
         }
       })();
     },
-    [selectedSkill, closeSkillDetail, t, scheduleRefreshAfterDelete]
+    [selectedSkill, closeSkillDetail, t, scheduleRefreshAfterDelete, warnCopiesLeftByDelete]
   );
 
   const handleBatchDelete = async () => {
@@ -643,6 +653,7 @@ export function MySkills() {
       if (result.failed.length > 0) {
         toast.error(t("mySkills.batchDeleteFailed", { count: result.failed.length }));
       }
+      warnCopiesLeftByDelete(result.kept_copies);
     } catch (error: unknown) {
       toast.error(getErrorMessage(error, t("common.error")));
     } finally {
@@ -751,6 +762,7 @@ export function MySkills() {
           })
         );
       }
+      warnKeptCopies(t, result.kept_copies);
       if (result.failed.length > 0) {
         toast.error(t("mySkills.batchUpdateFailed", { count: result.failed.length }));
       }
@@ -798,6 +810,7 @@ export function MySkills() {
           })
         );
       }
+      warnKeptCopies(t, result.kept_copies);
       if (result.failed.length > 0) {
         toast.error(t("mySkills.batchUpdateFailed", { count: result.failed.length }));
       }
@@ -862,6 +875,7 @@ export function MySkills() {
           return;
         }
         toast.success(t("mySkills.updateActions.reimported"));
+        warnKeptCopies(t, result.kept_copies.length > 0 ? [skill.name] : []);
       } else {
         const result = await api.updateSkill(skill.id, approvedRemovals);
         // Nothing was changed: the update would have taken away files the new
@@ -881,6 +895,7 @@ export function MySkills() {
         } else {
           toast.info(t("mySkills.updateActions.alreadyUpToDate"));
         }
+        warnKeptCopies(t, result.kept_copies.length > 0 ? [skill.name] : []);
       }
       await refreshManagedSkills();
     } catch (error: unknown) {
@@ -917,6 +932,7 @@ export function MySkills() {
         return;
       }
       toast.success(t("mySkills.updateActions.relinked"));
+      warnKeptCopies(t, result.kept_copies.length > 0 ? [skill.name] : []);
       await refreshManagedSkills();
     } catch (error: unknown) {
       toast.error(getErrorMessage(error, t("common.error")));
@@ -1931,9 +1947,7 @@ export function MySkills() {
         })}
         // Every path, never a truncated sample: recognising one's own file is
         // the whole point, and it might be the twenty-first.
-        details={pendingRemoval?.removals.map((r) =>
-          r.location === "library" ? r.path : `${r.location}: ${r.path}`
-        )}
+        details={pendingRemoval?.removals.map((r) => r.path)}
         confirmLabel={t("mySkills.updateActions.removalConfirm")}
         onClose={() => setPendingRemoval(null)}
         onConfirm={async () => {

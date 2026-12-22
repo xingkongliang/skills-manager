@@ -575,8 +575,9 @@ struct SkillDeploymentReport {
     changed_pairs: usize,
     skills: Vec<String>,
     /// Paths left in place: they no longer match the deployment we recorded —
-    /// someone else's content now lives there (#363) — or a deploy moved the
-    /// skill to the agent's new directory and the old copy or link stays (#718).
+    /// someone else's content now lives there (#363), or the copy was edited —
+    /// or a deploy moved the skill to the agent's new directory and the old
+    /// copy or link stays (#718).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     preserved: Vec<String>,
 }
@@ -682,6 +683,10 @@ struct UpdateReport {
     /// "already up to date".
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     held_back_removals: Vec<String>,
+    /// Present when the library was updated but these agent copies were not:
+    /// they were edited, and an update never overwrites that.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    kept_copies: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -700,6 +705,9 @@ struct RemoveReport {
     deleted: usize,
     failed: Vec<String>,
     dry_run: bool,
+    /// Agent copies left in place because they were edited.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    kept_copies: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1568,6 +1576,23 @@ fn verify_deployment_state(
                             ));
                         } else {
                             succeeded.insert((skill_id.clone(), agent_key.clone()));
+                            // A deploy leaves an edited copy as it is, which
+                            // may be an old version: say so.
+                            let rows: Vec<_> = current_targets
+                                .iter()
+                                .filter(|row| row.target_path == target.target_path)
+                                .collect();
+                            if !preserved.contains(&target.target_path)
+                                && sync_engine::is_edited_copy(
+                                    Path::new(&target.target_path),
+                                    &target.mode,
+                                    scenario_service::library_source(store, skill_id).as_deref(),
+                                    &scenario_service::recorded_hashes(&rows),
+                                )
+                                .unwrap_or(true)
+                            {
+                                preserved.push(target.target_path.clone());
+                            }
                         }
                         // A deployment moved to the agent's new directory
                         // leaves the old one on disk: it may hold edits, and
@@ -1637,6 +1662,7 @@ fn verify_deployment_state(
                                     path,
                                     &previous.mode,
                                     source.as_deref(),
+                                    &scenario_service::recorded_hashes(&[previous]),
                                 )
                             };
                             let preserved_deliberately = !ours.unwrap_or(true);
@@ -2213,6 +2239,7 @@ fn run_update(
                 error: None,
                 skipped: true,
                 held_back_removals: Vec::new(),
+                kept_copies: Vec::new(),
             });
             continue;
         }
@@ -2230,8 +2257,9 @@ fn run_update(
                         held_back_removals: r
                             .pending_removals
                             .iter()
-                            .map(|p| format!("{}: {}", p.location, p.path))
+                            .map(|p| format!("library: {}", p.path))
                             .collect(),
+                        kept_copies: r.kept_copies,
                     },
                     Err(e) => UpdateReport {
                         update_status: "error".to_string(),
@@ -2242,6 +2270,7 @@ fn run_update(
                         error: Some(e.message.clone()),
                         skipped: false,
                         held_back_removals: Vec::new(),
+                        kept_copies: Vec::new(),
                     },
                 }
             }
@@ -2257,8 +2286,9 @@ fn run_update(
                     held_back_removals: r
                         .pending_removals
                         .iter()
-                        .map(|p| format!("{}: {}", p.location, p.path))
+                        .map(|p| format!("library: {}", p.path))
                         .collect(),
+                    kept_copies: r.kept_copies,
                 },
                 Err(e) => UpdateReport {
                     update_status: "error".to_string(),
@@ -2269,6 +2299,7 @@ fn run_update(
                     error: Some(e.message.clone()),
                     skipped: false,
                     held_back_removals: Vec::new(),
+                    kept_copies: Vec::new(),
                 },
             },
             other => UpdateReport {
@@ -2282,6 +2313,7 @@ fn run_update(
                 error: (!all).then(|| format!("source type '{other}' cannot be refreshed")),
                 skipped: all,
                 held_back_removals: Vec::new(),
+                kept_copies: Vec::new(),
             },
         };
         reports.push(report);
@@ -2393,6 +2425,7 @@ fn run_remove(
             deleted: ids.len(),
             failed,
             dry_run: true,
+            kept_copies: Vec::new(),
         });
     }
     if !yes {
@@ -2408,6 +2441,7 @@ fn run_remove(
         deleted: result.deleted,
         failed,
         dry_run: false,
+        kept_copies: result.kept_copies,
     })
 }
 
@@ -5006,6 +5040,33 @@ mod tests {
         assert_eq!(deploy(false).changed_pairs, 0, "nothing left to do");
     }
 
+    /// A deploy leaves an edited copy as it is, so it may still hold an old
+    /// version. The report names it, or "ok" would read as "up to date".
+    #[test]
+    fn a_deploy_names_the_edited_copy_it_left_alone() {
+        let tmp = tempdir().unwrap();
+        let (store, root) = sync_mode_fixture(tmp.path(), "copy");
+        let deploy = || {
+            run_skill_deployment(
+                &store,
+                &["demo".to_string()],
+                &["test_agent".to_string()],
+                true,
+                false,
+                false,
+            )
+            .unwrap()
+        };
+        assert!(deploy().preserved.is_empty());
+        fs::write(root.join("demo/notes.md"), "user edit").unwrap();
+
+        let report = deploy();
+
+        assert_eq!(report.changed_pairs, 0);
+        assert_eq!(report.preserved, [root.join("demo").to_string_lossy()]);
+        assert_eq!(fs::read_to_string(root.join("demo/notes.md")).unwrap(), "user edit");
+    }
+
     /// A folder deleted by hand was still listed as deployed, and deploying it
     /// again wrote the files but reported no change.
     #[test]
@@ -5527,6 +5588,7 @@ mod tests {
             error: None,
             skipped: false,
             held_back_removals: vec!["library: notes.md".to_string()],
+            kept_copies: Vec::new(),
         };
         assert!(update_outcome(&[held_back]).is_ok());
     }

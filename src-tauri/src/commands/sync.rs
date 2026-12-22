@@ -102,6 +102,7 @@ pub(crate) fn unsync_skill_from_tool_internal(
                     &target_path,
                     &target.mode,
                     source.as_deref(),
+                    &scenario_service::recorded_hashes(&[target]),
                 )
             };
             match outcome {
@@ -1017,6 +1018,8 @@ mod tests {
         fs::write(target.join("unique.txt"), "edited").unwrap();
         disable_agent(&store, "agent_a");
         let mut skill = store.get_skill_by_id("s1").unwrap().unwrap();
+        // As if nobody had edited it: being dormant alone has to protect it.
+        let unedited = std::collections::HashSet::from(["agent_a".to_string()]);
         skill.content_hash = Some("updated".to_string());
         store
             .update_skill_after_reinstall(
@@ -1035,7 +1038,7 @@ mod tests {
             )
             .unwrap();
 
-        crate::commands::skills::resync_copy_targets(&store, "s1").unwrap();
+        crate::commands::skills::resync_copy_targets(&store, "s1", &unedited).unwrap();
 
         assert_eq!(
             fs::read_to_string(target.join("unique.txt")).unwrap(),
@@ -1108,6 +1111,8 @@ mod tests {
         fs::create_dir_all(&moved).unwrap();
         configure_custom_tools(&store, &[("agent_a", &moved)]);
         let mut skill = store.get_skill_by_id("s1").unwrap().unwrap();
+        // As if nobody had edited it: being dormant alone has to protect it.
+        let unedited = std::collections::HashSet::from(["agent_a".to_string()]);
         skill.content_hash = Some("updated".to_string());
         store
             .update_skill_after_reinstall(
@@ -1126,7 +1131,7 @@ mod tests {
             )
             .unwrap();
 
-        crate::commands::skills::resync_copy_targets(&store, "s1").unwrap();
+        crate::commands::skills::resync_copy_targets(&store, "s1", &unedited).unwrap();
 
         assert_eq!(
             fs::read_to_string(target.join("unique.txt")).unwrap(),
@@ -1696,13 +1701,15 @@ mod tests {
         for b_first in [false, true] {
             let (_tmp, store, target) = shared_dir_with_one_skill();
             let mut skill = store.get_skill_by_id("s1").unwrap().unwrap();
-            skill.content_hash = Some("h1".to_string());
+            let library = PathBuf::from(&skill.central_path);
+            let hash = || crate::core::content_hash::hash_directory(&library).ok();
+            skill.content_hash = hash();
             store.upsert_skill(&skill).unwrap();
             add_active_preset(&store, &["s1"]);
             sync_skill_to_tool_internal(&store, "s1", "agent_a").unwrap();
             // The library moves on; A's copy is now stale but unedited.
-            fs::write(PathBuf::from(&skill.central_path).join("unique.txt"), "v2").unwrap();
-            skill.content_hash = Some("h2".to_string());
+            fs::write(library.join("unique.txt"), "v2").unwrap();
+            skill.content_hash = hash();
             store.upsert_skill(&skill).unwrap();
 
             let run = || {

@@ -62,7 +62,7 @@ afterEach(async () => {
 it("reports a removed upstream without an already-up-to-date toast", async () => {
   vi.mocked(api.updateSkill).mockResolvedValue({
     skill: { ...fixture.skill, update_status: "source_gone" } as ManagedSkill,
-    content_changed: false, pending_removals: [], removal_approval: null,
+    content_changed: false, pending_removals: [], removal_approval: null, kept_copies: [],
   });
   await act(async () => root.render(<MySkills />));
   const refresh = container.querySelector<HTMLButtonElement>('[data-action="refresh"]');
@@ -73,4 +73,14 @@ it("reports a removed upstream without an already-up-to-date toast", async () =>
   expect(toast.info).not.toHaveBeenCalledWith("mySkills.updateActions.alreadyUpToDate");
   expect(toast.success).not.toHaveBeenCalled();
   expect(fixture.refresh).toHaveBeenCalled();
+});
+it("says when an edited agent copy stayed on the old version", async () => {
+  vi.mocked(api.updateSkill).mockResolvedValue({
+    skill: fixture.skill as ManagedSkill,
+    content_changed: true, pending_removals: [], removal_approval: null, kept_copies: ["/agent/gone"],
+  });
+  await act(async () => root.render(<MySkills />));
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-action="refresh"]')!.click());
+  expect(toast.success).toHaveBeenCalledWith("mySkills.updateActions.updated");
+  expect(toast.warning).toHaveBeenCalledWith("mySkills.keptCopies");
 });
