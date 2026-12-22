@@ -2075,6 +2075,31 @@ pub fn plan_project_undeploy(
     Ok(plan)
 }
 
+/// The planned removals in a folder that installed agents outside `agents`
+/// read as well, and who they are.
+pub fn project_removals_shared_with_others(
+    store: &SkillStore,
+    plan: &[ProjectRemovalTarget],
+    agents: &[String],
+) -> Vec<(String, Vec<String>)> {
+    let installed: Vec<String> = tool_adapters::all_tool_adapters(store)
+        .into_iter()
+        .filter(|adapter| adapter.is_installed())
+        .map(|adapter| adapter.key)
+        .collect();
+    plan.iter()
+        .filter_map(|target| {
+            let others: Vec<String> = target
+                .shared_by
+                .iter()
+                .filter(|key| installed.contains(key) && !agents.contains(key))
+                .cloned()
+                .collect();
+            (!others.is_empty()).then(|| (target.path.clone(), others))
+        })
+        .collect()
+}
+
 /// The refusal for removals that could lose content. `None` when all are safe.
 pub fn project_removal_conflicts(plan: &[ProjectRemovalTarget]) -> Option<AppError> {
     let conflicts: Vec<TargetConflictDetail> = plan

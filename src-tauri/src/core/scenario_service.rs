@@ -369,6 +369,108 @@ pub fn refuse_edited_copies(
     Err(AppError::target_conflict(summary, conflicts))
 }
 
+/// A deployment in a folder that agents outside the undeploy use too.
+pub struct SharedFolder {
+    pub path: String,
+    /// Everyone else who loses the skill with this folder.
+    pub others: Vec<String>,
+    /// Those of them with a record there, which has to go with the folder.
+    pub recorded: Vec<String>,
+}
+
+/// The folders an undeploy of `skill_ids × tool_keys` cannot take from these
+/// agents alone. Disabled agents count: they still read their folder.
+pub fn shared_folders(
+    store: &SkillStore,
+    skill_ids: &[String],
+    tool_keys: &[String],
+) -> Result<Vec<SharedFolder>, AppError> {
+    let rows = store.get_all_targets().map_err(AppError::db)?;
+    let agents: Vec<_> = tool_adapters::all_tool_adapters(store)
+        .into_iter()
+        .filter(|adapter| adapter.is_installed())
+        .collect();
+    let mut memo = HashMap::new();
+    let mut folders: Vec<SharedFolder> = Vec::new();
+    for row in &rows {
+        if !skill_ids.contains(&row.skill_id)
+            || !tool_keys.contains(&row.tool)
+            || folders.iter().any(|folder| folder.path == row.target_path)
+            || std::fs::symlink_metadata(&row.target_path).is_err()
+        {
+            continue;
+        }
+        let place = ownership_key(Path::new(&row.target_path), &mut memo);
+        let readers = readers_of(&agents, &place);
+        let recorded: Vec<String> = rows
+            .iter()
+            .filter(|other| {
+                other.skill_id == row.skill_id
+                    && !tool_keys.contains(&other.tool)
+                    && ownership_key(Path::new(&other.target_path), &mut memo) == place
+            })
+            .map(|other| other.tool.clone())
+            .collect();
+        // This agent has moved away and another keeps the folder: only a
+        // record goes, nobody loses anything.
+        if !readers.contains(&row.tool) && !recorded.is_empty() {
+            continue;
+        }
+        let mut others = recorded.clone();
+        others.extend(readers.into_iter().filter(|key| !tool_keys.contains(key)));
+        others.sort();
+        others.dedup();
+        if !others.is_empty() {
+            folders.push(SharedFolder {
+                path: row.target_path.clone(),
+                others,
+                recorded,
+            });
+        }
+    }
+    Ok(folders)
+}
+
+/// The agents that find a skill at `place` (an `ownership_key`), in their own
+/// folder or in one they also scan (`~/.agents/skills`).
+fn readers_of(agents: &[tool_adapters::ToolAdapter], place: &Path) -> Vec<String> {
+    agents
+        .iter()
+        .filter(|agent| {
+            agent
+                .all_scan_dirs()
+                .iter()
+                .any(|root| in_reading_place(agent, &canonical_root(root), place))
+        })
+        .map(|agent| agent.key.clone())
+        .collect()
+}
+
+/// Refuse an undeploy that would take a skill from agents it does not name.
+/// `folders` are the paths and the other agents that read them. The
+/// `manage-skills` skill tells agents what to do about this reason.
+pub fn shared_folder_refusal(folders: Vec<(String, Vec<String>)>) -> AppError {
+    let conflicts: Vec<TargetConflictDetail> = folders
+        .into_iter()
+        .map(|(path, others)| TargetConflictDetail {
+            path,
+            reason: format!("is also read by {}", others.join(", ")),
+        })
+        .collect();
+    let summary = conflicts
+        .iter()
+        .map(|c| format!("{} {}", c.path, c.reason))
+        .collect::<Vec<_>>()
+        .join("; ");
+    AppError::target_conflict(
+        format!(
+            "Refusing to undeploy: other agents would lose the skill too. Nothing was changed. \
+             {summary}. Use --shared to remove it for all of them"
+        ),
+        conflicts,
+    )
+}
+
 /// The skill all of `rows` deploy, or `None` when they name several: such a
 /// path has no single library directory to be compared with.
 fn one_skill<'a>(rows: &[&'a SkillTargetRecord]) -> Option<&'a str> {
@@ -2209,6 +2311,26 @@ mod sync_desired_targets_tests {
     use crate::core::skill_store::{SkillRecord, SkillStore, SkillTargetRecord};
     use std::fs;
     use tempfile::tempdir;
+
+    /// Codex, Pi and others read `~/.agents/skills` besides their own folder,
+    /// so a skill removed there is gone for them too.
+    #[test]
+    fn an_agent_reads_the_folders_it_also_scans() {
+        let tmp = tempdir().unwrap();
+        let shared = tmp.path().join("shared");
+        fs::create_dir_all(&shared).unwrap();
+        let mut agents = tool_adapters::default_tool_adapters();
+        agents.retain(|agent| ["codex", "claude_code"].contains(&agent.key.as_str()));
+        for agent in &mut agents {
+            agent.override_skills_dir =
+                Some(tmp.path().join(&agent.key).to_string_lossy().to_string());
+            if !agent.additional_scan_dirs.is_empty() {
+                agent.additional_scan_dirs = vec![shared.to_string_lossy().to_string()];
+            }
+        }
+        let place = ownership_key(&shared.join("demo"), &mut HashMap::new());
+        assert_eq!(readers_of(&agents, &place), ["codex"]);
+    }
 
     /// Two adapters can point at the same skills directory — `amp` and
     /// `replit` both deploy to `~/.config/agents/skills`, and `kimi` did too
