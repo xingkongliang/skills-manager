@@ -3,7 +3,7 @@ import { act } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mount, cleanup } from "../test-utils/mount";
 import type { ManagedSkill } from "../lib/tauri";
-import { AppProvider } from "./AppContext";
+import { AppProvider, useApp } from "./AppContext";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -73,4 +73,29 @@ it("runs the startup skill update round once, not again after each file change",
   }
   expect(calls("get_projects")).toBeGreaterThan(3); // the refreshes did happen
   expect(calls("check_all_skill_updates")).toBe(1);
+});
+
+// They load side by side. One that worked used to clear the error of one that
+// had failed just before, and the empty library was then taken for a new user's.
+it("keeps a load error until that load works", async () => {
+  const respond = mocks.invoke.getMockImplementation()!;
+  let broken = true;
+  mocks.invoke.mockImplementation(async (cmd: string) => {
+    if (cmd === "get_managed_skills" && broken) throw new Error("locked");
+    if (cmd === "get_tool_status") await new Promise((resolve) => setTimeout(resolve, 100));
+    return respond(cmd);
+  });
+  const Probe = () => <p>{useApp().appError}</p>;
+  const node = mount(
+    <AppProvider>
+      <Probe />
+    </AppProvider>
+  );
+  await advance(300);
+  expect(node.querySelector("p")!.textContent).toBe("common.loadFailed");
+
+  broken = false;
+  act(() => mocks.listeners.get("app-files-changed")?.());
+  await advance(900);
+  expect(node.querySelector("p")!.textContent).toBe("");
 });

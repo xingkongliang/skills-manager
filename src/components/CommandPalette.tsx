@@ -35,6 +35,7 @@ export function CommandPalette() {
     presets,
     projects,
     openSkillDetailById,
+    closeSkillDetail,
   } = useApp();
 
   const [open, setOpen] = useState(false);
@@ -109,7 +110,10 @@ export function CommandPalette() {
           label: s.name,
           sublabel: s.description || `${s.skill_count} skills`,
           icon: <Icon className="h-3.5 w-3.5" />,
-          run: () => navigate(`/preset/${s.id}`),
+          run: () => {
+            closeSkillDetail();
+            navigate(`/preset/${s.id}`);
+          },
         };
       });
 
@@ -170,6 +174,7 @@ export function CommandPalette() {
     presets,
     projects,
     openSkillDetailById,
+    closeSkillDetail,
     navigate,
     t,
   ]);

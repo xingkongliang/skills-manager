@@ -29,7 +29,6 @@ interface AppState {
   refreshManagedSkills: () => Promise<void>;
   refreshProjects: () => Promise<void>;
   applyPresetToDefault: (id: string) => Promise<void>;
-  clearAppError: () => void;
   openHelp: () => void;
   closeHelp: () => void;
   openSkillDetailById: (skillId: string) => void;
@@ -49,7 +48,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [managedSkills, setManagedSkills] = useState<ManagedSkill[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
-  const [appError, setAppError] = useState<string | null>(null);
+  // What failed to load, by its text key. Each load clears only itself: they run
+  // side by side, and one that works says nothing about the others.
+  const [failedLoads, setFailedLoads] = useState<string[]>([]);
+  const appError = failedLoads.length > 0
+    ? i18n.t("common.loadFailed", { item: failedLoads.map((key) => i18n.t(key)).join(", ") })
+    : null;
   const [helpOpen, setHelpOpen] = useState(false);
   const [detailSkillId, setDetailSkillId] = useState<string | null>(null);
   const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null);
@@ -57,30 +61,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const appUpdateCheckedRef = useRef(false);
   const lastUpdateNotificationRef = useRef<string | null>(null);
 
-  const setTranslatedError = useCallback((key: string) => {
-    setAppError(i18n.t("common.loadFailed", { item: i18n.t(key) }));
+  const noteLoad = useCallback((key: string, ok: boolean) => {
+    setFailedLoads((failed) => {
+      if (failed.includes(key) !== ok) return failed;
+      return ok ? failed.filter((other) => other !== key) : [...failed, key];
+    });
   }, []);
 
   const refreshPresets = useCallback(async () => {
     try {
       setPresets(await api.getPresets());
-      setAppError(null);
+      noteLoad("common.presets", true);
     } catch (e) {
       console.error("Failed to load presets:", e);
-      setTranslatedError("common.presets");
+      noteLoad("common.presets", false);
     }
-  }, [setTranslatedError]);
+  }, [noteLoad]);
 
   const refreshTools = useCallback(async () => {
     try {
       const t = await api.getToolStatus();
       setTools(t);
-      setAppError(null);
+      noteLoad("common.agents", true);
     } catch (e) {
       console.error("Failed to load tools:", e);
-      setTranslatedError("common.agents");
+      noteLoad("common.agents", false);
     }
-  }, [setTranslatedError]);
+  }, [noteLoad]);
 
   const refreshProjects = useCallback(async () => {
     try {
@@ -95,14 +102,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     try {
       const skills = await api.getManagedSkills();
       setManagedSkills(skills);
-      setAppError(null);
+      noteLoad("common.skills", true);
     } catch (e) {
       console.error("Failed to load managed skills:", e);
-      setTranslatedError("common.skills");
+      noteLoad("common.skills", false);
     }
     // Managed skill changes affect project sync health badges
     refreshProjects();
-  }, [setTranslatedError, refreshProjects]);
+  }, [noteLoad, refreshProjects]);
 
   const refreshAppData = useCallback(async () => {
     setLoading(true);
@@ -394,7 +401,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
         refreshManagedSkills,
         refreshProjects,
         applyPresetToDefault: handleApplyPresetToDefault,
-        clearAppError: () => setAppError(null),
         openHelp: () => setHelpOpen(true),
         closeHelp: () => setHelpOpen(false),
         openSkillDetailById: (skillId: string) => setDetailSkillId(skillId),

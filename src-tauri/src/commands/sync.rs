@@ -314,32 +314,59 @@ mod tests {
     /// older than the copy: judged by that alone, the copy would look edited.
     #[test]
     fn a_leftover_record_neither_blocks_a_removal_nor_keeps_the_files() {
-        let tmp = tempdir().unwrap();
-        let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
-        let shared = tmp.path().join("shared-agent-skills");
-        fs::create_dir_all(&shared).unwrap();
-        configure_two_custom_tools_sharing_a_dir(&store, &shared);
-        let dir = write_skill_dir(&tmp.path().join("central"), "shared-skill", "content");
-        let mut skill = sample_skill("s1", "shared-skill", &dir);
-        skill.content_hash = Some(crate::core::content_hash::hash_directory(&dir).unwrap());
-        store.insert_skill(&skill).unwrap();
-        let both = ["agent_a".to_string(), "agent_b".to_string()];
-        scenario_service::add_skills_to_tools(&store, &["s1".to_string()], &both).unwrap();
+        for through_a_link in [false, cfg!(unix)] {
+            let tmp = tempdir().unwrap();
+            let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
+            let shared = tmp.path().join("real").join("skills");
+            fs::create_dir_all(&shared).unwrap();
+            let mut other = shared.clone();
+            if through_a_link {
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(tmp.path().join("real"), tmp.path().join("alias"))
+                    .unwrap();
+                other = tmp.path().join("alias").join("skills");
+            }
+            configure_custom_tools(&store, &[("agent_a", &shared), ("agent_b", &other)]);
+            let dir = write_skill_dir(&tmp.path().join("central"), "shared-skill", "content");
+            let mut skill = sample_skill("s1", "shared-skill", &dir);
+            skill.content_hash = Some(crate::core::content_hash::hash_directory(&dir).unwrap());
+            store.insert_skill(&skill).unwrap();
+            let both = ["agent_a".to_string(), "agent_b".to_string()];
+            scenario_service::add_skills_to_tools(&store, &["s1".to_string()], &both).unwrap();
 
-        let mut leftover = store
-            .get_targets_for_skill("s1")
+            let mut leftover = store
+                .get_targets_for_skill("s1")
+                .unwrap()
+                .into_iter()
+                .find(|row| row.tool == "agent_b")
+                .unwrap();
+            leftover.source_hash = Some("an older version".to_string());
+            store.insert_target(&leftover).unwrap();
+            fs::write(dir.join("unique.txt"), "a newer version").unwrap();
+            configure_custom_tools(&store, &[("agent_a", &shared)]);
+
+            remove_skill_from_tool(&store, "s1", "agent_a", false, &[]).unwrap();
+            assert!(!shared.join("shared-skill").exists());
+            assert!(store.get_targets_for_skill("s1").unwrap().is_empty());
+        }
+    }
+
+    /// A record that cannot be deleted keeps the deployment. That is no success.
+    #[test]
+    fn a_removal_whose_record_cannot_be_deleted_is_reported() {
+        let (tmp, store, target) = shared_dir_with_one_skill();
+        sync_skill_to_tool_internal(&store, "s1", "agent_a").unwrap();
+        rusqlite::Connection::open(tmp.path().join("test.db"))
             .unwrap()
-            .into_iter()
-            .find(|row| row.tool == "agent_b")
+            .execute_batch(
+                "CREATE TRIGGER keep BEFORE DELETE ON skill_targets
+                 BEGIN SELECT RAISE(ABORT, 'read-only'); END",
+            )
             .unwrap();
-        leftover.source_hash = Some("an older version".to_string());
-        store.insert_target(&leftover).unwrap();
-        fs::write(dir.join("unique.txt"), "a newer version").unwrap();
-        configure_custom_tools(&store, &[("agent_a", &shared)]);
 
-        remove_skill_from_tool(&store, "s1", "agent_a", false, &[]).unwrap();
-        assert!(!shared.join("shared-skill").exists());
-        assert!(store.get_targets_for_skill("s1").unwrap().is_empty());
+        assert!(undeploy(&store, "s1", "agent_a").is_err());
+        assert!(target.join("SKILL.md").is_file());
+        assert_eq!(recorded_tools(&store, "s1"), ["agent_a"]);
     }
 
     /// Contradictory rows for one path are ambiguous evidence, and a fix whose

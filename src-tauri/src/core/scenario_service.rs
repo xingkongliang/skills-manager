@@ -302,22 +302,23 @@ pub fn edited_copy_conflicts(
         .map(|t| ownership_key(Path::new(&t.target_path), &mut memo))
         .collect();
 
-    // Rows of one path decide together, as in `apply_remove`.
-    let mut by_path: Vec<(PathBuf, Vec<&SkillTargetRecord>)> = Vec::new();
+    // Rows of one place decide together, whatever path they name it by.
+    let mut by_place: Vec<(PathBuf, Vec<&SkillTargetRecord>)> = Vec::new();
     for row in &doomed {
-        let path = PathBuf::from(&row.target_path);
-        match by_path.iter_mut().find(|(p, _)| *p == path) {
+        let place = ownership_key(Path::new(&row.target_path), &mut memo);
+        match by_place.iter_mut().find(|(p, _)| *p == place) {
             Some((_, rows)) => rows.push(row),
-            None => by_path.push((path, vec![row])),
+            None => by_place.push((place, vec![row])),
         }
     }
 
     let mut conflicts = Vec::new();
-    for (path, rows) in by_path {
+    for (place, rows) in by_place {
+        let path = PathBuf::from(&rows[0].target_path);
         // Conflicting records keep the object anyway, and only a copy can
         // hold edits.
         if rows.iter().any(|row| row.mode != "copy")
-            || still_used.contains(&ownership_key(&path, &mut memo))
+            || still_used.contains(&place)
         {
             continue;
         }
@@ -2213,11 +2214,14 @@ fn apply_remove(
     // afterwards keeps the survivor set honest if any delete failed. Reading
     // must not fail open — treating a DB error as "nothing survives" would
     // authorize removing a path another tool is still using.
+    // A record that stays keeps its files below, and the call ends in its error.
+    let mut result = Ok(());
     for SkillTargetRecord { skill_id, tool, .. } in &to_delete {
         if let Err(e) = store.delete_target(skill_id, tool) {
             log::warn!(
                 "apply_skills_to_tools(Remove): failed to delete target record for skill {skill_id} / {tool}: {e}"
             );
+            result = Err(AppError::db(e));
         }
     }
 
@@ -2239,7 +2243,7 @@ fn apply_remove(
                 "apply_skills_to_tools(Remove): cannot verify remaining references ({e}); \
                  leaving every affected path on disk"
             );
-            return Ok(());
+            return result;
         }
     };
 
@@ -2328,7 +2332,7 @@ fn apply_remove(
         "apply_skills_to_tools(Remove): pairs={} fs_removed={removed} preserved={preserved}",
         to_delete.len(),
     );
-    Ok(())
+    result
 }
 
 #[cfg(test)]

@@ -1567,7 +1567,7 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
             const enabledInPreset = viewedPreset
               ? skill.preset_ids.includes(viewedPreset.id)
               : false;
-            // The library shows whether a skill is deployed at all, a preset's
+            // The library shows whether a skill is deployed globally, a preset's
             // page whether it is part of the preset.
             const lit = viewedPreset ? enabledInPreset : skill.targets.length > 0;
             const dotTitle = t(
