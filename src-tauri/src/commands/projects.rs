@@ -2002,6 +2002,8 @@ pub fn plan_project_undeploy(
         if !skill_ids.contains(&matched.id) {
             continue;
         }
+        // Here, so that a dry run says it and nothing else is removed first.
+        refuse_library_dir(Path::new(&variant.path))?;
         let sync_status = classify_sync_status(variant, Some(matched));
         plan.push(ProjectRemovalTarget {
             skill_id: matched.id.clone(),
@@ -3205,6 +3207,8 @@ mod project_plan_tests {
 
         assert_eq!(conflict_paths(&err).len(), 1);
         assert!(Path::new(&demo.central_path).join("SKILL.md").is_file());
+        let plan = plan_project_undeploy(&fx.store, &fx.project_id, &ids(&[&demo]), &[]);
+        assert_eq!(conflict_paths(&plan.unwrap_err()).len(), 1, "a dry run says so too");
     }
 
     /// A directory the scanner does not recognize as a skill (no SKILL.md)
