@@ -81,5 +81,9 @@ it("offers what is missing from a repository installed from before", async () =>
   expect(names().map((input) => input.value)).toEqual(["beta", "beta-two", "alpha"]);
   await press("install.gitPreview.selectAll"); // leaves out alpha, which is installed
   expect(node.innerHTML).not.toContain("secret");
-  expect(await imported()).toEqual(["beta", "beta-two"]);
+  const ticks = () => Array.from(node.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'), (box) => box.checked);
+  expect(ticks()).toEqual([true, true, false]);
+  await act(async () => node.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[2].click());
+  await press("install.gitPreview.selectAll"); // and leaves alone what was ticked by hand
+  expect(await imported()).toEqual(["beta", "beta-two", "alpha"]);
 });

@@ -759,7 +759,9 @@ export function InstallSkills() {
    */
   const selectShownGitSkills = (selected: boolean) => {
     const shown = new Set(filteredGitSelections.map((s) => s.rel_path));
-    setGitSelections((prev) => prev.map((s) => (shown.has(s.rel_path) ? { ...s, selected: selected && !s.installed } : s)));
+    setGitSelections((prev) =>
+      prev.map((s) => (shown.has(s.rel_path) && !(selected && s.installed) ? { ...s, selected } : s))
+    );
   };
   const gitSelectedCount = gitSelections.filter((s) => s.selected).length;
 
