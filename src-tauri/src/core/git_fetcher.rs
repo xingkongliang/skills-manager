@@ -1263,7 +1263,8 @@ fn skill_dirs_in_tree(repo: &Repository, root: &git2::Tree) -> Vec<String> {
         }
     }
     let mut found = Vec::new();
-    if is_skill(root) {
+    // For the root itself `find_skill_dir` also takes a symlink.
+    if skill_metadata::SKILL_DIR_MARKERS.iter().any(|marker| root.get_name(marker).is_some()) {
         return found;
     }
     for container in ["skills", "skill"] {

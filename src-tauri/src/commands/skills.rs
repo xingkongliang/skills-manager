@@ -2502,7 +2502,8 @@ pub fn update_git_skill_internal(
 
 /// An update that no check came before moves the installed revision to `head`,
 /// and later checks have nothing left to compare it with. So look for new skills
-/// first, unless a skill of this repository already knows that head.
+/// first, unless a skill of this repository already knows that head: one more
+/// fetch per head, not per skill, when all of them are updated in a row.
 fn note_before_update(
     store: &SkillStore,
     skill: &SkillRecord,
@@ -5444,7 +5445,15 @@ mod tests {
         commit_file(&dir, "readme.md", "y");
 
         check_skill_update_internal(&repo.store, "a", true, None).unwrap();
+        assert!(new_repo_skills::new_repo_skills(&repo.store).unwrap().is_empty());
 
+        // At the root it does take a link, and then offers other paths.
+        std::os::unix::fs::symlink("skills/a/SKILL.md", dir.join("SKILL.md")).unwrap();
+        git_in(&dir, &["add", "."]);
+        fs::create_dir_all(dir.join("skills/new")).unwrap();
+        commit_file(&dir, "skills/new/SKILL.md", "---\nname: new\n---\n");
+        repo.store.update_skill_source_revision("a", &first).unwrap();
+        check_skill_update_internal(&repo.store, "a", true, None).unwrap();
         assert!(new_repo_skills::new_repo_skills(&repo.store).unwrap().is_empty());
     }
 

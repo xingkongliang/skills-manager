@@ -12,6 +12,7 @@ use super::skills::{git_source_from_skill, GitSkillSource};
 use crate::core::{
     error::AppError,
     git_fetcher::SubtreeComparison,
+    repo_lock::RepoLock,
     skill_store::{SkillRecord, SkillStore},
 };
 
@@ -126,6 +127,8 @@ pub fn for_skill<'a>(new: &'a [NewRepoSkills], skill: &SkillRecord) -> &'a [Stri
 
 /// `paths` are the ones the user was shown: a check may have noted more since.
 pub(super) fn dismiss(store: &SkillStore, url: &str, paths: &[String]) -> Result<(), AppError> {
+    // Checks write the same setting under this lock.
+    let _lock = RepoLock::acquire_foreground("dismiss new skills").map_err(AppError::db)?;
     let mut noted = read(store)?;
     if let Some(known) = noted.get_mut(url) {
         for path in paths {
