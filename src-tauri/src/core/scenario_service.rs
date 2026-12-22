@@ -372,9 +372,11 @@ pub fn refuse_edited_copies(
 /// A deployment in a folder that agents outside the undeploy use too.
 pub struct SharedFolder {
     pub path: String,
-    /// Everyone else who loses the skill with this folder.
+    /// The others that read it now, so would lose the skill with it.
+    pub readers: Vec<String>,
+    /// `readers`, and those that only have a record there.
     pub others: Vec<String>,
-    /// Those of them with a record there, which has to go with the folder.
+    /// The records of others there, which have to go with the folder.
     pub recorded: Vec<SkillTargetRecord>,
 }
 
@@ -427,13 +429,16 @@ pub fn shared_folders(
         if !concerned {
             continue;
         }
+        let readers: Vec<String> =
+            readers.into_iter().filter(|key| !tool_keys.contains(key)).collect();
         let mut others: Vec<String> = recorded.iter().map(|other| other.tool.clone()).collect();
-        others.extend(readers.into_iter().filter(|key| !tool_keys.contains(key)));
+        others.extend(readers.iter().cloned());
         others.sort();
         others.dedup();
         if !others.is_empty() {
             folders.push(SharedFolder {
                 path: row.target_path.clone(),
+                readers,
                 others,
                 recorded,
             });
