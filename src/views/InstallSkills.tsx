@@ -31,10 +31,11 @@ import * as api from "../lib/tauri";
 import type { ScanResult, SkillsShSkill, BatchImportResult, GitPreviewResult } from "../lib/tauri";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { useSearchParams, useNavigate } from "react-router-dom";
+import { useLocation, useSearchParams, useNavigate } from "react-router-dom";
 import { listen } from "@tauri-apps/api/event";
 import { StatusBanner } from "../components/StatusBanner";
 import { getErrorMessage, getErrorKind } from "../lib/error";
+import { previewSelections, type GitPreviewSelection } from "../lib/gitPreview";
 
 const MARKET_PAGE_SIZE = 24;
 const MARKET_SEARCH_STEP = 60;
@@ -67,7 +68,7 @@ export function InstallSkills() {
   const [gitCancelKey, setGitCancelKey] = useState<string | null>(null);
   const [gitPreview, setGitPreview] = useState<GitPreviewResult | null>(null);
   const [gitPreviewRepoUrl, setGitPreviewRepoUrl] = useState<string | null>(null);
-  const [gitSelections, setGitSelections] = useState<{ rel_path: string; name: string; description: string | null; selected: boolean }[]>([]);
+  const [gitSelections, setGitSelections] = useState<GitPreviewSelection[]>([]);
   const [gitConfirmLoading, setGitConfirmLoading] = useState(false);
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
   const [scanLoading, setScanLoading] = useState(false);
@@ -472,10 +473,16 @@ export function InstallSkills() {
     });
   };
 
-  const handleGitPreview = async () => {
-    if (!gitUrl.trim()) return;
+  const left = useRef(false);
+  useEffect(() => {
+    left.current = false;
+    return () => { left.current = true; };
+  }, []);
+
+  /** `only`: tick just these directories (see `previewSelections`). */
+  const previewRepo = async (url: string, only?: string[]) => {
+    if (!url) return;
     setGitLoading(true);
-    const url = gitUrl.trim();
     setGitCancelKey(url);
 
     const toastId = toast.loading(t("install.toast.cloning"));
@@ -497,14 +504,14 @@ export function InstallSkills() {
       );
       const preview = await api.previewGitInstall(url);
       toast.dismiss(toastId);
+      if (left.current) {
+        // Nobody will see it, so nobody would discard its checkout.
+        api.cancelGitPreview(preview.temp_dir).catch(() => {});
+        return;
+      }
       setGitPreview(preview);
       setGitPreviewRepoUrl(url);
-      setGitSelections(preview.skills.map((s) => ({
-        rel_path: s.rel_path,
-        name: s.name,
-        description: s.description,
-        selected: true,
-      })));
+      setGitSelections(previewSelections(preview.skills, only));
     } catch (error: unknown) {
       if (getErrorKind(error) === "cancelled") {
         toast.info(t("install.toast.cancelled"), { id: toastId });
@@ -517,6 +524,22 @@ export function InstallSkills() {
       unlisten?.();
     }
   };
+
+  const handleGitPreview = () => previewRepo(gitUrl.trim());
+
+  // Opened from the library's notice about a repository's new skills.
+  const location = useLocation();
+  const previewedFor = useRef<string | null>(null);
+  useEffect(() => {
+    const request = (location.state as { gitPreview?: api.NewRepoSkills } | null)?.gitPreview;
+    if (!request || previewedFor.current === location.key) return;
+    previewedFor.current = location.key;
+    // Going back to this entry later must not clone again.
+    navigate("/install?tab=git", { replace: true });
+    setGitUrl(request.url);
+    void previewRepo(request.url, request.paths);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location]);
 
   const handleGitPreviewClose = () => {
     if (gitConfirmLoading) return;

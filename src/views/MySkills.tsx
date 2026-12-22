@@ -40,6 +40,7 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { TagRenameDialog } from "../components/TagRenameDialog";
 import { SkillDetailPanel } from "../components/SkillDetailPanel";
 import { MultiSelectToolbar } from "../components/MultiSelectToolbar";
+import { NewRepoSkillsNotice } from "../components/NewRepoSkillsNotice";
 import { BatchTagDialog } from "../components/BatchTagDialog";
 import { BatchSyncAgentDialog } from "../components/BatchSyncAgentDialog";
 import { SyncDots } from "../components/SyncDots";
@@ -1230,6 +1231,8 @@ export function MySkills() {
         </h1>
 
       </div>
+
+      <NewRepoSkillsNotice library={skills} />
 
       <div className="app-toolbar">
         <div className="flex flex-1 items-center gap-3">

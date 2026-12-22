@@ -172,6 +172,8 @@ Background checks and automatic updates skip these skills. `skills update --all`
 
 `check` is the dry-run partner of `update`. A skill installed from a local folder is compared with that folder, not with any Git remote: `update_available` means the folder changed since it was imported, and `source_missing` means the folder is gone. This check always runs; the cache that spares Git remotes a round-trip within an hour (bypass it with `--force`) does not apply to it. Website skills have nothing to compare against and come back `skipped: true`.
 
+`check` also notices when a Git repository has gained skills since: every report of a skill from that repository then carries `new_in_repo`, their directories relative to the repository root (omitted when empty). Nothing is installed. Tell the user the names, and install the ones they pick as after `MULTIPLE_SKILLS_FOUND` above. A skill stays listed until it is installed, dismissed in the app, or gone from the repository.
+
 **An update replaces the skill's directory wholesale**, so anything written inside it that the new version does not have would be destroyed. When the CLI detects that, it applies nothing and reports the paths instead:
 
 ```jsonc

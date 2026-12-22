@@ -34,6 +34,7 @@ vi.mock("../context/AppContext", () => {
 });
 vi.mock("../hooks/useSkillViewMode", () => ({ useSkillViewMode: () => ["list", vi.fn(), false, vi.fn()] }));
 vi.mock("../lib/tauri", () => ({
+  getNewRepoSkills: vi.fn().mockResolvedValue([]),
   getAllTags: vi.fn(async () => []),
   gitBackupPendingConflicts: vi.fn(async () => []),
   getSettings: vi.fn(async () => null),

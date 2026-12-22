@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, anyhow, bail};
 use app_lib::commands::{
-    git_backup as git_cmd, presets as preset_cmd, projects as project_cmd, skills as cmd,
+    git_backup as git_cmd, new_repo_skills, presets as preset_cmd, projects as project_cmd, skills as cmd,
     tools as tool_cmd,
 };
 use app_lib::core::{
@@ -709,6 +709,9 @@ struct CheckReport {
     update_status: String,
     last_check_error: Option<String>,
     skipped: bool,
+    /// Skill directories the repository has added since, not in the library.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    new_in_repo: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2443,6 +2446,7 @@ fn run_check(
                 update_status: skill.update_status.clone(),
                 last_check_error: skill.last_check_error.clone(),
                 skipped: true,
+                new_in_repo: Vec::new(),
             });
             continue;
         }
@@ -2458,6 +2462,7 @@ fn run_check(
                     update_status: dto.update_status,
                     last_check_error: dto.last_check_error,
                     skipped: false,
+                    new_in_repo: Vec::new(),
                 },
                 Err(e) => CheckReport {
                     skill_id: skill.id.clone(),
@@ -2466,11 +2471,18 @@ fn run_check(
                     update_status: "error".to_string(),
                     last_check_error: Some(e.message.clone()),
                     skipped: false,
+                    new_in_repo: Vec::new(),
                 },
             };
         reports.push(report);
     }
 
+    let new = new_repo_skills::new_repo_skills(store).map_err(map_app_err)?;
+    for report in &mut reports {
+        if let Some(skill) = store.get_skill_by_id(&report.skill_id)? {
+            report.new_in_repo = new_repo_skills::for_skill(&new, &skill).to_vec();
+        }
+    }
     Ok(reports)
 }
 

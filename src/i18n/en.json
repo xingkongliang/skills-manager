@@ -445,6 +445,11 @@
     "notShownCount": "({{count}} not shown)",
     "selectHint": "Click skills to select",
     "batchUpdate": "Update {{count}}",
+    "newRepoSkills": {
+      "message": "{{repo}} added {{count}} Skill(s): {{names}}",
+      "choose": "Choose…",
+      "dismiss": "Dismiss"
+    },
     "batchUpdated": "{{count}} skills refreshed",
     "batchSourceGone": "{{count}} skills removed upstream; local copies kept",
     "batchAlreadyUpToDate": "{{count}} skills already up to date",
