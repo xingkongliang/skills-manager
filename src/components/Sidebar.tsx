@@ -249,123 +249,123 @@ export function Sidebar() {
         <div className="px-2.5 flex-1 overflow-y-auto scrollbar-hide min-h-0">
 
           {/* ── Global workspace ── */}
-            <div className="mb-1.5 px-2.5 flex items-center gap-1">
-              <button
-                onClick={() => setGlobalWorkspaceOpen((v) => !v)}
-                className="flex min-w-0 flex-1 items-center gap-1 text-left outline-none"
-              >
-                {globalWorkspaceOpen
-                  ? <ChevronDown className="h-3 w-3 shrink-0 text-faint" />
-                  : <ChevronRight className="h-3 w-3 shrink-0 text-faint" />}
-                <span className="truncate text-[12px] font-semibold tracking-[0.01em] text-muted whitespace-nowrap">
-                  {t("sidebar.globalWorkspace")}
-                </span>
-              </button>
-            </div>
-            {globalWorkspaceOpen && (
-              <>
-                {/* Pinned overview item */}
-                {(() => {
-                  const isActive = location.pathname === "/global-workspace";
-                  return (
-                    <Link
-                      to="/global-workspace"
-                      className={cn(
-                        "mb-0.5 flex items-center gap-2 px-2.5 py-[7px] rounded-md text-[14px] leading-5 transition-colors outline-none",
-                        isActive
-                          ? "bg-surface-active font-medium text-primary"
-                          : "text-tertiary hover:text-secondary hover:bg-surface-hover"
-                      )}
-                    >
-                      <span className={cn(
-                        "flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[4px] border",
-                        isActive
-                          ? "border-accent/30 bg-accent/10 text-accent"
-                          : "border-border bg-surface text-muted"
-                      )}>
-                        <Globe className="h-3 w-3" />
-                      </span>
-                      <span className="flex-1 truncate">{t("globalWorkspace.allAgents")}</span>
-                    </Link>
-                  );
-                })()}
-                {orderedTools.length === 0 ? (
-                  <p className="px-5 py-1.5 text-[12px] text-faint">{t("globalWorkspace.noAgents")}</p>
-                ) : (
-                  <DragDropContext onDragEnd={handleToolDragEnd}>
-                    <Droppable droppableId="global-workspace-tools">
-                      {(droppableProvided) => (
-                        <div
-                          className="space-y-0.5"
-                          ref={droppableProvided.innerRef}
-                          {...droppableProvided.droppableProps}
-                        >
-                          {orderedTools.map((tool, index) => {
-                            const skillCount = globalSkillsByAgent[tool.key] ?? 0;
-                            const isActive = location.pathname === `/global-workspace/${tool.key}`;
-                            return (
-                              <Draggable key={tool.key} draggableId={tool.key} index={index}>
-                                {(provided) => (
-                                  <div
-                                    ref={provided.innerRef}
-                                    {...provided.draggableProps}
+          <div className="mb-1.5 px-2.5 flex items-center gap-1">
+            <button
+              onClick={() => setGlobalWorkspaceOpen((v) => !v)}
+              className="flex min-w-0 flex-1 items-center gap-1 text-left outline-none"
+            >
+              {globalWorkspaceOpen
+                ? <ChevronDown className="h-3 w-3 shrink-0 text-faint" />
+                : <ChevronRight className="h-3 w-3 shrink-0 text-faint" />}
+              <span className="truncate text-[12px] font-semibold tracking-[0.01em] text-muted whitespace-nowrap">
+                {t("sidebar.globalWorkspace")}
+              </span>
+            </button>
+          </div>
+          {globalWorkspaceOpen && (
+            <>
+              {/* Pinned overview item */}
+              {(() => {
+                const isActive = location.pathname === "/global-workspace";
+                return (
+                  <Link
+                    to="/global-workspace"
+                    className={cn(
+                      "mb-0.5 flex items-center gap-2 px-2.5 py-[7px] rounded-md text-[14px] leading-5 transition-colors outline-none",
+                      isActive
+                        ? "bg-surface-active font-medium text-primary"
+                        : "text-tertiary hover:text-secondary hover:bg-surface-hover"
+                    )}
+                  >
+                    <span className={cn(
+                      "flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[4px] border",
+                      isActive
+                        ? "border-accent/30 bg-accent/10 text-accent"
+                        : "border-border bg-surface text-muted"
+                    )}>
+                      <Globe className="h-3 w-3" />
+                    </span>
+                    <span className="flex-1 truncate">{t("globalWorkspace.allAgents")}</span>
+                  </Link>
+                );
+              })()}
+              {orderedTools.length === 0 ? (
+                <p className="px-5 py-1.5 text-[12px] text-faint">{t("globalWorkspace.noAgents")}</p>
+              ) : (
+                <DragDropContext onDragEnd={handleToolDragEnd}>
+                  <Droppable droppableId="global-workspace-tools">
+                    {(droppableProvided) => (
+                      <div
+                        className="space-y-0.5"
+                        ref={droppableProvided.innerRef}
+                        {...droppableProvided.droppableProps}
+                      >
+                        {orderedTools.map((tool, index) => {
+                          const skillCount = globalSkillsByAgent[tool.key] ?? 0;
+                          const isActive = location.pathname === `/global-workspace/${tool.key}`;
+                          return (
+                            <Draggable key={tool.key} draggableId={tool.key} index={index}>
+                              {(provided) => (
+                                <div
+                                  ref={provided.innerRef}
+                                  {...provided.draggableProps}
+                                  className={cn(
+                                    "group relative flex items-center rounded-md transition-colors",
+                                    isActive ? "bg-surface-active" : "hover:bg-surface-hover"
+                                  )}
+                                >
+                                  <button
+                                    onClick={() => navigate(`/global-workspace/${tool.key}`)}
                                     className={cn(
-                                      "group relative flex items-center rounded-md transition-colors",
-                                      isActive ? "bg-surface-active" : "hover:bg-surface-hover"
+                                      "flex min-w-0 flex-1 items-center gap-2 px-2.5 py-[7px] text-left text-[14px] leading-5 outline-none",
+                                      isActive ? "font-medium text-primary" : "text-tertiary group-hover:text-secondary"
                                     )}
                                   >
-                                    <button
-                                      onClick={() => navigate(`/global-workspace/${tool.key}`)}
+                                    <AgentIcon
+                                      agentKey={tool.key}
+                                      iconOverride={tool.icon}
+                                      displayName={tool.display_name}
                                       className={cn(
-                                        "flex min-w-0 flex-1 items-center gap-2 px-2.5 py-[7px] text-left text-[14px] leading-5 outline-none",
-                                        isActive ? "font-medium text-primary" : "text-tertiary group-hover:text-secondary"
+                                        "h-[20px] w-[20px] rounded-[4px] border transition-colors",
+                                        isActive ? "border-accent/30 bg-accent/10" : "group-hover:border-border"
                                       )}
+                                    />
+                                    <span className="flex-1 truncate">{tool.display_name}</span>
+                                    <span className="ml-auto flex h-[18px] w-[32px] shrink-0 items-center justify-end group-hover:hidden">
+                                      {skillCount > 0 && (
+                                        <span className={cn(
+                                          "min-w-[18px] rounded-full px-1.5 text-center text-[12px] font-medium leading-[18px] tabular-nums",
+                                          isActive ? "bg-accent-bg text-accent-light" : "bg-surface-hover text-muted"
+                                        )}>
+                                          {skillCount}
+                                        </span>
+                                      )}
+                                    </span>
+                                  </button>
+                                  <div className={cn(
+                                    "absolute right-1 flex items-center rounded-md invisible opacity-0 transition-opacity group-hover:visible group-hover:opacity-100",
+                                    isActive ? "bg-surface-active" : "bg-surface-hover"
+                                  )}>
+                                    <div
+                                      {...provided.dragHandleProps}
+                                      className="rounded-md p-1 text-faint cursor-grab active:cursor-grabbing"
                                     >
-                                      <AgentIcon
-                                        agentKey={tool.key}
-                                        iconOverride={tool.icon}
-                                        displayName={tool.display_name}
-                                        className={cn(
-                                          "h-[20px] w-[20px] rounded-[4px] border transition-colors",
-                                          isActive ? "border-accent/30 bg-accent/10" : "group-hover:border-border"
-                                        )}
-                                      />
-                                      <span className="flex-1 truncate">{tool.display_name}</span>
-                                      <span className="ml-auto flex h-[18px] w-[32px] shrink-0 items-center justify-end group-hover:hidden">
-                                        {skillCount > 0 && (
-                                          <span className={cn(
-                                            "min-w-[18px] rounded-full px-1.5 text-center text-[12px] font-medium leading-[18px] tabular-nums",
-                                            isActive ? "bg-accent-bg text-accent-light" : "bg-surface-hover text-muted"
-                                          )}>
-                                            {skillCount}
-                                          </span>
-                                        )}
-                                      </span>
-                                    </button>
-                                    <div className={cn(
-                                      "absolute right-1 flex items-center rounded-md invisible opacity-0 transition-opacity group-hover:visible group-hover:opacity-100",
-                                      isActive ? "bg-surface-active" : "bg-surface-hover"
-                                    )}>
-                                      <div
-                                        {...provided.dragHandleProps}
-                                        className="rounded-md p-1 text-faint cursor-grab active:cursor-grabbing"
-                                      >
-                                        <GripVertical className="h-3 w-3" />
-                                      </div>
+                                      <GripVertical className="h-3 w-3" />
                                     </div>
                                   </div>
-                                )}
-                              </Draggable>
-                            );
-                          })}
-                          {droppableProvided.placeholder}
-                        </div>
-                      )}
-                    </Droppable>
-                  </DragDropContext>
-                )}
-              </>
-            )}
+                                </div>
+                              )}
+                            </Draggable>
+                          );
+                        })}
+                        {droppableProvided.placeholder}
+                      </div>
+                    )}
+                  </Droppable>
+                </DragDropContext>
+              )}
+            </>
+          )}
 
           {/* Divider */}
           <div className="mx-0.5 mt-3.5 mb-2.5 border-t border-border-subtle" />
