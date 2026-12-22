@@ -163,6 +163,23 @@ describe("PresetBar", () => {
     expect(messages.success).toHaveBeenCalledOnce();
   });
 
+  it("retries for the agents it was for, not for those shown by then", async () => {
+    const forCodex = vi.fn().mockRejectedValue({
+      kind: "target_conflict", message: "Refusing to deploy",
+      details: { conflicts: [{ path: "/fixture/agent/design", reason: "is not a managed deployment" }] },
+    });
+    props.onAddPreset = forCodex;
+    await render();
+    await clickPreset();
+
+    const forOthers = vi.fn().mockResolvedValue([]);
+    props = { ...props, agentKeys: ["openclaw"], onAddPreset: forOthers };
+    await render();
+    await answer("common.retry");
+    expect(forCodex).toHaveBeenCalledTimes(2);
+    expect(forOthers).not.toHaveBeenCalled();
+  });
+
   it("reports what could not be written next to what was", async () => {
     vi.mocked(props.onAddPreset).mockResolvedValue(["disk full"]);
     await render();

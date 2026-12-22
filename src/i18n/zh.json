@@ -36,7 +36,7 @@
       },
       "global": {
         "title": "全局工作区",
-        "description": "每个 Agent 都有自己的页面，列出其全局目录里的所有 Skills（包括不是通过 Skills Manager 安装的），与 Agent 实际看到的内容保持一致。点击 + 添加 Skills 从中央库挑选，并通过内嵌的 Agent 标签选择目标；也可通过「全部 Agents」总览跨所有已安装 Agent 统一管理。仅存在于某个 Agent 目录的 Skills 可直接在卡片上删除。"
+        "description": "每个 Agent 都有自己的页面，列出其全局目录里的所有 Skills（包括不是通过 Skills Manager 安装的），与 Agent 实际看到的内容保持一致。点击 + 添加 Skills 从中央库挑选，并通过内嵌的 Agent 标签选择目标；也可以在「全部 Agents」总览里把一个 Preset 一次加给多个 Agent。仅存在于某个 Agent 目录的 Skills 可直接在卡片上删除。"
       },
       "projects": {
         "title": "项目工作区",
@@ -226,7 +226,7 @@
     "restore": "连接并恢复",
     "restoring": "正在恢复…",
     "restoreSuccess": "备份已恢复，技能已就绪。",
-    "hint": "之后随时可以在侧边栏的「备份」页连接或恢复备份。"
+    "hint": "之后随时可以从「设置」打开备份页，连接或恢复备份。"
   },
   "mySkills": {
     "title": "技能库",
