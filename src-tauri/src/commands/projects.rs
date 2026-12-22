@@ -1811,8 +1811,22 @@ pub fn plan_project_deploy(
                 .chain(disabled_path)
                 .find(|path| std::fs::symlink_metadata(path).is_ok());
 
+            // The project may keep this very skill in a subfolder; a second copy
+            // at the top would load twice.
+            let nested = variants.iter().find(|v| {
+                v.agent == group.key
+                    && find_best_center_match(v, &all_managed).is_some_and(|m| m.id == skill.id)
+            });
+
             let (state, sync_status, path) = match occupied {
-                None => (ProjectDeployState::Create, None, enabled_path),
+                None => match nested {
+                    Some(variant) => (
+                        ProjectDeployState::AlreadyDeployed,
+                        Some(classify_sync_status(variant, Some(&skill))),
+                        PathBuf::from(&variant.path),
+                    ),
+                    None => (ProjectDeployState::Create, None, enabled_path),
+                },
                 Some(path) => {
                     let variant = find_variant(&variants, &group.key, &dir_name);
                     let matched = variant.and_then(|v| find_best_center_match(v, &all_managed));
@@ -3083,6 +3097,12 @@ mod project_plan_tests {
         add().unwrap();
         assert!(root.join("alpha/SKILL.md").is_file() && root.join("beta/SKILL.md").is_file());
         add().unwrap();
+
+        // Kept in a subfolder, it is there: no second copy at the top.
+        fs::create_dir_all(root.join("group")).unwrap();
+        fs::rename(root.join("beta"), root.join("group/beta")).unwrap();
+        add().unwrap();
+        assert!(!root.join("beta").exists());
 
         // Two members with one folder name are not "something in the way".
         library_skill(&fx, "twin", "other/gamma", "# Other");

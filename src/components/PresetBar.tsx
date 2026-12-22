@@ -22,14 +22,18 @@ export interface PresetBarProps {
   /** Names of other agents reading the same folders: they get the skills too. */
   alsoAffects?: string[];
   /** Asked after the bar's own question; resolving false cancels. */
-  confirmRemove?: (pairs: { skill: ManagedSkill; agentKey: string }[]) => Promise<boolean>;
+  confirmRemove?: (pairs: SkillAgentPair[]) => Promise<boolean>;
   /** Whether the status badge counts agent copies or logical skills. */
   statusMode?: PresetStatusMode;
 }
 
+type SkillAgentPair = { skill: ManagedSkill; agentKey: string };
+
 /** What the bar asks or tells before it goes on. */
 type Question =
-  | { kind: "shared" | "remove"; preset: Preset }
+  | { kind: "shared"; preset: Preset }
+  // The pairs as asked about: a refresh must not add to what is removed.
+  | { kind: "remove"; preset: Preset; pairs: SkillAgentPair[] }
   | { kind: "blocked"; preset: Preset; paths: string[] };
 
 export function PresetBar({
@@ -109,8 +113,7 @@ export function PresetBar({
     else void handleActivate(preset);
   };
 
-  const handleDeactivate = useCallback(async (preset: Preset) => {
-    const pairs = pairsOf(preset, true);
+  const handleDeactivate = useCallback(async (preset: Preset, pairs: SkillAgentPair[]) => {
     // Busy before asking, so a second click cannot start another removal.
     setLoadingKey(`${preset.id}-remove`);
     try {
@@ -139,13 +142,13 @@ export function PresetBar({
     } finally {
       setLoadingKey(null);
     }
-  }, [confirmRemove, onComplete, onRemoveSkill, pairsOf, t]);
+  }, [confirmRemove, onComplete, onRemoveSkill, t]);
 
   if (visiblePresets.length === 0) return null;
 
   const busy = loadingKey !== null;
   const removing = question?.kind === "remove"
-    ? [...new Set(pairsOf(question.preset, true).map(({ skill }) => skill.name))]
+    ? [...new Map(question.pairs.map(({ skill }) => [skill.id, skill.name])).values()]
     : [];
 
   return (
@@ -191,7 +194,7 @@ export function PresetBar({
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => { if (!busy) setQuestion({ kind: "remove", preset }); }}
+                  onClick={() => { if (!busy) setQuestion({ kind: "remove", preset, pairs: pairsOf(preset, true) }); }}
                   title={t("presetActions.removePreset", { name: preset.name })}
                   aria-label={t("presetActions.removePreset", { name: preset.name })}
                   className="rounded-md p-1 text-muted transition-colors hover:bg-surface-hover hover:text-secondary disabled:opacity-50"
@@ -211,7 +214,7 @@ export function PresetBar({
             agents: alsoAffects.join(", "),
             count: removing.length,
           })}
-          details={question.kind === "blocked" ? question.paths.map(compactHomePath) : removing}
+          details={question.kind === "blocked" ? question.paths.map(compactHomePath) : [...new Set(removing)]}
           tone={question.kind === "remove" ? "danger" : "warning"}
           confirmLabel={t(
             question.kind === "blocked"
@@ -224,7 +227,7 @@ export function PresetBar({
           // a retry that is blocked again asks a new question, which must stay.
           onClose={() => setQuestion((current) => (current === question ? null : current))}
           onConfirm={async () => {
-            if (question.kind === "remove") void handleDeactivate(question.preset);
+            if (question.kind === "remove") void handleDeactivate(question.preset, question.pairs);
             else void handleActivate(question.preset);
           }}
         />

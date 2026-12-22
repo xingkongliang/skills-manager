@@ -11,6 +11,7 @@ use crate::core::{
     skill_store::{ScenarioRecord, SkillStore},
     sync_metadata,
     timing::should_log_first_or_slow,
+    tool_adapters,
 };
 
 fn refresh_tray_menu_best_effort(app: &tauri::AppHandle) {
@@ -424,6 +425,14 @@ fn add_preset_to_agents_internal(
     let skill_ids = store
         .get_skill_ids_for_scenario(preset_id)
         .map_err(AppError::db)?;
+    // The batch skips such an agent, which the app would take for "added": the
+    // page can be older than a change in the settings.
+    let usable = tool_adapters::enabled_installed_adapters(store);
+    if let Some(agent) = agents.iter().find(|key| !usable.iter().any(|a| a.key == **key)) {
+        return Err(AppError::invalid_input(format!(
+            "Agent is disabled or not installed: {agent}"
+        )));
+    }
     let written = scenario_service::add_skills_to_tools(store, &skill_ids, agents)?;
     for (skill_id, agent, outcome) in &written {
         log_sync_outcome(store, "enable", skill_id, agent, outcome.as_ref());
@@ -580,6 +589,12 @@ mod tests {
 
         assert!(add().unwrap().is_empty());
         assert_eq!(store.list_audit(None).unwrap().len(), 2, "nothing was missing");
+
+        // Disabled since the page was opened: an error, not "added".
+        let mut disabled = crate::core::tool_service::get_disabled_tools(store);
+        disabled.push("test_agent".to_string());
+        crate::core::tool_service::set_disabled_tools(store, &disabled).unwrap();
+        assert!(add().unwrap_err().message.contains("test_agent"));
     }
 
     /// The batch only logged a write that failed and reported success.

@@ -110,6 +110,16 @@ describe("PresetBar", () => {
     expect(props.onComplete).toHaveBeenCalledOnce();
   });
 
+  it("removes only what it asked about, whatever a refresh adds meanwhile", async () => {
+    props.existsInWorkspace = (skill) => skill.id === "design";
+    await render();
+    await act(async () => removeButton()!.click());
+    props.existsInWorkspace = () => true;
+    await render();
+    await answer("presetActions.removeMatching");
+    expect(props.onRemoveSkill).toHaveBeenCalledExactlyOnceWith(skills[0], "codex");
+  });
+
   it("has nothing to remove for a preset that is not there", async () => {
     await render();
     expect(removeButton()).toBeNull();
