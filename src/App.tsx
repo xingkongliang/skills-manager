@@ -9,6 +9,7 @@ import { WhatsNewOnUpdate } from "./components/WhatsNewDialog";
 import { Layout } from "./components/Layout";
 import { Home } from "./views/Home";
 import { MySkills } from "./views/MySkills";
+import { PresetView } from "./views/PresetView";
 import { WorkspaceView } from "./views/WorkspaceView";
 import { InstallSkills } from "./views/InstallSkills";
 import { Settings } from "./views/Settings";
@@ -41,6 +42,7 @@ function App() {
             <Route element={<Layout />}>
               <Route path="/" element={<Home />} />
               <Route path="/my-skills" element={<MySkills />} />
+              <Route path="/preset/:presetId" element={<PresetView />} />
               <Route path="/global-workspace" element={<WorkspaceView />} />
               <Route path="/global-workspace/:agentKey" element={<WorkspaceView />} />
               <Route path="/install" element={<InstallSkills />} />

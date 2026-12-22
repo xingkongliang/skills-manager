@@ -34,9 +34,8 @@ export function CommandPalette() {
     managedSkills,
     presets,
     projects,
-    viewedPreset,
-    setViewedPresetId,
     openSkillDetailById,
+    closeSkillDetail,
   } = useApp();
 
   const [open, setOpen] = useState(false);
@@ -112,12 +111,8 @@ export function CommandPalette() {
           sublabel: s.description || `${s.skill_count} skills`,
           icon: <Icon className="h-3.5 w-3.5" />,
           run: () => {
-            if (viewedPreset?.id !== s.id) {
-              setViewedPresetId(s.id);
-            }
-            if (!window.location.pathname.endsWith("/my-skills")) {
-              navigate("/my-skills");
-            }
+            closeSkillDetail();
+            navigate(`/preset/${s.id}`);
           },
         };
       });
@@ -178,9 +173,8 @@ export function CommandPalette() {
     managedSkills,
     presets,
     projects,
-    viewedPreset?.id,
-    setViewedPresetId,
     openSkillDetailById,
+    closeSkillDetail,
     navigate,
     t,
   ]);

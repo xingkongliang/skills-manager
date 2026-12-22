@@ -278,7 +278,6 @@
     "confirmSyncTitle": "Confirmar alcance de sincronización",
     "confirmUnsyncMessage": "Quitar \"{{name}}\" de estos {{count}} agentes sincronizados.",
     "confirmUnsyncTitle": "Confirmar alcance de eliminación de sincronización",
-    "currentPresetFallback": "Preset actual",
     "defaultLocationMissing": "Falta la ubicación predeterminada",
     "delete": "Eliminar skill",
     "deleteConfirm": "¿Eliminar el skill \"{{name}}\" permanentemente? Esto elimina sus archivos de la biblioteca central, enlaces de preset y destinos sincronizados en agentes.",

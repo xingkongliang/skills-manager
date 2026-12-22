@@ -56,10 +56,12 @@ import * as api from "../lib/tauri";
 import { getTagColor, pruneStaleTagFilters, UNTAGGED_FILTER } from "../lib/skillTags";
 import type {
   ManagedSkill,
+  Preset,
   ToolInfo,
   GitBackupStatus,
 } from "../lib/tauri";
 import { getErrorMessage } from "../lib/error";
+import { getPresetIconOption } from "../lib/presetIcons";
 import { normalizeSkillSearch, skillSearchMatches } from "../lib/skillSearch";
 import { countHiddenSelected, hiddenSelectionTexts } from "../lib/selectionVisibility";
 import { buildSkillRows, renderedSkillIds, type SkillListRow } from "../lib/skillRows";
@@ -156,11 +158,12 @@ function centralDirName(skill: ManagedSkill) {
   return skill.central_path.split(/[\\/]/).filter(Boolean).pop() || skill.name;
 }
 
-export function MySkills() {
+/** The library, or with `preset` the page to edit that preset. */
+export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | null }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const {
-    viewedPreset,
+    presets,
     tools,
     managedSkills: skills,
     refreshPresets,
@@ -216,9 +219,7 @@ export function MySkills() {
 
   const [presetSkillOrder, setPresetSkillOrder] = useState<string[]>([]);
 
-  const viewedPresetName = viewedPreset?.name || t("mySkills.currentPresetFallback");
-
-  // Fetch sort order whenever active preset changes
+  // Fetch sort order whenever the preset changes
   useEffect(() => {
     if (!viewedPreset) {
       setPresetSkillOrder([]);
@@ -1225,20 +1226,33 @@ export function MySkills() {
     return null;
   };
 
+  const PresetIcon = viewedPreset && getPresetIconOption(viewedPreset).icon;
+
   return (
     <div className="app-page">
       <div className="app-page-header pr-2 pb-1 flex items-center justify-between gap-3">
-        <h1 className="app-page-title flex items-center gap-2">
-          {t("mySkills.title")}
-          <span className="app-badge">
-            {skills.length}
-          </span>
-        </h1>
-
+        <div className="min-w-0">
+          <h1 className="app-page-title flex items-center gap-2">
+            {PresetIcon && <PresetIcon className="h-5 w-5 shrink-0 text-accent" />}
+            <span className="truncate">{viewedPreset ? viewedPreset.name : t("mySkills.title")}</span>
+            <span className="app-badge">
+              {viewedPreset ? viewedPreset.skill_count : skills.length}
+            </span>
+          </h1>
+          {viewedPreset && (
+            <p className="app-page-subtitle">
+              {viewedPreset.description || t("mySkills.presetHint")}
+            </p>
+          )}
+        </div>
       </div>
 
-      <AgentControlSetupCard />
-      <NewRepoSkillsNotice library={skills} />
+      {!viewedPreset && (
+        <>
+          <AgentControlSetupCard />
+          <NewRepoSkillsNotice library={skills} />
+        </>
+      )}
 
       <div className="app-toolbar">
         <div className="flex flex-1 items-center gap-3">
@@ -1256,62 +1270,67 @@ export function MySkills() {
             />
           </div>
 
-          <div className="app-segmented app-toolbar-segmented shrink-0">
-            {(["all", "enabled", "available"] as const).map((mode) => (
-              <button
-                key={mode}
-                onClick={() => setFilterMode(mode)}
-                className={cn(
-                  "app-segmented-button",
-                  filterMode === mode && "app-segmented-button-active"
-                )}
-              >
-                {t(`mySkills.filters.${mode}`)}
-              </button>
-            ))}
-          </div>
-
+          {viewedPreset && (
+            <div className="app-segmented app-toolbar-segmented shrink-0">
+              {(["all", "enabled", "available"] as const).map((mode) => (
+                <button
+                  key={mode}
+                  onClick={() => setFilterMode(mode)}
+                  className={cn(
+                    "app-segmented-button",
+                    filterMode === mode && "app-segmented-button-active"
+                  )}
+                >
+                  {t(`mySkills.filters.${mode}`)}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Keep all library actions in one toolbar so they wrap together. */}
         <div className="flex items-center gap-3">
           <div className="app-segmented app-toolbar-segmented shrink-0">
-            {(() => {
-              const mode = getGitToolbarMode();
-              const meta = getGitStatusMeta(mode);
-              const Icon = meta.icon;
-              return (
+            {!viewedPreset && (
+              <>
+                {(() => {
+                  const mode = getGitToolbarMode();
+                  const meta = getGitStatusMeta(mode);
+                  const Icon = meta.icon;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => navigate("/backup")}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-md px-3 py-2 text-[13px] font-medium transition-colors hover:bg-surface-hover hover:text-secondary",
+                        meta.className
+                      )}
+                      title={t("sidebar.backup")}
+                    >
+                      <Icon className={cn("h-3.5 w-3.5", meta.iconClassName)} />
+                      {meta.label}
+                    </button>
+                  );
+                })()}
                 <button
-                  type="button"
-                  onClick={() => navigate("/backup")}
-                  className={cn(
-                    "inline-flex items-center gap-1 rounded-md px-3 py-2 text-[13px] font-medium transition-colors hover:bg-surface-hover hover:text-secondary",
-                    meta.className
-                  )}
-                  title={t("sidebar.backup")}
+                  onClick={handleCheckAllUpdates}
+                  disabled={checkingAll}
+                  className="ml-2 mr-2 inline-flex items-center gap-1 rounded-md border-l border-border-subtle pl-4 pr-3 py-2 text-[13px] font-medium text-muted transition-colors hover:bg-surface-hover hover:text-secondary disabled:opacity-50"
                 >
-                  <Icon className={cn("h-3.5 w-3.5", meta.iconClassName)} />
-                  {meta.label}
+                  <RefreshCw className={cn("h-3.5 w-3.5", checkingAll && "animate-spin")} />
+                  {t("mySkills.updateActions.checkAll")}
                 </button>
-              );
-            })()}
-            <button
-              onClick={handleCheckAllUpdates}
-              disabled={checkingAll}
-              className="ml-2 mr-2 inline-flex items-center gap-1 rounded-md border-l border-border-subtle pl-4 pr-3 py-2 text-[13px] font-medium text-muted transition-colors hover:bg-surface-hover hover:text-secondary disabled:opacity-50"
-            >
-              <RefreshCw className={cn("h-3.5 w-3.5", checkingAll && "animate-spin")} />
-              {t("mySkills.updateActions.checkAll")}
-            </button>
-            <button
-              onClick={handleUpdateAvailableSkills}
-              disabled={batchUpdating || availableUpdateCount === 0}
-              className="mr-2 inline-flex items-center gap-1 rounded-md px-3 py-2 text-[13px] font-medium text-accent-light transition-colors hover:bg-accent-bg disabled:opacity-50"
-            >
-              <RotateCcw className={cn("h-3.5 w-3.5", batchUpdating && "animate-spin")} />
-              {t("mySkills.updateActions.updateAvailable", { count: availableUpdateCount })}
-            </button>
-            <span aria-hidden="true" className="mx-1 h-5 w-px shrink-0 self-center bg-border-subtle" />
+                <button
+                  onClick={handleUpdateAvailableSkills}
+                  disabled={batchUpdating || availableUpdateCount === 0}
+                  className="mr-2 inline-flex items-center gap-1 rounded-md px-3 py-2 text-[13px] font-medium text-accent-light transition-colors hover:bg-accent-bg disabled:opacity-50"
+                >
+                  <RotateCcw className={cn("h-3.5 w-3.5", batchUpdating && "animate-spin")} />
+                  {t("mySkills.updateActions.updateAvailable", { count: availableUpdateCount })}
+                </button>
+                <span aria-hidden="true" className="mx-1 h-5 w-px shrink-0 self-center bg-border-subtle" />
+              </>
+            )}
             <button
               onClick={() => setViewMode("grid")}
               className={cn(
@@ -1548,6 +1567,18 @@ export function MySkills() {
             const enabledInPreset = viewedPreset
               ? skill.preset_ids.includes(viewedPreset.id)
               : false;
+            // The library shows whether a skill is deployed globally, a preset's
+            // page whether it is part of the preset.
+            const lit = viewedPreset ? enabledInPreset : skill.targets.length > 0;
+            const dotTitle = t(
+              viewedPreset
+                ? enabledInPreset ? "mySkills.enabledButton" : "mySkills.notInPreset"
+                : lit ? "mySkills.deployed" : "mySkills.notDeployed"
+            );
+            const presetNames = presets
+              .filter((preset) => skill.preset_ids.includes(preset.id))
+              .map((preset) => preset.name)
+              .join(", ");
             const badge = statusBadge(skill);
             const hasUpdate =
               skill.update_status === "update_available" && canRefresh(skill);
@@ -1602,11 +1633,11 @@ export function MySkills() {
                             className={cn(
                               "h-2 w-2 rounded-full transition-opacity",
                               canDrag && "group-hover:opacity-0",
-                              enabledInPreset
+                              lit
                                 ? "bg-accent-light shadow-[0_0_0_3px_var(--color-accent-bg)]"
                                 : "bg-surface-active"
                             )}
-                            title={enabledInPreset ? t("mySkills.enabledButton") : t("mySkills.notInPreset")}
+                            title={dotTitle}
                           />
                           {dragHandle}
                         </>
@@ -1642,12 +1673,13 @@ export function MySkills() {
                           )}
                           actions={skillMenuActions(skill)}
                         />
-                        <ToggleSwitch
-                          checked={enabledInPreset}
-                          disabled={!viewedPreset}
-                          onChange={() => handleTogglePreset(skill)}
-                          title={enabledInPreset ? t("mySkills.enabledButton") : t("mySkills.enable")}
-                        />
+                        {viewedPreset && (
+                          <ToggleSwitch
+                            checked={enabledInPreset}
+                            onChange={() => handleTogglePreset(skill)}
+                            title={enabledInPreset ? t("mySkills.enabledButton") : t("mySkills.enable")}
+                          />
+                        )}
                       </>
                     )}
                   </div>
@@ -1728,11 +1760,14 @@ export function MySkills() {
                         {sourceIcon(skill.source_type)}
                         {sourceTypeLabel(skill)}
                       </span>
-                      {enabledInPreset && (
+                      {presetNames && (
                         <>
                           <span className="text-faint">·</span>
-                          <span className="truncate text-[12px] font-medium text-amber-600 dark:text-amber-400/80">
-                            {viewedPresetName}
+                          <span
+                            className="truncate text-[12px] font-medium text-amber-600 dark:text-amber-400/80"
+                            title={presetNames}
+                          >
+                            {presetNames}
                           </span>
                         </>
                       )}
@@ -1792,11 +1827,11 @@ export function MySkills() {
                         className={cn(
                           "h-2 w-2 rounded-full transition-opacity",
                           canDrag && "group-hover:opacity-0",
-                          enabledInPreset
+                          lit
                             ? "bg-accent-light shadow-[0_0_0_3px_var(--color-accent-bg)]"
                             : "bg-surface-active"
                         )}
-                        title={enabledInPreset ? t("mySkills.enabledButton") : t("mySkills.notInPreset")}
+                        title={dotTitle}
                       />
                       {dragHandle}
                     </>
@@ -1874,9 +1909,12 @@ export function MySkills() {
                     {sourceIcon(skill.source_type)}
                     {sourceTypeLabel(skill)}
                   </span>
-                  {enabledInPreset && (
-                    <span className="text-[13px] font-medium text-amber-600 dark:text-amber-400/80">
-                      {viewedPresetName}
+                  {presetNames && (
+                    <span
+                      className="max-w-[160px] truncate text-[13px] font-medium text-amber-600 dark:text-amber-400/80"
+                      title={presetNames}
+                    >
+                      {presetNames}
                     </span>
                   )}
                 </div>
@@ -1913,12 +1951,13 @@ export function MySkills() {
                       )}
                       actions={skillMenuActions(skill)}
                     />
-                    <ToggleSwitch
-                      checked={enabledInPreset}
-                      disabled={!viewedPreset}
-                      onChange={() => handleTogglePreset(skill)}
-                      title={enabledInPreset ? t("mySkills.enabledButton") : t("mySkills.enable")}
-                    />
+                    {viewedPreset && (
+                      <ToggleSwitch
+                        checked={enabledInPreset}
+                        onChange={() => handleTogglePreset(skill)}
+                        title={enabledInPreset ? t("mySkills.enabledButton") : t("mySkills.enable")}
+                      />
+                    )}
                   </div>
                 )}
               </div>
@@ -1940,7 +1979,7 @@ export function MySkills() {
         onToggleTool={selectedSkill ? (toolKey, enabled) => { void handleToggleSkillTarget(selectedSkill, toolKey, enabled); } : undefined}
         projects={projects}
         onProjectsChanged={refreshProjects}
-        viewedPresetName={viewedPreset ? viewedPresetName : null}
+        viewedPresetName={viewedPreset?.name ?? null}
         inViewedPreset={Boolean(viewedPreset && selectedSkill?.preset_ids.includes(viewedPreset.id))}
         onTogglePreset={selectedSkill && viewedPreset ? () => { void handleTogglePreset(selectedSkill); } : undefined}
         menuActions={selectedSkill ? skillMenuActions(selectedSkill) : undefined}
