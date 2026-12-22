@@ -52,6 +52,16 @@ async function key(element: HTMLElement, code: string) {
   });
 }
 
+/** jsdom has no layout; dragging needs one: a column of cards 100px tall. */
+function stackVertically(wrappers: HTMLElement[]) {
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    const index = wrappers.indexOf(this);
+    return { x: 0, y: Math.max(index, 0) * 100, top: Math.max(index, 0) * 100,
+      left: 0, right: 200, bottom: (Math.max(index, 0) + 1) * 100, width: 200, height: 100,
+      toJSON: () => ({}) };
+  });
+}
+
 describe.each(["grid", "list"] as const)("MySkills %s accessibility", (mode) => {
   it("keeps update and more buttons outside the sortable button role", async () => {
     const node = await render(mode);
@@ -99,12 +109,7 @@ describe.each(["grid", "list"] as const)("MySkills %s accessibility", (mode) => 
     const node = await render(mode);
     const handles = node.querySelectorAll<HTMLElement>('[title="mySkills.dragToReorder"]');
     const wrappers = Array.from(handles, (h) => h.closest(".app-panel")!.parentElement!);
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-      const index = wrappers.indexOf(this);
-      return { x: 0, y: Math.max(index, 0) * 100, top: Math.max(index, 0) * 100,
-        left: 0, right: 200, bottom: (Math.max(index, 0) + 1) * 100, width: 200, height: 100,
-        toJSON: () => ({}) };
-    });
+    stackVertically(wrappers);
     handles[0].focus();
     await key(handles[0], "Space");
     expect(handles[0].getAttribute("aria-pressed")).toBe("true");
@@ -155,6 +160,25 @@ describe("the order on a preset's page", () => {
 
     cleanup();
     expect(names(await render("list"))).toEqual(["alpha", "beta", "gamma"]);
+  });
+
+  it("drops a card on one that was just switched off", async () => {
+    // Shown as alpha, beta, gamma; beta is off but still in between.
+    membersOf(new Set(["alpha", "beta", "gamma"]));
+    mocks.invoke.mockImplementation(async (cmd: string) =>
+      cmd === "get_settings" || cmd === "git_backup_status" ? null
+        : cmd === "get_preset_skill_order" ? ["alpha", "beta", "gamma"] : []);
+    const node = await render("list");
+    await act(async () => { node.querySelectorAll<HTMLElement>('[role="switch"]')[1].click(); });
+    membersOf(new Set(["alpha", "gamma"]));
+    await render("list");
+    const handles = node.querySelectorAll<HTMLElement>('[title="mySkills.dragToReorder"]');
+    stackVertically(Array.from(handles, (h) => h.closest(".app-panel")!.parentElement!));
+    handles[2].focus();
+    await key(handles[2], "Space");
+    await key(handles[2], "ArrowUp"); // onto beta
+    await key(handles[2], "Space");
+    expect(mocks.invoke).toHaveBeenCalledWith("reorder_preset_skills", { presetId: "preset", skillIds: ["alpha", "gamma"] });
   });
 });
 

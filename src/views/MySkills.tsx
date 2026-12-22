@@ -485,15 +485,17 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
       const { active, over } = event;
       if (!over || active.id === over.id || !viewedPreset) return;
 
-      // Only reorder enabled skills (they are always at the front)
-      const enabledSkills = filtered.filter((s) => s.preset_ids.includes(viewedPreset.id));
-      const oldIndex = enabledSkills.findIndex((s) => s.id === active.id);
-      const newIndex = enabledSkills.findIndex((s) => s.id === over.id);
-      if (oldIndex === -1 || newIndex === -1) return;
+      // Only the preset's own skills have an order. One just switched off can
+      // still sit between them, so move first and leave it out after.
+      const inPreset = (s: ManagedSkill) => s.preset_ids.includes(viewedPreset.id);
+      const oldIndex = filtered.findIndex((s) => s.id === active.id);
+      const newIndex = filtered.findIndex((s) => s.id === over.id);
+      if (oldIndex === -1 || newIndex === -1 || !inPreset(filtered[oldIndex])) return;
 
-      const reordered = [...enabledSkills];
-      const [moved] = reordered.splice(oldIndex, 1);
-      reordered.splice(newIndex, 0, moved);
+      const moving = [...filtered];
+      const [moved] = moving.splice(oldIndex, 1);
+      moving.splice(newIndex, 0, moved);
+      const reordered = moving.filter(inPreset);
 
       // Optimistic update
       setPresetSkillOrder(reordered.map((s) => s.id));
