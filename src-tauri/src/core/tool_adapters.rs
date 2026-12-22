@@ -239,12 +239,15 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             project_relative_skills_dir: None,
         },
         ToolAdapter {
+            // OpenCode also reads `~/.agents/skills`, and the folder of that
+            // name in a project (https://opencode.ai/docs/skills/). Discovery
+            // only: deployments land in its own folder.
             key: "opencode".into(),
             display_name: "OpenCode".into(),
             relative_skills_dir: ".config/opencode/skills".into(),
             relative_detect_dir: ".config/opencode".into(),
             additional_detect_dirs: vec![],
-            additional_scan_dirs: vec![],
+            additional_scan_dirs: vec![".agents/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
