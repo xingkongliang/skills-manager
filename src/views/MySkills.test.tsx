@@ -114,3 +114,54 @@ describe.each(["grid", "list"] as const)("MySkills %s accessibility", (mode) => 
     expect(mocks.openDetail).not.toHaveBeenCalled();
   });
 });
+
+describe("the order on a preset's page", () => {
+  const names = (node: HTMLElement) =>
+    Array.from(node.querySelectorAll(".app-panel h3"), (h) => h.textContent);
+
+  /** alpha and gamma are in the preset, beta is not; switches take effect. */
+  function membersOf(ids: Set<string>) {
+    app.managedSkills = ["alpha", "beta", "gamma"].map((id) => ({
+      ...skills[0], id, name: id, preset_ids: ids.has(id) ? ["preset"] : [],
+    }));
+  }
+
+  afterEach(() => { app.managedSkills = skills; });
+
+  it("keeps every card where it is when a switch is used, until the page is opened again", async () => {
+    const members = new Set(["gamma", "alpha"]);
+    membersOf(members);
+    mocks.invoke.mockImplementation(async (cmd: string, args?: { skillId: string }) => {
+      if (cmd === "get_settings" || cmd === "git_backup_status") return null;
+      if (cmd === "get_preset_skill_order") return ["gamma", "alpha"].concat("beta").filter((id) => members.has(id));
+      if (cmd === "remove_skill_from_preset") members.delete(args!.skillId);
+      if (cmd === "add_skill_to_preset") members.add(args!.skillId);
+      membersOf(members);
+      return [];
+    });
+    const node = await render("list");
+    expect(names(node)).toEqual(["gamma", "alpha", "beta"]);
+
+    const flip = async (index: number) => {
+      await act(async () => { node.querySelectorAll<HTMLElement>('[role="switch"]')[index].click(); });
+      await render("list"); // the app's own refresh
+    };
+    await flip(0); // gamma leaves the preset
+    await flip(2); // beta joins it
+    expect([...members].sort()).toEqual(["alpha", "beta"]);
+    expect(names(node)).toEqual(["gamma", "alpha", "beta"]);
+    expect(Array.from(node.querySelectorAll('[role="switch"]'), (s) => s.getAttribute("aria-checked")))
+      .toEqual(["false", "true", "true"]);
+
+    cleanup();
+    expect(names(await render("list"))).toEqual(["alpha", "beta", "gamma"]);
+  });
+});
+
+it("shows the user's note in the list, with the description on hover", async () => {
+  app.managedSkills = [{ ...skills[0], note: "做前端时用" }, skills[1]];
+  const node = await render("list", <MySkills />);
+  app.managedSkills = skills;
+  const lines = node.querySelectorAll<HTMLElement>(".app-panel h3[title] + p");
+  expect(Array.from(lines, (p) => [p.textContent, p.title])).toEqual([["做前端时用", "alpha"], ["beta", ""]]);
+});
