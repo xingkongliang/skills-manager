@@ -603,6 +603,60 @@ pub(crate) fn live_records(
         .collect()
 }
 
+/// The records whose deployment is really there: the library's link (or, for a
+/// copy, a real directory) is on disk, where the agent reads it now. This is
+/// what "deployed" means to the user, so everything that shows or counts
+/// deployments asks here. Deciding what may be written or removed does not: a
+/// record left out here still protects its folder.
+///
+/// A disabled agent's deployments count, since its folder is unchanged. So do
+/// those of an agent that no longer exists (a removed custom agent), or nothing
+/// could offer to undeploy them. A target that cannot be inspected keeps its
+/// record's word: "could not look" is not "gone".
+pub fn deployed_records(
+    store: &SkillStore,
+    rows: Vec<SkillTargetRecord>,
+) -> Result<Vec<SkillTargetRecord>, AppError> {
+    let sources: HashMap<String, PathBuf> = store
+        .get_all_skills()
+        .map_err(AppError::db)?
+        .into_iter()
+        .map(|skill| (skill.id, PathBuf::from(skill.central_path)))
+        .collect();
+    let agents: HashMap<String, (tool_adapters::ToolAdapter, PathBuf)> =
+        tool_adapters::all_tool_adapters(store)
+            .into_iter()
+            .map(|adapter| {
+                let root = canonical_root(&adapter.skills_dir());
+                (adapter.key.clone(), (adapter, root))
+            })
+            .collect();
+    let mut memo = HashMap::new();
+    Ok(rows
+        .into_iter()
+        .filter(|row| {
+            let path = Path::new(&row.target_path);
+            let on_disk = match sync_engine::classify_target(
+                path,
+                sources.get(&row.skill_id).map(PathBuf::as_path),
+            ) {
+                Ok(sync_engine::TargetState::LinkToSource) => true,
+                Ok(sync_engine::TargetState::RealDir) => row.mode == "copy",
+                Ok(_) => false,
+                Err(e) => {
+                    log::warn!("Cannot check the deployment at {}: {e}", row.target_path);
+                    true
+                }
+            };
+            row.status == "ok"
+                && on_disk
+                && agents
+                    .get(&row.tool)
+                    .map_or(true, |(adapter, root)| agent_reads(adapter, root, path, &mut memo))
+        })
+        .collect())
+}
+
 /// Which `(skill, tool)` records name each directory, by `ownership_key`. Asked
 /// before an old deployment path is released: every record counts, not only
 /// the targets of this run (`skills sync --tool` filters those), and records

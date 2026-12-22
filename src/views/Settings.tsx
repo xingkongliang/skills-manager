@@ -220,7 +220,8 @@ export function Settings() {
     if (!editingPathKey || !editingPathValue.trim()) return;
     try {
       await api.setCustomToolPath(editingPathKey, editingPathValue.trim());
-      await refreshTools();
+      // What is deployed is judged by the folder the agent reads.
+      await Promise.all([refreshTools(), refreshManagedSkills()]);
       toast.success(t("settings.pathSaved"));
     } catch (e) {
       toast.error(String(e));
@@ -260,7 +261,8 @@ export function Settings() {
   const handleResetPath = async (key: string) => {
     try {
       await api.resetCustomToolPath(key);
-      await refreshTools();
+      // What is deployed is judged by the folder the agent reads.
+      await Promise.all([refreshTools(), refreshManagedSkills()]);
       toast.success(t("settings.pathReset"));
     } catch {
       toast.error(t("common.error"));

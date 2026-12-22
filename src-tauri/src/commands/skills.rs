@@ -374,7 +374,10 @@ pub async fn get_managed_skills(
     tauri::async_runtime::spawn_blocking(move || {
         let start = Instant::now();
         let skills = store.get_all_skills().map_err(AppError::db)?;
-        let all_targets = store.get_all_targets().map_err(AppError::db)?;
+        let all_targets = scenario_service::deployed_records(
+            &store,
+            store.get_all_targets().map_err(AppError::db)?,
+        )?;
         let tags_map = store.get_tags_map().map_err(AppError::db)?;
         let notes_map = store.get_notes_map().map_err(AppError::db)?;
         let count = skills.len();
@@ -401,7 +404,10 @@ pub async fn get_skills_for_preset(
         let skills = store
             .get_skills_for_scenario(&preset_id)
             .map_err(AppError::db)?;
-        let all_targets = store.get_all_targets().map_err(AppError::db)?;
+        let all_targets = scenario_service::deployed_records(
+            &store,
+            store.get_all_targets().map_err(AppError::db)?,
+        )?;
         let tags_map = store.get_tags_map().map_err(AppError::db)?;
         let notes_map = store.get_notes_map().map_err(AppError::db)?;
 
@@ -2361,10 +2367,13 @@ pub fn managed_skill_by_id(
         .get_skill_by_id(skill_id)
         .map_err(AppError::db)?
         .ok_or_else(|| AppError::not_found("Skill not found"))?;
-    let all_targets = store.get_all_targets().map_err(AppError::db)?;
+    let targets = scenario_service::deployed_records(
+        store,
+        store.get_targets_for_skill(skill_id).map_err(AppError::db)?,
+    )?;
     let tags_map = store.get_tags_map().map_err(AppError::db)?;
     let notes_map = store.get_notes_map().map_err(AppError::db)?;
-    Ok(managed_skill_to_dto(store, skill, &all_targets, &tags_map, &notes_map))
+    Ok(managed_skill_to_dto(store, skill, &targets, &tags_map, &notes_map))
 }
 
 /// Update an installed git-sourced skill.

@@ -164,6 +164,8 @@ fn collect_tray_menu_data(store: &core::skill_store::SkillStore) -> TrayMenuData
 
     let synced_pairs_set: HashSet<(String, String)> = store
         .get_all_targets()
+        .ok()
+        .and_then(|rows| core::scenario_service::deployed_records(store, rows).ok())
         .unwrap_or_default()
         .into_iter()
         .filter(|target| coding_set.contains(target.tool.as_str()))

@@ -1160,7 +1160,8 @@ fn run_skills(args: SkillsArgs, store: &SkillStore, json: bool) -> anyhow::Resul
 
 fn list_skills(store: &SkillStore) -> anyhow::Result<Vec<SkillSummary>> {
     let tags_map = store.get_tags_map()?;
-    let targets = store.get_all_targets()?;
+    let targets = scenario_service::deployed_records(store, store.get_all_targets()?)
+        .map_err(map_app_err)?;
     let scenarios = store.get_all_scenarios()?;
     let scenario_lookup: std::collections::HashMap<String, String> =
         scenarios.into_iter().map(|s| (s.id, s.name)).collect();
@@ -1174,7 +1175,7 @@ fn list_skills(store: &SkillStore) -> anyhow::Result<Vec<SkillSummary>> {
             .collect();
         let mut deployed_to: Vec<String> = targets
             .iter()
-            .filter(|target| target.skill_id == skill.id && target.status == "ok")
+            .filter(|target| target.skill_id == skill.id)
             .map(|target| target.tool.clone())
             .collect();
         deployed_to.sort();
@@ -1322,7 +1323,9 @@ fn skill_status(store: &SkillStore, reference: &str) -> anyhow::Result<SkillStat
         .into_iter()
         .find(|item| item.id == skill.id)
         .ok_or_else(|| anyhow!("skill summary missing"))?;
-    let targets = store.get_targets_for_skill(&skill.id)?;
+    let targets =
+        scenario_service::deployed_records(store, store.get_targets_for_skill(&skill.id)?)
+            .map_err(map_app_err)?;
     let mut agents: Vec<SkillAgentStatus> = tool_service::list_tool_info(store)
         .into_iter()
         .map(|agent| {
@@ -1332,7 +1335,7 @@ fn skill_status(store: &SkillStore, reference: &str) -> anyhow::Result<SkillStat
                 display_name: agent.display_name,
                 installed: agent.installed,
                 globally_enabled: agent.enabled,
-                deployed: target.is_some_and(|target| target.status == "ok"),
+                deployed: target.is_some(),
                 target_path: target.map(|target| target.target_path.clone()),
             }
         })
@@ -1348,7 +1351,7 @@ fn skill_status(store: &SkillStore, reference: &str) -> anyhow::Result<SkillStat
             display_name: target.tool.clone(),
             installed: false,
             globally_enabled: false,
-            deployed: target.status == "ok",
+            deployed: true,
             target_path: Some(target.target_path.clone()),
         });
     }
@@ -1388,23 +1391,30 @@ fn adapter_skills_roots(store: &SkillStore) -> std::collections::HashMap<String,
         .collect()
 }
 
-/// A recorded deployment a deploy leaves alone: healthy, in the mode the
-/// `sync_mode` setting asks for (#654), and under the agent's current skills
-/// directory. A built-in agent whose default directory moved still has rows at
-/// the old path, which the agent no longer reads (#718).
-fn target_is_current_for_deploy(
-    target: &app_lib::core::skill_store::SkillTargetRecord,
-    configured_mode: Option<&str>,
-    adapter_roots: &std::collections::HashMap<String, PathBuf>,
-) -> bool {
-    target.status == "ok"
-        && scenario_service::recorded_mode_satisfies(
-            &target.mode,
-            sync_engine::sync_mode_for_tool(&target.tool, configured_mode),
-        )
-        && adapter_roots.get(&target.tool).is_some_and(|root| {
-            scenario_service::is_skill_path_within_root(Path::new(&target.target_path), root)
-        })
+/// The recorded pairs this run leaves alone (deploy) or takes away (undeploy).
+/// A deploy leaves alone what is really there (`deployed_records`) in the mode
+/// the `sync_mode` setting asks for (#654): a folder deleted by hand, or left
+/// where the agent no longer reads it (#718), is written again and counted.
+fn existing_pairs(
+    store: &SkillStore,
+    records: &[app_lib::core::skill_store::SkillTargetRecord],
+    deploy: bool,
+) -> anyhow::Result<std::collections::HashSet<(String, String)>> {
+    let configured_mode = store.get_setting("sync_mode")?;
+    let mut records = records.to_vec();
+    if deploy {
+        records = scenario_service::deployed_records(store, records).map_err(map_app_err)?;
+        records.retain(|target| {
+            scenario_service::recorded_mode_satisfies(
+                &target.mode,
+                sync_engine::sync_mode_for_tool(&target.tool, configured_mode.as_deref()),
+            )
+        });
+    }
+    Ok(records
+        .into_iter()
+        .map(|target| (target.skill_id, target.tool))
+        .collect())
 }
 
 /// `force` only matters for an undeploy: it deletes copies that hold content
@@ -1432,19 +1442,7 @@ fn run_skill_deployment(
         select_agent_keys_for_removal(store, requested_agents, &skill_ids, &existing_targets)?
     };
     let pair_count = skills.len() * agent_keys.len();
-    // A deployed pair still changes when the deployment rewrites it: wrong
-    // mode (#654) or a path outside the agent's current directory (#718). It
-    // has to be counted and audited.
-    let configured_mode = store.get_setting("sync_mode")?;
-    let adapter_roots = adapter_skills_roots(store);
-    let existing: std::collections::HashSet<(String, String)> = existing_targets
-        .iter()
-        .filter(|target| {
-            !deploy
-                || target_is_current_for_deploy(target, configured_mode.as_deref(), &adapter_roots)
-        })
-        .map(|target| (target.skill_id.clone(), target.tool.clone()))
-        .collect();
+    let existing = existing_pairs(store, &existing_targets, deploy)?;
     let changed: std::collections::HashSet<(String, String)> = skills
         .iter()
         .flat_map(|skill| {
@@ -3224,9 +3222,10 @@ fn preset_status(
     let preset_info = preset_info_for(store, preset.clone())?;
     let skill_ids = store.get_skill_ids_for_scenario(&preset.id)?;
     let all_targets = store.get_all_targets()?;
-    let targets: std::collections::HashSet<(String, String)> = all_targets
+    let deployed_targets =
+        scenario_service::deployed_records(store, all_targets.clone()).map_err(map_app_err)?;
+    let targets: std::collections::HashSet<(String, String)> = deployed_targets
         .iter()
-        .filter(|target| target.status == "ok")
         .map(|target| (target.skill_id.clone(), target.tool.clone()))
         .collect();
     let infos = tool_service::list_tool_info(store);
@@ -3240,9 +3239,9 @@ fn preset_status(
             })
             .map(|agent| agent.key.clone())
             .collect();
-        for target in all_targets
+        for target in deployed_targets
             .iter()
-            .filter(|target| target.status == "ok" && skill_ids.contains(&target.skill_id))
+            .filter(|target| skill_ids.contains(&target.skill_id))
         {
             if !keys.contains(&target.tool) {
                 keys.push(target.tool.clone());
@@ -3314,16 +3313,7 @@ fn run_preset_deployment(
         bail!("no enabled, installed coding agents found");
     }
     let pair_count = skill_ids.len() * agent_keys.len();
-    let configured_mode = store.get_setting("sync_mode")?;
-    let adapter_roots = adapter_skills_roots(store);
-    let existing: std::collections::HashSet<(String, String)> = existing_targets
-        .iter()
-        .filter(|target| {
-            !deploy
-                || target_is_current_for_deploy(target, configured_mode.as_deref(), &adapter_roots)
-        })
-        .map(|target| (target.skill_id.clone(), target.tool.clone()))
-        .collect();
+    let existing = existing_pairs(store, &existing_targets, deploy)?;
     let changed: std::collections::HashSet<(String, String)> = skill_ids
         .iter()
         .flat_map(|skill_id| {
@@ -5014,6 +5004,42 @@ mod tests {
         assert_eq!(PathBuf::from(&targets[0].target_path), new_root.join("demo"));
 
         assert_eq!(deploy(false).changed_pairs, 0, "nothing left to do");
+    }
+
+    /// A folder deleted by hand was still listed as deployed, and deploying it
+    /// again wrote the files but reported no change.
+    #[test]
+    fn a_hand_deleted_deployment_is_reported_missing_and_redeployed() {
+        for mode in ["copy", "symlink"] {
+            let tmp = tempdir().unwrap();
+            let (store, root) = sync_mode_fixture(tmp.path(), mode);
+            let deploy = || {
+                run_skill_deployment(
+                    &store,
+                    &["demo".to_string()],
+                    &["test_agent".to_string()],
+                    true,
+                    false,
+                    false,
+                )
+                .unwrap()
+            };
+            let deployed_to = || {
+                let status = skill_status(&store, "demo").unwrap();
+                let agent = status.agents.iter().find(|a| a.key == "test_agent").unwrap();
+                assert_eq!(agent.deployed, !status.skill.deployed_to.is_empty());
+                status.skill.deployed_to
+            };
+            deploy();
+            assert_eq!(deployed_to(), ["test_agent"], "{mode}");
+
+            sync_engine::remove_target(&root.join("demo")).unwrap();
+            assert!(deployed_to().is_empty(), "{mode}");
+
+            assert_eq!(deploy().changed_pairs, 1, "{mode}");
+            assert!(root.join("demo/SKILL.md").is_file(), "{mode}");
+            assert_eq!(deployed_to(), ["test_agent"], "{mode}");
+        }
     }
 
     #[test]
