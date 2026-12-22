@@ -677,6 +677,15 @@ fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
         fs::create_dir_all(parent)?;
     }
     let bytes = canonical_json_bytes(value)?;
+    // Every change to one skill passes all of them through here. Writing the
+    // unchanged ones too costs two syncs each, and the watcher reports every
+    // write as a change to the library (#765). A link is replaced even so:
+    // reading the metadata back passes over links.
+    if fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+        && fs::read(path).is_ok_and(|current| current == bytes)
+    {
+        return Ok(());
+    }
     let tmp = path.with_extension(format!("json.tmp.{}", uuid::Uuid::now_v7()));
     {
         let mut file = fs::File::create(&tmp)?;
@@ -1130,6 +1139,54 @@ mod tests {
             .unwrap()
             .set_modified(at)
             .unwrap();
+    }
+
+    /// #765: one changed skill used to rewrite the file of every skill, and the
+    /// watcher reported each of them as a change to the library.
+    #[test]
+    fn only_a_changed_record_is_written_again() {
+        let repo = test_repo();
+        stamped_skill(&repo, "s1");
+        stamped_skill(&repo, "s2");
+        write_all_from_db(&repo.store).unwrap();
+        let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        let files: Vec<PathBuf> = WalkDir::new(metadata_dir())
+            .into_iter()
+            .flatten()
+            .filter(|entry| entry.file_type().is_file())
+            .map(|entry| entry.into_path())
+            .collect();
+        for file in &files {
+            set_mtime(file, long_ago);
+        }
+
+        repo.store
+            .set_tags_for_skill("s1", &["new".to_string()])
+            .unwrap();
+        write_all_from_db(&repo.store).unwrap();
+
+        let written: Vec<_> = files
+            .iter()
+            .filter(|file| fs::metadata(file).unwrap().modified().unwrap() != long_ago)
+            .map(|file| file.file_name().unwrap().to_str().unwrap())
+            .collect();
+        assert_eq!(written, ["s1.json"]);
+        assert!(files.len() > 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_record_is_replaced_by_a_file() {
+        let repo = test_repo();
+        stamped_skill(&repo, "s1");
+        write_all_from_db(&repo.store).unwrap();
+        let record = metadata_dir().join("skills").join("s1.json");
+        let elsewhere = repo._tmp.path().join("elsewhere.json");
+        fs::rename(&record, &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &record).unwrap();
+
+        write_all_from_db(&repo.store).unwrap();
+        assert!(fs::symlink_metadata(&record).unwrap().is_file());
     }
 
     /// #623: an unchanged skill is not read again on the next launch.

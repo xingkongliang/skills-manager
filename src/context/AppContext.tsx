@@ -1,17 +1,16 @@
 /* eslint-disable react-refresh/only-export-components */
-import { createContext, useContext, useState, useEffect, useCallback, useRef, type ReactNode } from "react";
+import { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { AppUpdateInfo, ManagedSkill, Project, Preset, ToolInfo } from "../lib/tauri";
 import * as api from "../lib/tauri";
 import i18n from "../i18n";
 import { warnKeptCopies } from "../lib/keptCopies";
+import { singleFlight } from "../lib/singleFlight";
 import { applyTextSize } from "../lib/textScale";
 import { toast } from "sonner";
 
 interface AppState {
   presets: Preset[];
-  /** Backend-tracked "last applied to default targets". Drives the "Applied to..." status, not the sidebar selection. */
-  /** Frontend-only "currently being viewed/edited" preset. Persisted to localStorage. UI selection. */
   tools: ToolInfo[];
   managedSkills: ManagedSkill[];
   projects: Project[];
@@ -68,7 +67,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const refreshPresets = useCallback(async () => {
+  const refreshPresets = useMemo(() => singleFlight(async () => {
     try {
       setPresets(await api.getPresets());
       noteLoad("common.presets", true);
@@ -76,9 +75,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       console.error("Failed to load presets:", e);
       noteLoad("common.presets", false);
     }
-  }, [noteLoad]);
+  }), [noteLoad]);
 
-  const refreshTools = useCallback(async () => {
+  const refreshTools = useMemo(() => singleFlight(async () => {
     try {
       const t = await api.getToolStatus();
       setTools(t);
@@ -87,18 +86,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       console.error("Failed to load tools:", e);
       noteLoad("common.agents", false);
     }
-  }, [noteLoad]);
+  }), [noteLoad]);
 
-  const refreshProjects = useCallback(async () => {
+  const refreshProjects = useMemo(() => singleFlight(async () => {
     try {
       const p = await api.getProjects();
       setProjects(p);
     } catch (e) {
       console.error("Failed to load projects:", e);
     }
-  }, []);
+  }), []);
 
-  const refreshManagedSkills = useCallback(async () => {
+  const loadSkills = useMemo(() => singleFlight(async () => {
     try {
       const skills = await api.getManagedSkills();
       setManagedSkills(skills);
@@ -107,15 +106,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
       console.error("Failed to load managed skills:", e);
       noteLoad("common.skills", false);
     }
+  }), [noteLoad]);
+
+  const refreshManagedSkills = useCallback(async () => {
+    await loadSkills();
     // Managed skill changes affect project sync health badges
     refreshProjects();
-  }, [noteLoad, refreshProjects]);
+  }, [loadSkills, refreshProjects]);
 
   const refreshAppData = useCallback(async () => {
     setLoading(true);
-    await Promise.all([refreshPresets(), refreshTools(), refreshManagedSkills(), refreshProjects()]);
+    await Promise.all([refreshPresets(), refreshTools(), loadSkills(), refreshProjects()]);
     setLoading(false);
-  }, [refreshManagedSkills, refreshProjects, refreshPresets, refreshTools]);
+  }, [loadSkills, refreshProjects, refreshPresets, refreshTools]);
 
   const handleApplyPresetToDefault = useCallback(
     async (id: string) => {

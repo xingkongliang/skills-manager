@@ -99,3 +99,36 @@ it("keeps a load error until that load works", async () => {
   await advance(900);
   expect(node.querySelector("p")!.textContent).toBe("");
 });
+
+// #765: a scan of several projects can take minutes. Each file change used to
+// start two more beside it, until twenty ran at once.
+it("asks for the projects once per refresh, and never while they are still loading", async () => {
+  const respond = mocks.invoke.getMockImplementation()!;
+  let running = 0;
+  let most = 0;
+  mocks.invoke.mockImplementation(async (cmd: string) => {
+    if (cmd !== "get_projects") return respond(cmd);
+    most = Math.max(most, ++running);
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+    running--;
+    return [];
+  });
+  mocks.invoke.mockClear();
+  mount(
+    <AppProvider>
+      <div />
+    </AppProvider>
+  );
+  await advance(4000);
+  expect(calls("get_projects")).toBe(1);
+
+  for (let i = 0; i < 4; i++) {
+    act(() => mocks.listeners.get("app-files-changed")?.());
+    await advance(600);
+  }
+  await advance(20000);
+  expect(most).toBe(1);
+  // The one that was running, and one more for all that changed meanwhile.
+  expect(calls("get_projects")).toBeLessThanOrEqual(3);
+  expect(calls("get_projects")).toBeGreaterThanOrEqual(2);
+});
