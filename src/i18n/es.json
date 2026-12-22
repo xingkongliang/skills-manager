@@ -26,7 +26,7 @@
       },
       "presets": {
         "title": "Presets",
-        "description": "Agrupa skills en presets con nombre. En cualquier espacio de trabajo, haz clic en una píldora de preset para activar o desactivar al instante todos sus skills para el alcance actual de agentes. Los presets activos muestran ✓; los parcialmente instalados muestran un conteo. Aplicar un preset es una copia única, no una sincronización continua."
+        "description": "Agrupa skills en presets con nombre. En cualquier espacio de trabajo, haz clic en una píldora de preset para añadir los skills que faltan en el alcance actual de agentes, o en la × de al lado para quitarlos. Los presets activos muestran ✓; los parcialmente instalados muestran un conteo. Aplicar un preset es una copia única, no una sincronización continua."
       },
       "install": {
         "title": "Instalar skills",

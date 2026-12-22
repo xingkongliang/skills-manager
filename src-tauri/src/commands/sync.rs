@@ -145,7 +145,7 @@ pub async fn unsync_skill_from_tool(
     result
 }
 
-fn log_sync_outcome(
+pub(crate) fn log_sync_outcome(
     store: &SkillStore,
     action: &str,
     skill_id: &str,

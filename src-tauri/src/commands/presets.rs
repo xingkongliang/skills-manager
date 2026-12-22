@@ -1,16 +1,16 @@
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Instant;
 use tauri::State;
 
+use super::sync::log_sync_outcome;
 use crate::core::{
     error::AppError,
-    scenario_service::{self, BatchApplyMode},
+    scenario_service,
     skill_store::{ScenarioRecord, SkillStore},
     sync_metadata,
     timing::should_log_first_or_slow,
-    tool_adapters,
 };
 
 fn refresh_tray_menu_best_effort(app: &tauri::AppHandle) {
@@ -233,7 +233,7 @@ pub async fn apply_preset_to_default(
 }
 
 /// Legacy command kept for the CLI and backward compatibility. New callers
-/// should use [`apply_preset_to_default`] (or [`apply_preset_to_coding_agents`]
+/// should use [`apply_preset_to_default`] (or [`add_preset_to_agents`]
 /// for the workspace-scoped variant the tray now uses).
 #[tauri::command]
 pub async fn switch_preset(
@@ -394,59 +394,44 @@ pub async fn reorder_preset_skills(
     .await?
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PresetApplyMode {
-    Add,
-    Remove,
-}
-
-impl From<PresetApplyMode> for BatchApplyMode {
-    fn from(value: PresetApplyMode) -> Self {
-        match value {
-            PresetApplyMode::Add => BatchApplyMode::Add,
-            PresetApplyMode::Remove => BatchApplyMode::Remove,
-        }
-    }
-}
-
-/// Apply (or remove) every skill in `preset_id` against every enabled coding
-/// agent (`ToolCategory::Coding`). Mirrors the PresetBar behavior in the
-/// global workspace view but covers all enabled coding agents at once.
-///
-/// Lobster agents are intentionally excluded — they have their own workspace
-/// and their own preset bar.
+/// Deploy the skills of a preset to `agents`, as one batch: if anything is in
+/// the way, nothing is written. What is there already stays. Returns why each
+/// (skill, agent) that could not be written failed.
 #[tauri::command]
-pub async fn apply_preset_to_coding_agents(
+pub async fn add_preset_to_agents(
     app: tauri::AppHandle,
     preset_id: String,
-    mode: PresetApplyMode,
+    agents: Vec<String>,
     store: State<'_, Arc<SkillStore>>,
-) -> Result<(), AppError> {
+) -> Result<Vec<String>, AppError> {
     let store = store.inner().clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        scenario_service::ensure_scenario_exists(&store, &preset_id)?;
-        let skill_ids = store
-            .get_skill_ids_for_scenario(&preset_id)
-            .map_err(AppError::db)?;
-        if skill_ids.is_empty() {
-            return Ok(());
-        }
-        let tool_keys: Vec<String> = tool_adapters::enabled_installed_adapters(&store)
-            .into_iter()
-            .filter(|adapter| matches!(adapter.category, tool_adapters::ToolCategory::Coding))
-            .map(|adapter| adapter.key)
-            .collect();
-        if tool_keys.is_empty() {
-            return Ok(());
-        }
-        scenario_service::apply_skills_to_tools(&store, &skill_ids, &tool_keys, mode.into())
+        add_preset_to_agents_internal(&store, &preset_id, &agents)
     })
     .await?;
     if result.is_ok() {
         refresh_tray_menu_best_effort(&app);
     }
     result
+}
+
+fn add_preset_to_agents_internal(
+    store: &SkillStore,
+    preset_id: &str,
+    agents: &[String],
+) -> Result<Vec<String>, AppError> {
+    scenario_service::ensure_scenario_exists(store, preset_id)?;
+    let skill_ids = store
+        .get_skill_ids_for_scenario(preset_id)
+        .map_err(AppError::db)?;
+    let written = scenario_service::add_skills_to_tools(store, &skill_ids, agents)?;
+    for (skill_id, agent, outcome) in &written {
+        log_sync_outcome(store, "enable", skill_id, agent, outcome.as_ref());
+    }
+    Ok(written
+        .into_iter()
+        .filter_map(|(_, _, outcome)| outcome.err().map(|e| e.message))
+        .collect())
 }
 
 #[cfg(test)]
@@ -560,6 +545,66 @@ mod tests {
                 &serde_json::to_string(&disabled_builtin_tools).unwrap(),
             )
             .unwrap();
+    }
+
+    /// The app used to deploy a preset pair by pair, so one folder in the way
+    /// left the preset half installed.
+    #[test]
+    fn adding_a_preset_writes_what_is_missing_or_nothing() {
+        let repo = metadata_test_repo();
+        let store = &repo.store;
+        let agent = repo._tmp.path().join("agent");
+        fs::create_dir_all(&agent).unwrap();
+        configure_single_custom_tool(store, &agent);
+        store.insert_scenario(&sample_scenario("web", "Web")).unwrap();
+        for name in ["alpha", "beta"] {
+            let dir = write_skill_dir(&crate::core::central_repo::skills_dir(), name);
+            store.insert_skill(&sample_skill(name, name, &dir)).unwrap();
+            store.add_skill_to_scenario("web", name).unwrap();
+        }
+        let add = || add_preset_to_agents_internal(store, "web", &["test_agent".to_string()]);
+        fs::create_dir_all(agent.join("beta")).unwrap();
+        fs::write(agent.join("beta/mine.txt"), "mine").unwrap();
+
+        let err = add().unwrap_err();
+        let conflicts = err.details.unwrap().conflicts;
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(PathBuf::from(&conflicts[0].path), agent.join("beta"));
+        assert!(!agent.join("alpha").exists(), "half a preset was installed");
+        assert!(store.list_audit(None).unwrap().is_empty());
+
+        fs::remove_dir_all(agent.join("beta")).unwrap();
+        assert!(add().unwrap().is_empty());
+        assert!(agent.join("alpha/SKILL.md").is_file() && agent.join("beta/SKILL.md").is_file());
+        assert_eq!(store.list_audit(None).unwrap().len(), 2);
+
+        assert!(add().unwrap().is_empty());
+        assert_eq!(store.list_audit(None).unwrap().len(), 2, "nothing was missing");
+    }
+
+    /// The batch only logged a write that failed and reported success.
+    #[cfg(unix)]
+    #[test]
+    fn adding_a_preset_returns_the_writes_that_failed() {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = metadata_test_repo();
+        let store = &repo.store;
+        let agent = repo._tmp.path().join("agent");
+        fs::create_dir_all(&agent).unwrap();
+        configure_single_custom_tool(store, &agent);
+        store.insert_scenario(&sample_scenario("web", "Web")).unwrap();
+        let dir = write_skill_dir(&crate::core::central_repo::skills_dir(), "alpha");
+        store.insert_skill(&sample_skill("alpha", "alpha", &dir)).unwrap();
+        store.add_skill_to_scenario("web", "alpha").unwrap();
+
+        fs::set_permissions(&agent, fs::Permissions::from_mode(0o555)).unwrap();
+        let result = add_preset_to_agents_internal(store, "web", &["test_agent".to_string()]);
+        fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let failures = result.unwrap();
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0].contains("alpha"), "{failures:?}");
+        assert!(store.get_all_targets().unwrap().is_empty());
     }
 
     #[test]

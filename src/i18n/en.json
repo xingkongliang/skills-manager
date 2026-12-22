@@ -26,7 +26,7 @@
       },
       "presets": {
         "title": "Presets",
-        "description": "Group skills into named presets. In any workspace, click a Preset pill to instantly activate or deactivate all its skills for the current agent scope. Active presets show ✓; partially installed ones show a count. Applying a preset is a one-time copy — not a live sync."
+        "description": "Group skills into named presets. In any workspace, click a Preset pill to add the skills the current agent scope is missing, or the × next to it to remove them. Active presets show ✓; partially installed ones show a count. Applying a preset is a one-time copy — not a live sync."
       },
       "install": {
         "title": "Install Skills",
@@ -1084,7 +1084,7 @@
     "preset": "Preset",
     "action": "Action",
     "addMissing": "Add missing skills",
-    "removeMatching": "Remove matching skills",
+    "removeMatching": "Remove",
     "removePreset": "Remove {{name}} from this workspace",
     "agents": "Agents",
     "selectAgents": "Select at least one agent",
@@ -1105,6 +1105,12 @@
     "partialFailedToast": "{{count}} operation(s) failed",
     "nothingToAdd": "No missing skills to add",
     "nothingToRemove": "No matching skills to remove",
+    "sharedTitle": "Add {{name}}",
+    "sharedMessage": "These agents read the same folder and will get the skills too: {{agents}}.",
+    "blockedTitle": "{{name}} was not added",
+    "blockedMessage": "Something else is already at the paths below. Nothing was changed. Add it to your library or move it away, then retry.",
+    "removeTitle": "Remove {{name}}",
+    "removeMessage": "{{count}} skill(s) will be removed from this workspace. Your library keeps them.",
     "statusActive": "Active",
     "statusPartial": "{{installed}} / {{total}}",
     "statusInactive": "Not added",

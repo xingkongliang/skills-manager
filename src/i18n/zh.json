@@ -26,7 +26,7 @@
       },
       "presets": {
         "title": "Preset",
-        "description": "把 Skills 组织成命名的 Preset。在任意工作区点击 Preset 标签，即可一键激活或停用其全部 Skills。激活的 Preset 显示 ✓，部分安装的显示数量。应用 Preset 是一次性操作，不会自动同步。"
+        "description": "把 Skills 组织成命名的 Preset。在任意工作区点击 Preset 标签，即可一键补齐缺少的 Skills，点旁边的 × 则移除。激活的 Preset 显示 ✓，部分安装的显示数量。应用 Preset 是一次性操作，不会自动同步。"
       },
       "install": {
         "title": "安装 Skills",
@@ -1084,7 +1084,7 @@
     "preset": "Preset",
     "action": "操作",
     "addMissing": "添加缺失 Skills",
-    "removeMatching": "移除匹配 Skills",
+    "removeMatching": "移除",
     "removePreset": "从当前工作区移除 {{name}}",
     "agents": "Agents",
     "selectAgents": "请至少选择一个 Agent",
@@ -1105,6 +1105,12 @@
     "partialFailedToast": "{{count}} 个操作失败",
     "nothingToAdd": "没有缺失 Skills 可添加",
     "nothingToRemove": "没有匹配 Skills 可移除",
+    "sharedTitle": "添加 {{name}}",
+    "sharedMessage": "以下 Agent 读取同一个文件夹，也会得到这些 Skill：{{agents}}。",
+    "blockedTitle": "没有添加 {{name}}",
+    "blockedMessage": "下列位置已有其他内容，本次没有改动任何文件。请先把它收进 Skill 库或移走，再重试。",
+    "removeTitle": "移除 {{name}}",
+    "removeMessage": "将从当前工作区移除 {{count}} 个 Skill，Skill 库里仍会保留。",
     "statusActive": "已激活",
     "statusPartial": "{{installed}} / {{total}}",
     "statusInactive": "未添加",

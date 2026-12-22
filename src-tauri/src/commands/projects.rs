@@ -1248,6 +1248,48 @@ pub async fn export_skill_to_project(
     .await?
 }
 
+/// Copy or link the skills of a preset that `agents` lack into a project, as
+/// one batch: if anything is in the way, nothing is written.
+#[tauri::command]
+pub async fn add_preset_to_project(
+    store: State<'_, Arc<SkillStore>>,
+    preset_id: String,
+    project_id: String,
+    agents: Vec<String>,
+) -> Result<(), AppError> {
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        add_preset_to_project_internal(&store, &preset_id, &project_id, &agents)
+    })
+    .await?
+}
+
+fn add_preset_to_project_internal(
+    store: &SkillStore,
+    preset_id: &str,
+    project_id: &str,
+    agents: &[String],
+) -> Result<(), AppError> {
+    crate::core::scenario_service::ensure_scenario_exists(store, preset_id)?;
+    let skill_ids = store
+        .get_skill_ids_for_scenario(preset_id)
+        .map_err(AppError::db)?;
+    // Its details name two preset skills with one folder name, not something in
+    // the way, which is what the app takes the details of a refusal for.
+    let plan = plan_project_deploy(store, project_id, &skill_ids, agents).map_err(|e| {
+        match &e.details {
+            Some(details) => AppError::invalid_input(
+                details.conflicts.iter().map(|c| c.reason.as_str()).collect::<Vec<_>>().join("; "),
+            ),
+            None => e,
+        }
+    })?;
+    match project_deploy_conflicts(&plan) {
+        Some(conflict) => Err(conflict),
+        None => apply_project_deploy(store, &plan),
+    }
+}
+
 pub fn export_skill_to_project_internal(
     store: &SkillStore,
     skill_id: String,
@@ -3007,6 +3049,50 @@ mod project_plan_tests {
             .iter()
             .map(|c| PathBuf::from(&c.path))
             .collect()
+    }
+
+    #[test]
+    fn adding_a_preset_to_a_project_writes_what_is_missing_or_nothing() {
+        let fx = fixture(&["claude_code"]);
+        fx.store
+            .insert_scenario(&crate::core::skill_store::ScenarioRecord {
+                id: "web".to_string(),
+                name: "Web".to_string(),
+                description: None,
+                icon: None,
+                sort_order: 0,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .unwrap();
+        for name in ["alpha", "beta"] {
+            library_skill(&fx, name, name, "# Library");
+            fx.store.add_skill_to_scenario("web", name).unwrap();
+        }
+        let root = fx.repo.join(".claude/skills");
+        let add = || {
+            add_preset_to_project_internal(&fx.store, "web", &fx.project_id, &["claude_code".into()])
+        };
+        fs::create_dir_all(root.join("beta")).unwrap();
+        fs::write(root.join("beta/notes.txt"), "mine").unwrap();
+
+        assert_eq!(conflict_paths(&add().unwrap_err()), [root.join("beta")]);
+        assert!(!root.join("alpha").exists(), "half a preset was installed");
+
+        fs::remove_dir_all(root.join("beta")).unwrap();
+        add().unwrap();
+        assert!(root.join("alpha/SKILL.md").is_file() && root.join("beta/SKILL.md").is_file());
+        add().unwrap();
+
+        // Two members with one folder name are not "something in the way".
+        library_skill(&fx, "twin", "other/gamma", "# Other");
+        library_skill(&fx, "gamma", "gamma", "# Gamma");
+        for id in ["twin", "gamma"] {
+            fx.store.add_skill_to_scenario("web", id).unwrap();
+        }
+        let err = add().unwrap_err();
+        assert!(err.details.is_none());
+        assert!(err.message.contains("gamma"), "{err}");
     }
 
     #[test]
