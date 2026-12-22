@@ -275,8 +275,7 @@ pub fn resync_targets_to_sync_mode(store: &SkillStore) -> Result<usize, AppError
     Ok(stale.len())
 }
 
-/// Why an undeploy refused a copy. The `manage-skills` skill tells agents
-/// what to do about a reason starting this way.
+/// Why an undeploy refused a copy.
 pub const EDITED_COPY_REASON: &str =
     "has content not in the library (it was edited, or holds files or links the library copy lacks)";
 
@@ -474,8 +473,7 @@ pub fn read_by(
 }
 
 /// Refuse an undeploy that would take a skill from agents it does not name.
-/// `folders` are the paths and the other agents that read them. The
-/// `manage-skills` skill tells agents what to do about this reason.
+/// `folders` are the paths and the other agents that read them.
 pub fn shared_folder_refusal(folders: Vec<(String, Vec<String>)>) -> AppError {
     let conflicts: Vec<TargetConflictDetail> = folders
         .into_iter()
@@ -492,7 +490,7 @@ pub fn shared_folder_refusal(folders: Vec<(String, Vec<String>)>) -> AppError {
     AppError::target_conflict(
         format!(
             "Refusing to undeploy: other agents would lose the skill too. Nothing was changed. \
-             {summary}. Use --shared to remove it for all of them"
+             {summary}. Tell the user which agents; if they agree, --shared removes it for all of them"
         ),
         conflicts,
     )

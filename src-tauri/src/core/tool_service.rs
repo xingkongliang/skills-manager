@@ -269,6 +269,20 @@ pub fn normalize_project_relative_skills_dir_input(path: &str) -> Result<Option<
     Ok(Some(trimmed.trim_matches('/').to_string()))
 }
 
+/// What to say about an agent key that does not exist. Names the keys that
+/// would work: people and agents guess `claude` for `claude_code`.
+pub fn unknown_agent(store: &SkillStore, key: &str) -> String {
+    let installed: Vec<String> = list_tool_info(store)
+        .into_iter()
+        .filter(|info| info.installed)
+        .map(|info| info.key)
+        .collect();
+    if installed.is_empty() {
+        return format!("unknown agent: {key}");
+    }
+    format!("unknown agent: {key}. Installed agents: {}", installed.join(", "))
+}
+
 pub fn list_tool_info(store: &SkillStore) -> Vec<ToolInfo> {
     let disabled = disabled_tools_set(store);
     let project_overrides = get_custom_tool_project_paths(store);
