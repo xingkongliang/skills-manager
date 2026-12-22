@@ -65,5 +65,6 @@ it("selects and clears only the skills a search leaves", async () => {
   expect(names().map((input) => input.value)).toEqual(["beta", "beta-two"]);
   await press("install.gitPreview.selectAll");
   await type(names()[1], "renamed");
+  expect(names().map((input) => input.value)).toEqual(["beta", "renamed"]);
   expect(await imported()).toEqual(["beta", "renamed"]);
 });

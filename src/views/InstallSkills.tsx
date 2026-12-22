@@ -733,8 +733,14 @@ export function InstallSkills() {
 
   const filteredGitSelections = useMemo(() => {
     const q = normalizeSkillSearch(gitSearchQuery);
-    return gitSelections.filter((s) => skillSearchMatches(q, [s.name, s.description]));
-  }, [gitSelections, gitSearchQuery]);
+    // By the repository's names: a row must not vanish while it is being renamed.
+    const found = new Set(
+      gitPreview?.skills
+        .filter((s) => skillSearchMatches(q, [s.name, s.description]))
+        .map((s) => s.rel_path)
+    );
+    return gitSelections.filter((s) => found.has(s.rel_path));
+  }, [gitPreview, gitSelections, gitSearchQuery]);
   /** Acts on the rows a search leaves: the user cannot see the others change. */
   const selectShownGitSkills = (selected: boolean) => {
     const shown = new Set(filteredGitSelections.map((s) => s.rel_path));
