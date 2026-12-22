@@ -425,7 +425,7 @@ pub(crate) fn refresh_tray_menu<R: tauri::Runtime>(
 static TRAY_REFRESH_PENDING: AtomicBool = AtomicBool::new(false);
 const TRAY_REFRESH_DEBOUNCE: Duration = Duration::from_millis(300);
 
-pub(crate) fn schedule_tray_refresh(app: &tauri::AppHandle) {
+pub(crate) fn schedule_tray_refresh<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     if TRAY_REFRESH_PENDING.swap(true, Ordering::SeqCst) {
         return;
     }

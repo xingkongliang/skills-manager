@@ -97,10 +97,22 @@ fn deployment_target(
         // Keep the recorded place (a Hermes category, an imported folder
         // name) while the agent still reads it, spelled as recorded or not.
         .filter(|path| {
-            in_reading_place(adapter, &root, path)
-                || agent_reads(adapter, &canonical_root(&root), path, &mut HashMap::new())
+            deployed_place(adapter, &root, &canonical_root(&root), path, &mut HashMap::new())
         })
         .unwrap_or_else(|| root.join(target_name))
+}
+
+/// Whether a deploy keeps a recorded place instead of writing a new one. What
+/// is shown as deployed asks the same (`deployed_records`); a different answer
+/// there would offer a deploy that then changes nothing.
+fn deployed_place(
+    adapter: &tool_adapters::ToolAdapter,
+    root: &Path,
+    canonical_root: &Path,
+    path: &Path,
+    memo: &mut HashMap<PathBuf, PathBuf>,
+) -> bool {
+    in_reading_place(adapter, root, path) || agent_reads(adapter, canonical_root, path, memo)
 }
 
 /// `root` resolved, for comparing with `ownership_key`s.
@@ -623,12 +635,13 @@ pub fn deployed_records(
         .into_iter()
         .map(|skill| (skill.id, PathBuf::from(skill.central_path)))
         .collect();
-    let agents: HashMap<String, (tool_adapters::ToolAdapter, PathBuf)> =
+    let agents: HashMap<String, (tool_adapters::ToolAdapter, PathBuf, PathBuf)> =
         tool_adapters::all_tool_adapters(store)
             .into_iter()
             .map(|adapter| {
-                let root = canonical_root(&adapter.skills_dir());
-                (adapter.key.clone(), (adapter, root))
+                let root = adapter.skills_dir();
+                let canonical = canonical_root(&root);
+                (adapter.key.clone(), (adapter, root, canonical))
             })
             .collect();
     let mut memo = HashMap::new();
@@ -652,7 +665,9 @@ pub fn deployed_records(
                 && on_disk
                 && agents
                     .get(&row.tool)
-                    .map_or(true, |(adapter, root)| agent_reads(adapter, root, path, &mut memo))
+                    .map_or(true, |(adapter, root, canonical)| {
+                        deployed_place(adapter, root, canonical, path, &mut memo)
+                    })
         })
         .collect())
 }

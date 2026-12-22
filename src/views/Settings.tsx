@@ -302,7 +302,7 @@ export function Settings() {
     setAddingCustom(true);
     try {
       await api.addCustomTool(trimKey, trimName, trimPath, trimProjectPath || undefined, customIcon);
-      await refreshTools();
+      await Promise.all([refreshTools(), refreshManagedSkills()]);
       toast.success(t("settings.customAgentAdded"));
       setShowAddCustom(false);
       setCustomName("");
@@ -343,7 +343,7 @@ export function Settings() {
     if (!shouldRemove) return;
     try {
       await api.removeCustomTool(key);
-      await refreshTools();
+      await Promise.all([refreshTools(), refreshManagedSkills()]);
       toast.success(t("settings.customAgentRemoved"));
     } catch {
       toast.error(t("common.error"));
