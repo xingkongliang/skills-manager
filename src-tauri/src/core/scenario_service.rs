@@ -97,10 +97,22 @@ fn deployment_target(
         // Keep the recorded place (a Hermes category, an imported folder
         // name) while the agent still reads it, spelled as recorded or not.
         .filter(|path| {
-            in_reading_place(adapter, &root, path)
-                || agent_reads(adapter, &canonical_root(&root), path, &mut HashMap::new())
+            deployed_place(adapter, &root, &canonical_root(&root), path, &mut HashMap::new())
         })
         .unwrap_or_else(|| root.join(target_name))
+}
+
+/// Whether a deploy keeps a recorded place instead of writing a new one. What
+/// is shown as deployed asks the same (`deployed_records`); a different answer
+/// there would offer a deploy that then changes nothing.
+fn deployed_place(
+    adapter: &tool_adapters::ToolAdapter,
+    root: &Path,
+    canonical_root: &Path,
+    path: &Path,
+    memo: &mut HashMap<PathBuf, PathBuf>,
+) -> bool {
+    in_reading_place(adapter, root, path) || agent_reads(adapter, canonical_root, path, memo)
 }
 
 /// `root` resolved, for comparing with `ownership_key`s.
@@ -601,6 +613,63 @@ pub(crate) fn live_records(
         })
         .map(|row| (row.skill_id.clone(), row.tool.clone()))
         .collect()
+}
+
+/// The records whose deployment is really there: the library's link (or, for a
+/// copy, a real directory) is on disk, where the agent reads it now. This is
+/// what "deployed" means to the user, so everything that shows or counts
+/// deployments asks here. Deciding what may be written or removed does not: a
+/// record left out here still protects its folder.
+///
+/// A disabled agent's deployments count, since its folder is unchanged. So do
+/// those of an agent that no longer exists (a removed custom agent), or nothing
+/// could offer to undeploy them. A target that cannot be inspected keeps its
+/// record's word: "could not look" is not "gone".
+pub fn deployed_records(
+    store: &SkillStore,
+    rows: Vec<SkillTargetRecord>,
+) -> Result<Vec<SkillTargetRecord>, AppError> {
+    let sources: HashMap<String, PathBuf> = store
+        .get_all_skills()
+        .map_err(AppError::db)?
+        .into_iter()
+        .map(|skill| (skill.id, PathBuf::from(skill.central_path)))
+        .collect();
+    let agents: HashMap<String, (tool_adapters::ToolAdapter, PathBuf, PathBuf)> =
+        tool_adapters::all_tool_adapters(store)
+            .into_iter()
+            .map(|adapter| {
+                let root = adapter.skills_dir();
+                let canonical = canonical_root(&root);
+                (adapter.key.clone(), (adapter, root, canonical))
+            })
+            .collect();
+    let mut memo = HashMap::new();
+    Ok(rows
+        .into_iter()
+        .filter(|row| {
+            let path = Path::new(&row.target_path);
+            let on_disk = match sync_engine::classify_target(
+                path,
+                sources.get(&row.skill_id).map(PathBuf::as_path),
+            ) {
+                Ok(sync_engine::TargetState::LinkToSource) => true,
+                Ok(sync_engine::TargetState::RealDir) => row.mode == "copy",
+                Ok(_) => false,
+                Err(e) => {
+                    log::warn!("Cannot check the deployment at {}: {e}", row.target_path);
+                    true
+                }
+            };
+            row.status == "ok"
+                && on_disk
+                && agents
+                    .get(&row.tool)
+                    .map_or(true, |(adapter, root, canonical)| {
+                        deployed_place(adapter, root, canonical, path, &mut memo)
+                    })
+        })
+        .collect())
 }
 
 /// Which `(skill, tool)` records name each directory, by `ownership_key`. Asked

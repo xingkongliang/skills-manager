@@ -3,23 +3,9 @@ import type { TFunction } from "i18next";
 import * as api from "./tauri";
 import type { ManagedSkill, ToolInfo } from "./tauri";
 
-const normalize = (path: string) => path.replace(/\\/g, "/").replace(/\/+$/, "");
-
-/**
- * Whether the skill is deployed where the agent reads it now. A record left
- * at the agent's old folder, after it was pointed elsewhere, does not count.
- * Compared as text: a folder reached under another spelling counts as
- * missing, and deploying it again keeps it where it is, as it is if it matches
- * the library's current version, refreshed if not.
- */
-export function isDeployedTo(
-  skill: ManagedSkill,
-  agent: Pick<ToolInfo, "key" | "skills_dir">
-): boolean {
-  const root = `${normalize(agent.skills_dir)}/`;
-  return skill.targets.some(
-    (target) => target.tool === agent.key && normalize(target.target_path).startsWith(root)
-  );
+/** Whether the skill is on the agent now: `targets` lists only what is on disk. */
+export function isDeployedTo(skill: ManagedSkill, agentKey: string): boolean {
+  return skill.targets.some((target) => target.tool === agentKey);
 }
 
 /**
@@ -28,14 +14,14 @@ export function isDeployedTo(
  */
 export async function deployMissing(
   skills: ManagedSkill[],
-  agents: Pick<ToolInfo, "key" | "skills_dir">[],
+  agents: Pick<ToolInfo, "key">[],
   t: TFunction
 ): Promise<void> {
   let synced = 0;
   let failed = 0;
   for (const skill of skills) {
     for (const agent of agents) {
-      if (isDeployedTo(skill, agent)) continue;
+      if (isDeployedTo(skill, agent.key)) continue;
       try {
         await api.syncSkillToTool(skill.id, agent.key);
         synced++;

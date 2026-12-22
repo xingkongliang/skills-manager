@@ -824,6 +824,52 @@ mod tests {
             let targets = moved.store.get_targets_for_skill("a").unwrap();
             assert_eq!(targets.len(), 1, "{mode}");
             assert_eq!(PathBuf::from(&targets[0].target_path), moved.old_copy);
+
+            // The agent does not read the old folder, so nothing may show the
+            // skill as deployed: a preset pill would then remove it instead of
+            // adding it. Pointed back, the agent has it again.
+            assert!(deployed_tools(&moved.store).is_empty(), "{mode}: shown as deployed");
+            configure_single_custom_tool(&moved.store, &moved.old_base);
+            assert_eq!(deployed_tools(&moved.store), ["test_agent"], "{mode}");
+        }
+    }
+
+    /// The agents skill "a" is shown as deployed to.
+    fn deployed_tools(store: &SkillStore) -> Vec<String> {
+        crate::commands::skills::managed_skill_by_id(store, "a")
+            .unwrap()
+            .targets
+            .into_iter()
+            .map(|target| target.tool)
+            .collect()
+    }
+
+    /// Only what is on disk as we left it counts as deployed. A disabled
+    /// agent's folder is unchanged, and a removed agent's can still be cleaned
+    /// up, so both keep counting.
+    #[test]
+    fn a_deployment_counts_only_while_it_is_on_disk() {
+        for mode in ["copy", "symlink"] {
+            let moved = deploy_before_the_move(mode);
+            let (store, target) = (&moved.store, &moved.old_copy);
+            assert_eq!(deployed_tools(store), ["test_agent"], "{mode}");
+
+            crate::core::tool_service::set_disabled_tools(store, &["test_agent".to_string()])
+                .unwrap();
+            assert_eq!(deployed_tools(store), ["test_agent"], "{mode}: disabled");
+            crate::core::tool_service::set_custom_tools(store, &[]).unwrap();
+            assert_eq!(deployed_tools(store), ["test_agent"], "{mode}: agent removed");
+
+            sync_engine::remove_target(target).unwrap();
+            assert!(deployed_tools(store).is_empty(), "{mode}: deleted by hand");
+
+            // Something else under the same name is not our deployment.
+            if mode == "symlink" {
+                fs::create_dir_all(target).unwrap();
+            } else {
+                fs::write(target, "a file").unwrap();
+            }
+            assert!(deployed_tools(store).is_empty(), "{mode}: replaced");
         }
     }
 

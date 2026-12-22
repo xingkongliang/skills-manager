@@ -1283,6 +1283,58 @@ mod tests {
         }
     }
 
+    /// Our link, inside a Hermes category that was moved away and linked back.
+    /// A deploy leaves it where it is, so it has to show as deployed: shown as
+    /// missing, it would be offered again and again and never change.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_deploy_leaves_in_place_shows_as_deployed() {
+        let tmp = tempdir().unwrap();
+        let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
+        let root = tmp.path().join("hermes-skills");
+        configure_custom_tools(&store, &[]);
+        crate::core::tool_service::set_custom_tool_paths(
+            &store,
+            &std::collections::HashMap::from([(
+                "hermes".to_string(),
+                root.to_string_lossy().to_string(),
+            )]),
+        )
+        .unwrap();
+        let others: Vec<String> = tool_adapters::default_tool_adapters()
+            .into_iter()
+            .map(|adapter| adapter.key)
+            .filter(|key| key != "hermes")
+            .collect();
+        crate::core::tool_service::set_disabled_tools(&store, &others).unwrap();
+        let dir = write_skill_dir(&tmp.path().join("central"), "demo", "library");
+        store.insert_skill(&sample_skill("s1", "demo", &dir)).unwrap();
+        let elsewhere = tmp.path().join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink(&dir, elsewhere.join("demo")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, root.join("tools")).unwrap();
+        store
+            .insert_target(&SkillTargetRecord {
+                id: "t1".to_string(),
+                skill_id: "s1".to_string(),
+                tool: "hermes".to_string(),
+                target_path: root.join("tools/demo").to_string_lossy().to_string(),
+                mode: "symlink".to_string(),
+                status: "ok".to_string(),
+                synced_at: Some(1),
+                last_error: None,
+                source_hash: None,
+            })
+            .unwrap();
+
+        sync_skill_to_tool_internal(&store, "s1", "hermes").unwrap();
+
+        assert!(!root.join("demo").exists(), "nothing new was written");
+        let rows = store.get_all_targets().unwrap();
+        assert_eq!(scenario_service::deployed_records(&store, rows).unwrap().len(), 1);
+    }
+
     /// An agent that reads only its top level, pointed at the parent of its
     /// old folder, does not read the copy left in that subfolder: the record
     /// is dormant and authorizes no batch overwrite for the agent there now.

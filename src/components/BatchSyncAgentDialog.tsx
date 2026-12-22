@@ -58,7 +58,7 @@ export function BatchSyncAgentDialog({
     return tools
       .filter((tool) => tool.installed && tool.enabled)
       .map((tool) => {
-        const synced = skills.filter((skill) => isDeployedTo(skill, tool)).length;
+        const synced = skills.filter((skill) => isDeployedTo(skill, tool.key)).length;
         return {
           key: tool.key,
           displayName: tool.display_name,

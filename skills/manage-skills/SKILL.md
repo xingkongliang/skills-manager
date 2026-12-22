@@ -413,7 +413,7 @@ To take skills away from an agent, use `skills undeploy` or `presets undeploy` (
 "$SM" --json skills list
 ```
 
-The `preset_ids`, `presets`, `deployed_to`, `tags`, and `source_type` fields are usually the most informative. The legacy `enabled` field is not deployment state.
+The `preset_ids`, `presets`, `deployed_to`, `tags`, and `source_type` fields are usually the most informative. The legacy `enabled` field is not deployment state. `deployed_to` (and `skills status`) is checked on disk: a deployment deleted by hand, or left in a folder the agent no longer reads, is not listed, and deploying again writes it.
 
 ### "Add skill X to this repo for Claude Code"
 
