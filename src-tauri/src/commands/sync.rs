@@ -1,8 +1,7 @@
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::{AppHandle, State};
 
-use crate::core::{error::AppError, scenario_service, skill_store::SkillStore, sync_engine};
+use crate::core::{error::AppError, scenario_service, skill_store::SkillStore};
 
 /// Sync commands fire one call per `(skill, agent)` pair when PresetBar
 /// applies a preset from the in-app workspace view. Route through the
@@ -45,82 +44,38 @@ pub async fn sync_skill_to_tool(
     result
 }
 
+/// Taking a skill out of a folder takes it from every agent reading that
+/// folder. `shared_with` are the agents the user was told about: one that is
+/// missing there refuses the call with nothing changed. The records others have
+/// there go too.
+///
 /// `force` deletes a copy holding content the library lacks; without it such a
-/// copy refuses the call with nothing changed.
-pub(crate) fn unsync_skill_from_tool_internal(
+/// copy refuses the call as well.
+pub(crate) fn remove_skill_from_tool(
     store: &SkillStore,
     skill_id: &str,
     tool: &str,
     force: bool,
+    shared_with: &[String],
 ) -> Result<(), AppError> {
-    if !force {
-        scenario_service::refuse_edited_copies(store, &[skill_id.into()], &[tool.into()])?;
-    }
-    let targets = store
-        .get_targets_for_skill(skill_id)
-        .map_err(AppError::db)?;
-
-    // Toggling a skill off is the GUI twin of `skills undeploy`, so it
-    // needs the same protection: the row says we deployed here, but if
-    // the user has since replaced our artifact with content of their
-    // own, that content is not ours to delete (#363).
-    if let Some(target) = targets.iter().find(|t| t.tool == tool) {
-        let target_path = PathBuf::from(&target.target_path);
-        // Several tools can resolve to one skills directory, so this
-        // exact path may still be deployed for another (skill, tool)
-        // that is staying. `apply_remove` has this survivor check;
-        // without it here, switching agent A off deletes agent B's
-        // live deployment.
-        // Compared as directory entries, the way deployment pools them: an
-        // agent reaching this directory through a symlinked parent still uses it.
-        let mut memo = std::collections::HashMap::new();
-        let key = scenario_service::ownership_key(&target_path, &mut memo);
-        let still_referenced = store
-            .get_all_targets()
-            .map_err(AppError::db)?
-            .into_iter()
-            .any(|other| {
-                !(other.skill_id == skill_id && other.tool == tool)
-                    && scenario_service::ownership_key(Path::new(&other.target_path), &mut memo)
-                        == key
-            });
-        if still_referenced {
-            log::debug!(
-                "unsync: keeping {} (still referenced by another target)",
-                target_path.display()
-            );
-        } else {
-            let source = scenario_service::library_source(store, skill_id);
-            let outcome = if force {
-                sync_engine::remove_recorded_deployment_anyway(
-                    &target_path,
-                    &target.mode,
-                    source.as_deref(),
-                )
-            } else {
-                sync_engine::remove_recorded_deployment(
-                    &target_path,
-                    &target.mode,
-                    source.as_deref(),
-                    &scenario_service::recorded_hashes(&[target]),
-                )
-            };
-            match outcome {
-                Ok(true) => {}
-                Ok(false) => log::warn!(
-                    "unsync: preserving {} — no longer matches its recorded {} deployment; \
-                     removing the record only",
-                    target_path.display(),
-                    target.mode
-                ),
-                Err(e) => {
-                    log::warn!("unsync: failed to remove {}: {e}", target_path.display())
-                }
-            }
+    let skill_ids = [skill_id.to_string()];
+    let mut tools = vec![tool.to_string()];
+    for folder in scenario_service::shared_folders(store, &skill_ids, &tools)? {
+        if folder.readers.iter().any(|key| !shared_with.contains(key)) {
+            return Err(AppError::invalid_input(format!(
+                "{} is also read by {}. Nothing was changed. Refresh and try again",
+                folder.path,
+                folder.readers.join(", ")
+            )));
         }
+        tools.extend(folder.recorded.into_iter().map(|row| row.tool));
     }
-
-    store.delete_target(skill_id, tool).map_err(AppError::db)
+    let mode = if force {
+        scenario_service::BatchApplyMode::ForceRemove
+    } else {
+        scenario_service::BatchApplyMode::Remove
+    };
+    scenario_service::apply_skills_to_tools(store, &skill_ids, &tools, mode)
 }
 
 #[tauri::command]
@@ -129,12 +84,13 @@ pub async fn unsync_skill_from_tool(
     skill_id: String,
     tool: String,
     force: Option<bool>,
+    shared_with: Vec<String>,
     store: State<'_, Arc<SkillStore>>,
 ) -> Result<(), AppError> {
     let store = store.inner().clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let outcome =
-            unsync_skill_from_tool_internal(&store, &skill_id, &tool, force.unwrap_or(false));
+        let force = force.unwrap_or(false);
+        let outcome = remove_skill_from_tool(&store, &skill_id, &tool, force, &shared_with);
         log_sync_outcome(&store, "disable", &skill_id, &tool, outcome.as_ref());
         outcome
     })
@@ -175,6 +131,7 @@ mod tests {
     use crate::core::tool_adapters::CustomToolDef;
     use crate::core::{central_repo, sync_metadata, tool_adapters};
     use std::fs;
+    use std::path::PathBuf;
     use tempfile::tempdir;
 
     fn sample_skill(id: &str, name: &str, central_path: &std::path::Path) -> SkillRecord {
@@ -311,6 +268,132 @@ mod tests {
         assert_eq!(rows.len(), 2, "both agents should be recorded: {rows:?}");
     }
 
+    /// The app used to drop one record and keep the files, and the agent went
+    /// on loading the skill it was said to be without.
+    #[test]
+    fn removing_from_a_shared_dir_names_the_others_and_takes_every_record() {
+        let tmp = tempdir().unwrap();
+        let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
+        let shared = tmp.path().join("shared-agent-skills");
+        fs::create_dir_all(&shared).unwrap();
+        configure_two_custom_tools_sharing_a_dir(&store, &shared);
+        let dir = write_skill_dir(&tmp.path().join("central"), "shared-skill", "content");
+        store.insert_skill(&sample_skill("s1", "shared-skill", &dir)).unwrap();
+        let copy = shared.join("shared-skill");
+        let deploy = |tools: &[&str]| {
+            let tools: Vec<String> = tools.iter().map(|tool| tool.to_string()).collect();
+            scenario_service::add_skills_to_tools(&store, &["s1".to_string()], &tools).unwrap();
+        };
+
+        let infos = crate::core::tool_service::list_tool_info(&store);
+        let agent_a = infos.iter().find(|info| info.key == "agent_a").unwrap();
+        assert_eq!(agent_a.read_by, ["agent_b"]);
+
+        // Recorded for both, for this one, or only for the other one.
+        for recorded in [&["agent_a", "agent_b"][..], &["agent_a"], &["agent_b"]] {
+            deploy(recorded);
+            let err = remove_skill_from_tool(&store, "s1", "agent_a", false, &[]).unwrap_err();
+            assert!(err.message.contains("is also read by agent_b"), "{}", err.message);
+            assert!(copy.join("SKILL.md").is_file());
+
+            fs::write(copy.join("unique.txt"), "edited").unwrap();
+            let told = ["agent_b".to_string()];
+            let err = remove_skill_from_tool(&store, "s1", "agent_a", false, &told).unwrap_err();
+            assert!(matches!(err.kind, crate::core::error::ErrorKind::TargetConflict));
+            assert_eq!(store.get_targets_for_skill("s1").unwrap().len(), recorded.len());
+            fs::write(copy.join("unique.txt"), "content").unwrap();
+
+            remove_skill_from_tool(&store, "s1", "agent_a", false, &told).unwrap();
+            assert!(!copy.exists());
+            assert!(store.get_targets_for_skill("s1").unwrap().is_empty());
+        }
+    }
+
+    /// An agent that is gone leaves its record behind. It reads nothing, so it
+    /// is not asked about, and it must not block the removal. Its record may be
+    /// older than the copy: judged by that alone, the copy would look edited.
+    #[test]
+    fn a_leftover_record_neither_blocks_a_removal_nor_keeps_the_files() {
+        for through_a_link in [false, cfg!(unix)] {
+            let tmp = tempdir().unwrap();
+            let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
+            let shared = tmp.path().join("real").join("skills");
+            fs::create_dir_all(&shared).unwrap();
+            let mut other = shared.clone();
+            if through_a_link {
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(tmp.path().join("real"), tmp.path().join("alias"))
+                    .unwrap();
+                other = tmp.path().join("alias").join("skills");
+            }
+            configure_custom_tools(&store, &[("agent_a", &shared), ("agent_b", &other)]);
+            let dir = write_skill_dir(&tmp.path().join("central"), "shared-skill", "content");
+            let mut skill = sample_skill("s1", "shared-skill", &dir);
+            skill.content_hash = Some(crate::core::content_hash::hash_directory(&dir).unwrap());
+            store.insert_skill(&skill).unwrap();
+            let both = ["agent_a".to_string(), "agent_b".to_string()];
+            scenario_service::add_skills_to_tools(&store, &["s1".to_string()], &both).unwrap();
+
+            let mut leftover = store
+                .get_targets_for_skill("s1")
+                .unwrap()
+                .into_iter()
+                .find(|row| row.tool == "agent_b")
+                .unwrap();
+            leftover.source_hash = Some("an older version".to_string());
+            store.insert_target(&leftover).unwrap();
+            fs::write(dir.join("unique.txt"), "a newer version").unwrap();
+            configure_custom_tools(&store, &[("agent_a", &shared)]);
+
+            remove_skill_from_tool(&store, "s1", "agent_a", false, &[]).unwrap();
+            assert!(!shared.join("shared-skill").exists());
+            assert!(store.get_targets_for_skill("s1").unwrap().is_empty());
+        }
+    }
+
+    /// Records that disagree about what was put in a folder prove nothing, so
+    /// it stays. Also when they reach that folder by different paths.
+    #[cfg(unix)]
+    #[test]
+    fn records_that_disagree_keep_a_folder_reached_by_two_paths() {
+        let tmp = tempdir().unwrap();
+        let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
+        let real = tmp.path().join("real").join("skills");
+        fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("real"), tmp.path().join("alias")).unwrap();
+        let alias = tmp.path().join("alias").join("skills");
+        configure_custom_tools(&store, &[("agent_a", &real), ("agent_b", &alias)]);
+        let dir = write_skill_dir(&tmp.path().join("central"), "demo", "library");
+        store.insert_skill(&sample_skill("s1", "demo", &dir)).unwrap();
+        let both = ["agent_a".to_string(), "agent_b".to_string()];
+        scenario_service::add_skills_to_tools(&store, &["s1".to_string()], &both).unwrap();
+        let mut row = store.get_targets_for_skill("s1").unwrap().remove(1);
+        row.mode = "symlink".to_string();
+        store.insert_target(&row).unwrap();
+
+        remove_skill_from_tool(&store, "s1", "agent_a", false, &both).unwrap();
+        assert!(real.join("demo/SKILL.md").is_file());
+        assert!(store.get_targets_for_skill("s1").unwrap().is_empty());
+    }
+
+    /// A record that cannot be deleted keeps the deployment. That is no success.
+    #[test]
+    fn a_removal_whose_record_cannot_be_deleted_is_reported() {
+        let (tmp, store, target) = shared_dir_with_one_skill();
+        sync_skill_to_tool_internal(&store, "s1", "agent_a").unwrap();
+        rusqlite::Connection::open(tmp.path().join("test.db"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER keep BEFORE DELETE ON skill_targets
+                 BEGIN SELECT RAISE(ABORT, 'read-only'); END",
+            )
+            .unwrap();
+
+        assert!(undeploy(&store, "s1", "agent_a").is_err());
+        assert!(target.join("SKILL.md").is_file());
+        assert_eq!(recorded_tools(&store, "s1"), ["agent_a"]);
+    }
+
     /// Contradictory rows for one path are ambiguous evidence, and a fix whose
     /// purpose is preservation must refuse rather than guess. Regression for the
     /// hole that survived three review rounds: evidence has to be pooled from
@@ -398,7 +481,7 @@ mod tests {
             })
             .unwrap();
 
-        unsync_skill_from_tool_internal(&store, "s1", "agent_a", false).unwrap();
+        remove_skill_from_tool(&store, "s1", "agent_a", false, &[]).unwrap();
 
         assert_eq!(
             fs::read_to_string(target.join("mine.txt")).unwrap(),
@@ -435,7 +518,7 @@ mod tests {
                 .unwrap();
         }
 
-        unsync_skill_from_tool_internal(&store, "s1", "agent_a", false).unwrap();
+        remove_skill_from_tool(&store, "s1", "agent_a", false, &[]).unwrap();
 
         assert!(target.exists(), "agent_b still deploys this path");
         let remaining = store.get_targets_for_skill("s1").unwrap();
@@ -580,7 +663,7 @@ mod tests {
     fn removed_active_preset_skill_stays_removed_after_restart() {
         let repo = deployed_active_preset_repo();
 
-        unsync_skill_from_tool_internal(&repo.store, "s1", "test_agent", false).unwrap();
+        remove_skill_from_tool(&repo.store, "s1", "test_agent", false, &[]).unwrap();
         assert!(!repo.deployed.exists());
 
         restart(&repo.store);
@@ -632,7 +715,7 @@ mod tests {
         repo.store
             .set_scenario_skill_tool_enabled("active", "s1", "test_agent", false)
             .unwrap();
-        unsync_skill_from_tool_internal(&repo.store, "s1", "test_agent", false).unwrap();
+        remove_skill_from_tool(&repo.store, "s1", "test_agent", false, &[]).unwrap();
 
         scenario_service::sync_scenario_skills(&repo.store, "active").unwrap();
 
@@ -661,7 +744,7 @@ mod tests {
             .set_scenario_skill_tool_enabled("active", "s1", "test_agent", false)
             .unwrap();
         sync_metadata::write_all_from_db(&repo.store).unwrap();
-        unsync_skill_from_tool_internal(&repo.store, "s1", "test_agent", false).unwrap();
+        remove_skill_from_tool(&repo.store, "s1", "test_agent", false, &[]).unwrap();
 
         sync_skill_to_tool_internal(&repo.store, "s1", "test_agent").unwrap();
         restart(&repo.store);
@@ -703,14 +786,12 @@ mod tests {
     #[test]
     fn a_removed_skill_is_deployed_again_by_the_next_preset_sync() {
         let repo = deployed_active_preset_repo();
-        for remove in REMOVALS.map(|(_, remove)| remove) {
-            remove(&repo.store, "s1", "test_agent").unwrap();
-            assert!(!repo.deployed.exists());
+        undeploy(&repo.store, "s1", "test_agent").unwrap();
+        assert!(!repo.deployed.exists());
 
-            scenario_service::sync_scenario_skills(&repo.store, "active").unwrap();
+        scenario_service::sync_scenario_skills(&repo.store, "active").unwrap();
 
-            assert!(repo.deployed.exists());
-        }
+        assert!(repo.deployed.exists());
     }
 
     /// Removing from an agent the skill was never deployed to (the tray
@@ -1520,78 +1601,63 @@ mod tests {
         );
     }
 
-    type Remove = fn(&SkillStore, &str, &str) -> Result<(), AppError>;
-
-    /// Every way the user takes one skill away from one agent: the
-    /// workspace/list and detail-sheet toggles, and the batch remove behind
-    /// the tray and CLI.
-    const REMOVALS: [(&str, Remove); 2] = [
-        ("unsync_skill_from_tool", |store, skill_id, tool| {
-            unsync_skill_from_tool_internal(store, skill_id, tool, false)
-        }),
-        ("batch remove", |store, skill_id, tool| {
-            scenario_service::apply_skills_to_tools(
-                store,
-                &[skill_id.to_string()],
-                &[tool.to_string()],
-                scenario_service::BatchApplyMode::Remove,
-            )
-        }),
-    ];
+    /// Take one skill's deployment for one agent away, and no other's.
+    fn undeploy(store: &SkillStore, skill_id: &str, tool: &str) -> Result<(), AppError> {
+        scenario_service::apply_skills_to_tools(
+            store,
+            &[skill_id.to_string()],
+            &[tool.to_string()],
+            scenario_service::BatchApplyMode::Remove,
+        )
+    }
 
     /// A shared directory's copy holds the user's edits. Removing one of its
     /// agents deletes nothing, so it is not refused; removing the last one
     /// would delete the copy, so that is.
     #[test]
     fn an_edited_shared_copy_is_refused_only_when_its_last_agent_goes() {
-        for (name, remove) in REMOVALS {
-            let (_tmp, store, target) = shared_dir_with_one_skill();
-            store.set_setting("sync_mode", "copy").unwrap();
-            sync_skill_to_tool_internal(&store, "s1", "agent_a").unwrap();
-            sync_skill_to_tool_internal(&store, "s1", "agent_b").unwrap();
-            fs::write(target.join("notes.md"), "mine").unwrap();
+        let (_tmp, store, target) = shared_dir_with_one_skill();
+        store.set_setting("sync_mode", "copy").unwrap();
+        sync_skill_to_tool_internal(&store, "s1", "agent_a").unwrap();
+        sync_skill_to_tool_internal(&store, "s1", "agent_b").unwrap();
+        fs::write(target.join("notes.md"), "mine").unwrap();
 
-            remove(&store, "s1", "agent_a").unwrap();
-            assert_eq!(recorded_tools(&store, "s1"), ["agent_b"], "{name}");
-            let err = remove(&store, "s1", "agent_b").unwrap_err();
-            assert_eq!(
-                err.kind,
-                crate::core::error::ErrorKind::TargetConflict,
-                "{name}"
-            );
-            assert_eq!(recorded_tools(&store, "s1"), ["agent_b"], "{name}");
-            assert_eq!(
-                fs::read_to_string(target.join("notes.md")).unwrap(),
-                "mine",
-                "{name}"
-            );
-        }
+        undeploy(&store, "s1", "agent_a").unwrap();
+        assert_eq!(recorded_tools(&store, "s1"), ["agent_b"]);
+        let err = undeploy(&store, "s1", "agent_b").unwrap_err();
+        assert_eq!(
+            err.kind,
+            crate::core::error::ErrorKind::TargetConflict,
+        );
+        assert_eq!(recorded_tools(&store, "s1"), ["agent_b"]);
+        assert_eq!(
+            fs::read_to_string(target.join("notes.md")).unwrap(),
+            "mine",
+        );
     }
 
     /// Removing one agent of a shared directory keeps the directory and the
     /// other agent's record; removing the last one deletes the directory.
     #[test]
     fn shared_skills_dir_removal_keeps_the_other_agents_deployment() {
-        for (name, remove) in REMOVALS {
-            let (_tmp, store, target) = shared_dir_with_one_skill();
-            sync_skill_to_tool_internal(&store, "s1", "agent_a").unwrap();
-            sync_skill_to_tool_internal(&store, "s1", "agent_b").unwrap();
+        let (_tmp, store, target) = shared_dir_with_one_skill();
+        sync_skill_to_tool_internal(&store, "s1", "agent_a").unwrap();
+        sync_skill_to_tool_internal(&store, "s1", "agent_b").unwrap();
 
-            remove(&store, "s1", "agent_a").unwrap();
-            assert_eq!(recorded_tools(&store, "s1"), ["agent_b"], "{name}");
-            assert_eq!(
-                fs::read_to_string(target.join("unique.txt")).unwrap(),
-                "library",
-                "{name}: agent_b's deployment must survive"
-            );
+        undeploy(&store, "s1", "agent_a").unwrap();
+        assert_eq!(recorded_tools(&store, "s1"), ["agent_b"]);
+        assert_eq!(
+            fs::read_to_string(target.join("unique.txt")).unwrap(),
+            "library",
+            "agent_b's deployment must survive"
+        );
 
-            remove(&store, "s1", "agent_b").unwrap();
-            assert!(recorded_tools(&store, "s1").is_empty(), "{name}");
-            assert!(
-                fs::symlink_metadata(&target).is_err(),
-                "{name}: the last agent's removal must delete the directory"
-            );
-        }
+        undeploy(&store, "s1", "agent_b").unwrap();
+        assert!(recorded_tools(&store, "s1").is_empty());
+        assert!(
+            fs::symlink_metadata(&target).is_err(),
+            "the last agent's removal must delete the directory"
+        );
     }
 
     /// `.DS_Store` is left out of the content hash, so it does not stop an
@@ -1832,35 +1898,32 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn removal_through_a_symlinked_parent_keeps_the_other_agents_directory() {
-        for (name, remove) in REMOVALS {
-            let tmp = tempdir().unwrap();
-            let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
-            let real = tmp.path().join("real").join("skills");
-            fs::create_dir_all(&real).unwrap();
-            std::os::unix::fs::symlink(tmp.path().join("real"), tmp.path().join("alias")).unwrap();
-            let alias = tmp.path().join("alias").join("skills");
-            configure_custom_tools(&store, &[("agent_a", &real), ("agent_b", &alias)]);
-            let dir = write_skill_dir(&tmp.path().join("central"), "demo", "library");
-            store
-                .insert_skill(&sample_skill("s1", "demo", &dir))
-                .unwrap();
-            sync_skill_to_tool_internal(&store, "s1", "agent_a").unwrap();
-            sync_skill_to_tool_internal(&store, "s1", "agent_b").unwrap();
-            assert_eq!(
-                recorded_tools(&store, "s1"),
-                ["agent_a", "agent_b"],
-                "{name}"
-            );
+        let tmp = tempdir().unwrap();
+        let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
+        let real = tmp.path().join("real").join("skills");
+        fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("real"), tmp.path().join("alias")).unwrap();
+        let alias = tmp.path().join("alias").join("skills");
+        configure_custom_tools(&store, &[("agent_a", &real), ("agent_b", &alias)]);
+        let dir = write_skill_dir(&tmp.path().join("central"), "demo", "library");
+        store
+            .insert_skill(&sample_skill("s1", "demo", &dir))
+            .unwrap();
+        sync_skill_to_tool_internal(&store, "s1", "agent_a").unwrap();
+        sync_skill_to_tool_internal(&store, "s1", "agent_b").unwrap();
+        assert_eq!(
+            recorded_tools(&store, "s1"),
+            ["agent_a", "agent_b"],
+        );
 
-            remove(&store, "s1", "agent_a").unwrap();
-            assert!(
-                real.join("demo/unique.txt").exists(),
-                "{name}: agent_b's directory was deleted"
-            );
-            assert_eq!(recorded_tools(&store, "s1"), ["agent_b"], "{name}");
+        undeploy(&store, "s1", "agent_a").unwrap();
+        assert!(
+            real.join("demo/unique.txt").exists(),
+            "agent_b's directory was deleted"
+        );
+        assert_eq!(recorded_tools(&store, "s1"), ["agent_b"]);
 
-            remove(&store, "s1", "agent_b").unwrap();
-            assert!(fs::symlink_metadata(real.join("demo")).is_err(), "{name}");
-        }
+        undeploy(&store, "s1", "agent_b").unwrap();
+        assert!(fs::symlink_metadata(real.join("demo")).is_err());
     }
 }

@@ -302,22 +302,23 @@ pub fn edited_copy_conflicts(
         .map(|t| ownership_key(Path::new(&t.target_path), &mut memo))
         .collect();
 
-    // Rows of one path decide together, as in `apply_remove`.
-    let mut by_path: Vec<(PathBuf, Vec<&SkillTargetRecord>)> = Vec::new();
+    // Rows of one place decide together, as in `apply_remove`.
+    let mut by_place: Vec<(PathBuf, Vec<&SkillTargetRecord>)> = Vec::new();
     for row in &doomed {
-        let path = PathBuf::from(&row.target_path);
-        match by_path.iter_mut().find(|(p, _)| *p == path) {
+        let place = ownership_key(Path::new(&row.target_path), &mut memo);
+        match by_place.iter_mut().find(|(p, _)| *p == place) {
             Some((_, rows)) => rows.push(row),
-            None => by_path.push((path, vec![row])),
+            None => by_place.push((place, vec![row])),
         }
     }
 
     let mut conflicts = Vec::new();
-    for (path, rows) in by_path {
+    for (place, rows) in by_place {
+        let path = PathBuf::from(&rows[0].target_path);
         // Conflicting records keep the object anyway, and only a copy can
         // hold edits.
         if rows.iter().any(|row| row.mode != "copy")
-            || still_used.contains(&ownership_key(&path, &mut memo))
+            || still_used.contains(&place)
         {
             continue;
         }
@@ -372,9 +373,11 @@ pub fn refuse_edited_copies(
 /// A deployment in a folder that agents outside the undeploy use too.
 pub struct SharedFolder {
     pub path: String,
-    /// Everyone else who loses the skill with this folder.
+    /// The others that read it now, so would lose the skill with it.
+    pub readers: Vec<String>,
+    /// `readers`, and those that only have a record there.
     pub others: Vec<String>,
-    /// Those of them with a record there, which has to go with the folder.
+    /// The records of others there, which have to go with the folder.
     pub recorded: Vec<SkillTargetRecord>,
 }
 
@@ -427,13 +430,16 @@ pub fn shared_folders(
         if !concerned {
             continue;
         }
+        let readers: Vec<String> =
+            readers.into_iter().filter(|key| !tool_keys.contains(key)).collect();
         let mut others: Vec<String> = recorded.iter().map(|other| other.tool.clone()).collect();
-        others.extend(readers.into_iter().filter(|key| !tool_keys.contains(key)));
+        others.extend(readers.iter().cloned());
         others.sort();
         others.dedup();
         if !others.is_empty() {
             folders.push(SharedFolder {
                 path: row.target_path.clone(),
+                readers,
                 others,
                 recorded,
             });
@@ -455,6 +461,16 @@ fn readers_of(agents: &[tool_adapters::ToolAdapter], place: &Path) -> Vec<String
         })
         .map(|agent| agent.key.clone())
         .collect()
+}
+
+/// The other `agents` that read the folder `adapter` deploys into.
+pub fn read_by(
+    agents: &[tool_adapters::ToolAdapter],
+    adapter: &tool_adapters::ToolAdapter,
+) -> Vec<String> {
+    let mut readers = readers_of(agents, &canonical_root(&adapter.skills_dir()).join("skill"));
+    readers.retain(|key| *key != adapter.key);
+    readers
 }
 
 /// Refuse an undeploy that would take a skill from agents it does not name.
@@ -2198,11 +2214,14 @@ fn apply_remove(
     // afterwards keeps the survivor set honest if any delete failed. Reading
     // must not fail open — treating a DB error as "nothing survives" would
     // authorize removing a path another tool is still using.
+    // A record that stays keeps its files below, and the call ends in its error.
+    let mut result = Ok(());
     for SkillTargetRecord { skill_id, tool, .. } in &to_delete {
         if let Err(e) = store.delete_target(skill_id, tool) {
             log::warn!(
                 "apply_skills_to_tools(Remove): failed to delete target record for skill {skill_id} / {tool}: {e}"
             );
+            result = Err(AppError::db(e));
         }
     }
 
@@ -2224,24 +2243,25 @@ fn apply_remove(
                 "apply_skills_to_tools(Remove): cannot verify remaining references ({e}); \
                  leaving every affected path on disk"
             );
-            return Ok(());
+            return result;
         }
     };
 
-    // One path may be claimed by several doomed rows. Their modes must agree
+    // One place may be claimed by several doomed rows, by different paths too. Their modes must agree
     // before anything is deleted: disagreement means we do not actually know
     // what we put there, and for a fix whose whole purpose is preservation,
     // ambiguous evidence has to preserve. (Taking whichever mode happens to
     // match would let a stale `copy` row authorize deleting a user directory
     // that replaced our symlink.)
     let mut candidates: Vec<(&Path, Vec<&SkillTargetRecord>)> = Vec::new();
-    let mut seen: HashMap<&Path, usize> = HashMap::new();
+    let mut seen: HashMap<PathBuf, usize> = HashMap::new();
     for row in &to_delete {
         let path = Path::new(&row.target_path);
-        match seen.get(path) {
+        let place = ownership_key(path, &mut key_memo);
+        match seen.get(&place) {
             Some(index) => candidates[*index].1.push(row),
             None => {
-                seen.insert(path, candidates.len());
+                seen.insert(place, candidates.len());
                 candidates.push((path, vec![row]));
             }
         }
@@ -2313,7 +2333,7 @@ fn apply_remove(
         "apply_skills_to_tools(Remove): pairs={} fs_removed={removed} preserved={preserved}",
         to_delete.len(),
     );
-    Ok(())
+    result
 }
 
 #[cfg(test)]

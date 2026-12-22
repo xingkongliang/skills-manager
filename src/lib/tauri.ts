@@ -16,6 +16,8 @@ export interface ToolInfo {
   has_project_path_override: boolean;
   category: ToolCategory;
   icon: string | null;
+  /** Other installed agents that read `skills_dir`. */
+  read_by: string[];
 }
 
 export interface ManagedSkill {
@@ -460,9 +462,16 @@ export const syncSkillToTool = (skillId: string, tool: string) =>
   invoke<void>("sync_skill_to_tool", { skillId, tool });
 
 /** Refused with a `target_conflict` when the agent's copy holds content the
- *  library lacks; `force` deletes it anyway (see `useEditedCopyOffer`). */
-export const unsyncSkillFromTool = (skillId: string, tool: string, force = false) =>
-  invoke<void>("unsync_skill_from_tool", { skillId, tool, force });
+ *  library lacks; `force` deletes it anyway. The skill goes from every agent
+ *  reading that folder: `sharedWith` are the keys of those the user was told
+ *  about (`tool.read_by`), and it is refused when there are more. Ask first
+ *  (see `useGuardedRemoval`). */
+export const unsyncSkillFromTool = (
+  skillId: string,
+  tool: string,
+  force: boolean,
+  sharedWith: string[]
+) => invoke<void>("unsync_skill_from_tool", { skillId, tool, force, sharedWith });
 
 // ── Scan ──
 

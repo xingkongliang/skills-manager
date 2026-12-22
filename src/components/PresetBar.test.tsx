@@ -136,6 +136,14 @@ describe("PresetBar", () => {
     expect(container.textContent).not.toContain("presetActions.sharedTitle");
   });
 
+  it("says who else loses the skills when they read the same folder", async () => {
+    props.alsoAffects = ["Cursor"];
+    props.existsInWorkspace = () => true;
+    await render();
+    await act(async () => removeButton()!.click());
+    expect(container.textContent).toContain('sharedFolder.message {"agents":"Cursor"}');
+  });
+
   it("names the paths in the way and retries, staying open while they are", async () => {
     vi.mocked(props.onAddPreset).mockRejectedValue({
       kind: "target_conflict", message: "Refusing to deploy",

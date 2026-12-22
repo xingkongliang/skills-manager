@@ -1206,6 +1206,11 @@
     "fullChangelog": "查看完整更新日志",
     "close": "关闭"
   },
+  "sharedFolder": {
+    "title": "同时从其他 Agent 移除？",
+    "message": "这些 Agent 读取同一个文件夹，也会一起失去它：{{agents}}。",
+    "confirm": "全部移除"
+  },
   "editedCopy": {
     "title": "删除 Agent 里改过的副本？",
     "message": "这个 Agent 里的 Skill 副本有技能库里没有的改动。移除这个 Skill 会把副本连同这些改动一起删掉。想保留，请先取消，把需要的内容从下面这个文件夹里复制出来。",
