@@ -2341,15 +2341,15 @@ mod sync_desired_targets_tests {
     use std::fs;
     use tempfile::tempdir;
 
-    /// Codex, Pi and others read `~/.agents/skills` besides their own folder,
-    /// so a skill removed there is gone for them too.
+    /// Codex, OpenCode and others read `~/.agents/skills` besides their own
+    /// folder, so a skill removed there is gone for them too.
     #[test]
     fn an_agent_reads_the_folders_it_also_scans() {
         let tmp = tempdir().unwrap();
         let shared = tmp.path().join("shared");
         fs::create_dir_all(&shared).unwrap();
         let mut agents = tool_adapters::default_tool_adapters();
-        agents.retain(|agent| ["codex", "claude_code"].contains(&agent.key.as_str()));
+        agents.retain(|agent| ["codex", "claude_code", "opencode"].contains(&agent.key.as_str()));
         for agent in &mut agents {
             agent.override_skills_dir =
                 Some(tmp.path().join(&agent.key).to_string_lossy().to_string());
@@ -2358,7 +2358,7 @@ mod sync_desired_targets_tests {
             }
         }
         let place = ownership_key(&shared.join("demo"), &mut HashMap::new());
-        assert_eq!(readers_of(&agents, &place), ["codex"]);
+        assert_eq!(readers_of(&agents, &place), ["codex", "opencode"]);
     }
 
     /// Two adapters can point at the same skills directory — `amp` and
