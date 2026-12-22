@@ -180,6 +180,25 @@ describe("the order on a preset's page", () => {
     await key(handles[2], "Space");
     expect(mocks.invoke).toHaveBeenCalledWith("reorder_preset_skills", { presetId: "preset", skillIds: ["alpha", "gamma"] });
   });
+
+  it("keeps the place of members that a filter hides", async () => {
+    membersOf(new Set(["alpha", "beta", "gamma"]));
+    app.managedSkills = app.managedSkills.map((s) => ({ ...s, tags: s.id === "alpha" ? [] : ["shown"] }));
+    mocks.invoke.mockImplementation(async (cmd: string) =>
+      cmd === "get_settings" || cmd === "git_backup_status" ? null
+        : cmd === "get_preset_skill_order" ? ["alpha", "beta", "gamma"]
+          : cmd === "get_all_tags" ? ["shown"] : []);
+    const node = await render("list");
+    click(Array.from(node.querySelectorAll("button")).find((b) => b.textContent === "shown")!);
+    expect(names(node)).toEqual(["beta", "gamma"]);
+    const handles = node.querySelectorAll<HTMLElement>('[title="mySkills.dragToReorder"]');
+    stackVertically(Array.from(handles, (h) => h.closest(".app-panel")!.parentElement!));
+    handles[1].focus();
+    await key(handles[1], "Space");
+    await key(handles[1], "ArrowUp");
+    await key(handles[1], "Space");
+    expect(mocks.invoke).toHaveBeenCalledWith("reorder_preset_skills", { presetId: "preset", skillIds: ["alpha", "gamma", "beta"] });
+  });
 });
 
 it("shows the user's note in the list, with the description on hover", async () => {

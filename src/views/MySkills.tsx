@@ -485,30 +485,30 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
       const { active, over } = event;
       if (!over || active.id === over.id || !viewedPreset) return;
 
-      // Only the preset's own skills have an order. One just switched off can
-      // still sit between them, so move first and leave it out after.
-      const inPreset = (s: ManagedSkill) => s.preset_ids.includes(viewedPreset.id);
-      const oldIndex = filtered.findIndex((s) => s.id === active.id);
-      const newIndex = filtered.findIndex((s) => s.id === over.id);
-      if (oldIndex === -1 || newIndex === -1 || !inPreset(filtered[oldIndex])) return;
-
-      const moving = [...filtered];
-      const [moved] = moving.splice(oldIndex, 1);
-      moving.splice(newIndex, 0, moved);
-      const reordered = moving.filter(inPreset);
+      // Move within the whole page's order, also when a filter hides part of
+      // it, then keep the preset's own skills: only those have an order.
+      const inPreset = new Set(
+        skills.filter((s) => s.preset_ids.includes(viewedPreset.id)).map((s) => s.id)
+      );
+      const moving = [...(heldOrder ?? presetOrder)];
+      const oldIndex = moving.indexOf(String(active.id));
+      const newIndex = moving.indexOf(String(over.id));
+      if (oldIndex === -1 || newIndex === -1 || !inPreset.has(String(active.id))) return;
+      moving.splice(newIndex, 0, ...moving.splice(oldIndex, 1));
+      const reordered = moving.filter((id) => inPreset.has(id));
 
       // Optimistic update
-      setPresetSkillOrder(reordered.map((s) => s.id));
+      setPresetSkillOrder(reordered);
       setHeldOrder(null);
 
       try {
-        await api.reorderPresetSkills(viewedPreset.id, reordered.map((s) => s.id));
+        await api.reorderPresetSkills(viewedPreset.id, reordered);
       } catch {
         // Revert on failure
         await api.getPresetSkillOrder(viewedPreset.id).then(setPresetSkillOrder).catch(() => {});
       }
     },
-    [filtered, viewedPreset]
+    [skills, viewedPreset, heldOrder, presetOrder]
   );
 
   // Grouped order is source order, not the preset's order, so dragging would
