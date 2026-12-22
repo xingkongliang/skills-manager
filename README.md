@@ -115,7 +115,7 @@ Every installer ships the CLI inside the app — see [Where the binary lives](#w
 3. Click a **Preset** pill to activate its skills for that agent, or use **+ Add Skills** to pick from your library and toggle target agents inline. Active presets show a ✓; partial installs show a count badge.
 4. To manage project-local skills, open a **Project Workspace** and use the same preset pills or the **+ Add Skills** picker with its multi-agent target selector.
 5. Configure agent paths, custom tools, theme, language, proxy, and Git preferences in **Settings**.
-6. If you want history or multi-machine sync, open **Backup** in the sidebar and click **Sign in with GitHub** — backup and cross-device sync run automatically from then on.
+6. If you want history or multi-machine sync, open **Backup** from **Settings** or the library toolbar and click **Sign in with GitHub** — backup and cross-device sync run automatically from then on.
 
 ## Let your agents manage skills
 
@@ -131,7 +131,7 @@ npx skills add xingkongliang/skills-manager
 
 ## Backup & Multi-Device Sync
 
-The **Backup** page (sidebar) keeps your skill library versioned in a Git repository. One device gets versioned backup with restorable snapshots; several devices connected to the same repository stay in sync with each other automatically. The remote stays a plain Git repository — you can `git clone` it anywhere, no lock-in.
+The **Backup** page keeps your skill library versioned in a Git repository. One device gets versioned backup with restorable snapshots; several devices connected to the same repository stay in sync with each other automatically. The remote stays a plain Git repository — you can `git clone` it anywhere, no lock-in.
 
 ### Connect
 
