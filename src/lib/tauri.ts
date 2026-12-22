@@ -802,6 +802,14 @@ export const switchPreset = (id: string) =>
 export const applyPresetToDefault = (id: string) =>
   invoke<void>("apply_preset_to_default", { id });
 
+/** Deploy what `agents` lack of a preset, all or nothing when something is in
+ *  the way. Resolves to why each item that could not be written failed. */
+export const addPresetToAgents = (presetId: string, agents: string[]) =>
+  invoke<string[]>("add_preset_to_agents", { presetId, agents });
+
+export const addPresetToProject = (presetId: string, projectId: string, agents: string[]) =>
+  invoke<void>("add_preset_to_project", { presetId, projectId, agents });
+
 export const addSkillToPreset = (skillId: string, presetId: string) =>
   invoke<void>("add_skill_to_preset", { skillId, presetId });
 

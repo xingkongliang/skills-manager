@@ -26,7 +26,7 @@
       },
       "presets": {
         "title": "Preset",
-        "description": "把 Skills 組織成命名的 Preset。在任意工作區點擊 Preset 標籤，即可一鍵啟用或停用其全部 Skills。已啟用的 Preset 顯示 ✓，部分安裝的顯示數量。套用 Preset 是一次性操作，不會自動同步。"
+        "description": "把 Skills 組織成命名的 Preset。在任意工作區點擊 Preset 標籤，即可一鍵補齊缺少的 Skills，點旁邊的 × 則移除。已啟用的 Preset 顯示 ✓，部分安裝的顯示數量。套用 Preset 是一次性操作，不會自動同步。"
       },
       "install": {
         "title": "安裝 Skills",

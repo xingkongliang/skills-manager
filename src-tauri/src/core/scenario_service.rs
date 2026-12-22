@@ -1788,10 +1788,23 @@ pub fn apply_skills_to_tools(
         refuse_edited_copies(store, skill_ids, tool_keys)?;
     }
     match mode {
-        BatchApplyMode::Add => apply_add(store, skill_ids, tool_keys, false),
+        BatchApplyMode::Add => add_skills_to_tools(store, skill_ids, tool_keys).map(|_| ()),
         BatchApplyMode::Remove => apply_remove(store, skill_ids, tool_keys, false),
         BatchApplyMode::ForceRemove => apply_remove(store, skill_ids, tool_keys, true),
     }
+}
+
+/// A (skill id, agent key) pair a batch wrote, or failed to.
+pub type WrittenPair = (String, String, Result<(), AppError>);
+
+/// [`BatchApplyMode::Add`], returning what was written. A pair that is not
+/// listed was there already.
+pub fn add_skills_to_tools(
+    store: &SkillStore,
+    skill_ids: &[String],
+    tool_keys: &[String],
+) -> Result<Vec<WrittenPair>, AppError> {
+    apply_add(store, skill_ids, tool_keys, false)
 }
 
 /// Check the same targets and ownership rules as batch deployment without writing.
@@ -1803,7 +1816,7 @@ pub fn preflight_add_skills_to_tools(
     if skill_ids.is_empty() || tool_keys.is_empty() {
         return Ok(());
     }
-    apply_add(store, skill_ids, tool_keys, true)
+    apply_add(store, skill_ids, tool_keys, true).map(|_| ())
 }
 
 fn apply_add(
@@ -1811,7 +1824,7 @@ fn apply_add(
     skill_ids: &[String],
     tool_keys: &[String],
     preflight_only: bool,
-) -> Result<(), AppError> {
+) -> Result<Vec<WrittenPair>, AppError> {
     let configured_mode = store.get_setting("sync_mode").map_err(AppError::db)?;
     let disabled = tool_service::get_disabled_tools(store);
 
@@ -1961,11 +1974,10 @@ fn apply_add(
         return Err(AppError::target_conflict(summary, conflicts));
     }
     if preflight_only {
-        return Ok(());
+        return Ok(Vec::new());
     }
 
-    let mut synced = 0usize;
-    let mut failed = 0usize;
+    let mut written: Vec<WrittenPair> = Vec::new();
     let mut left = 0usize;
     for pair in &plan {
         let PlannedPair {
@@ -2002,7 +2014,7 @@ fn apply_add(
             left += 1;
             continue;
         };
-        match sync_engine::sync_skill(
+        let outcome = match sync_engine::sync_skill(
             source,
             target,
             *mode,
@@ -2022,32 +2034,27 @@ fn apply_add(
                     last_error: None,
                     source_hash: skill.content_hash.clone(),
                 };
-                if let Err(e) = store.insert_target(&target_record) {
-                    log::warn!(
-                        "apply_skills_to_tools: failed to insert target for skill {skill_id} / {tool_key}: {e}"
-                    );
-                    failed += 1;
-                } else {
-                    synced += 1;
-                }
+                store.insert_target(&target_record).map_err(AppError::db)
             }
-            Err(e) => {
-                failed += 1;
-                log::warn!(
-                    "apply_skills_to_tools: failed to sync skill {skill_id} ({}) to {}: {e}",
-                    skill.name,
-                    target.display()
-                );
-            }
+            Err(e) => Err(AppError::io(format!("{}: {e}", target.display()))),
+        };
+        if let Err(e) = &outcome {
+            log::warn!(
+                "apply_skills_to_tools: failed to deploy skill {skill_id} ({}) to {tool_key}: {e}",
+                skill.name
+            );
         }
+        written.push((skill_id.clone(), tool_key.clone(), outcome));
     }
 
     log::info!(
-        "apply_skills_to_tools(Add): skills={} tools={} synced={synced} left={left} failed={failed}",
+        "apply_skills_to_tools(Add): skills={} tools={} written={} left={left} failed={}",
         skill_ids.len(),
         adapters.len(),
+        written.len(),
+        written.iter().filter(|(_, _, outcome)| outcome.is_err()).count(),
     );
-    Ok(())
+    Ok(written)
 }
 
 /// `force` deletes copies that hold content the library lacks; without it the

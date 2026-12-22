@@ -921,12 +921,12 @@ export function ProjectDetail() {
     [findProjectPresetVariant]
   );
 
-  const handleAddPresetSkillToProject = useCallback(
-    async (skill: ManagedSkill, agentKey: string) => {
-      if (!id) return;
-      await api.exportSkillToProject(skill.id, id, [agentKey]);
+  const handleAddPresetToProject = useCallback(
+    async (preset: api.Preset) => {
+      if (id) await api.addPresetToProject(preset.id, id, presetBarAgentKeys);
+      return [];
     },
-    [id]
+    [id, presetBarAgentKeys]
   );
 
   const handleRemovePresetSkillFromProject = useCallback(
@@ -1150,7 +1150,7 @@ export function ProjectDetail() {
             agentKeys={presetBarAgentKeys}
             statusMode="logical-skill"
             existsInWorkspace={presetSkillExistsInProject}
-            onAddSkill={handleAddPresetSkillToProject}
+            onAddPreset={handleAddPresetToProject}
             onRemoveSkill={handleRemovePresetSkillFromProject}
             onComplete={handlePresetActionComplete}
             confirmRemove={confirmPresetRemoval}

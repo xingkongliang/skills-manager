@@ -1477,18 +1477,17 @@ fn run_skill_deployment(
         scenario_service::refuse_edited_copies(store, &skill_ids, &agent_keys)
             .map_err(map_app_err)?;
     } else if !dry_run {
-        scenario_service::apply_skills_to_tools(
-            store,
-            &skill_ids,
-            &agent_keys,
-            if deploy {
-                scenario_service::BatchApplyMode::Add
-            } else if force {
+        let written = if deploy {
+            scenario_service::add_skills_to_tools(store, &skill_ids, &agent_keys)
+        } else {
+            let mode = if force {
                 scenario_service::BatchApplyMode::ForceRemove
             } else {
                 scenario_service::BatchApplyMode::Remove
-            },
-        )
+            };
+            scenario_service::apply_skills_to_tools(store, &skill_ids, &agent_keys, mode)
+                .map(|_| Vec::new())
+        }
         .map_err(map_app_err)?;
         let verification = verify_deployment_state(
             store,
@@ -1497,6 +1496,7 @@ fn run_skill_deployment(
             deploy,
             &existing_targets,
             force,
+            &written,
         )?;
         for skill in &skills {
             for agent in &agent_keys {
@@ -1545,6 +1545,7 @@ fn verify_deployment_state(
     deployed: bool,
     previous_targets: &[app_lib::core::skill_store::SkillTargetRecord],
     forced: bool,
+    written: &[scenario_service::WrittenPair],
 ) -> anyhow::Result<DeploymentVerification> {
     let current_targets = store.get_all_targets()?;
     let adapter_roots = adapter_skills_roots(store);
@@ -1558,6 +1559,14 @@ fn verify_deployment_state(
                 .iter()
                 .find(|target| target.skill_id == *skill_id && target.tool == *agent_key);
             if deployed {
+                // An earlier deployment still on disk must not hide this.
+                if let Some((_, _, Err(error))) = written
+                    .iter()
+                    .find(|(skill, agent, _)| skill == skill_id && agent == agent_key)
+                {
+                    failures.push(format!("{skill_id}@{agent_key}: {error}"));
+                    continue;
+                }
                 match current.filter(|target| target.status == "ok") {
                     Some(target) => {
                         if adapter_roots.get(agent_key).is_some_and(|root| {
@@ -3374,18 +3383,17 @@ fn run_preset_deployment(
         scenario_service::refuse_edited_copies(store, &skill_ids, &agent_keys)
             .map_err(map_app_err)?;
     } else if !dry_run {
-        scenario_service::apply_skills_to_tools(
-            store,
-            &skill_ids,
-            &agent_keys,
-            if deploy {
-                scenario_service::BatchApplyMode::Add
-            } else if force {
+        let written = if deploy {
+            scenario_service::add_skills_to_tools(store, &skill_ids, &agent_keys)
+        } else {
+            let mode = if force {
                 scenario_service::BatchApplyMode::ForceRemove
             } else {
                 scenario_service::BatchApplyMode::Remove
-            },
-        )
+            };
+            scenario_service::apply_skills_to_tools(store, &skill_ids, &agent_keys, mode)
+                .map(|_| Vec::new())
+        }
         .map_err(map_app_err)?;
         let verification = verify_deployment_state(
             store,
@@ -3394,6 +3402,7 @@ fn run_preset_deployment(
             deploy,
             &existing_targets,
             force,
+            &written,
         )?;
         for skill_id in &skill_ids {
             let skill = store
@@ -5038,6 +5047,36 @@ mod tests {
         assert_eq!(PathBuf::from(&targets[0].target_path), new_root.join("demo"));
 
         assert_eq!(deploy(false).changed_pairs, 0, "nothing left to do");
+    }
+
+    /// A write that failed was only logged; the report judged by the record and
+    /// the folder an earlier deployment had left.
+    #[cfg(unix)]
+    #[test]
+    fn a_deploy_reports_the_write_that_failed() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempdir().unwrap();
+        let (store, root) = sync_mode_fixture(tmp.path(), "copy");
+        let deploy = || {
+            run_skill_deployment(
+                &store,
+                &["demo".to_string()],
+                &["test_agent".to_string()],
+                true,
+                false,
+                false,
+            )
+        };
+        deploy().unwrap();
+        fs::remove_dir_all(root.join("demo")).unwrap();
+        let library = store.get_skill_by_id("skill-demo").unwrap().unwrap().central_path;
+        fs::set_permissions(Path::new(&library).join("SKILL.md"), fs::Permissions::from_mode(0o000))
+            .unwrap();
+
+        let message = format!("{:#}", deploy().unwrap_err());
+
+        assert!(message.contains("Permission denied"), "{message}");
+        assert!(!root.join("demo").exists());
     }
 
     /// A deploy leaves an edited copy as it is, so it may still hold an old

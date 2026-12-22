@@ -35,7 +35,7 @@ import { DetailEmptyPaper, DetailPaper } from "../components/DetailPaper";
 import { SkillMarkdown } from "../components/SkillMarkdown";
 import { DocumentDiffViewer } from "../components/DocumentDiffViewer";
 import * as api from "../lib/tauri";
-import type { ManagedSkill, ProjectSkill } from "../lib/tauri";
+import type { ManagedSkill, Preset, ProjectSkill } from "../lib/tauri";
 import { getErrorMessage } from "../lib/error";
 import { normalizeSkillSearch, skillSearchMatches } from "../lib/skillSearch";
 import { getTagActiveColor, getTagColor, pruneStaleTagFilters, UNTAGGED_FILTER } from "../lib/skillTags";
@@ -715,9 +715,19 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
     []
   );
 
-  const handlePresetAdd = useCallback(async (skill: ManagedSkill, agentK: string) => {
-    await api.syncSkillToTool(skill.id, agentK);
-  }, []);
+  const handlePresetAdd = useCallback(
+    (preset: Preset) => api.addPresetToAgents(preset.id, presetBarAgentKeys),
+    [presetBarAgentKeys]
+  );
+  const presetAlsoAffects = useMemo(() => {
+    const dirs = new Set(
+      tools.filter((tool) => presetBarAgentKeys.includes(tool.key)).map((tool) => tool.skills_dir)
+    );
+    return tools
+      .filter((tool) => tool.installed && tool.enabled && dirs.has(tool.skills_dir))
+      .filter((tool) => !presetBarAgentKeys.includes(tool.key))
+      .map((tool) => tool.display_name);
+  }, [presetBarAgentKeys, tools]);
 
   // PresetBar reports the first failure's message; an edited copy is kept,
   // and this says so in the user's language.
@@ -867,7 +877,8 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
               managedSkills={managedSkills}
               agentKeys={presetBarAgentKeys}
               existsInWorkspace={existsInGlobal}
-              onAddSkill={handlePresetAdd}
+              onAddPreset={handlePresetAdd}
+              alsoAffects={presetAlsoAffects}
               onRemoveSkill={handlePresetRemove}
               onComplete={handlePresetComplete}
             />
@@ -1067,7 +1078,8 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
             managedSkills={managedSkills}
             agentKeys={presetBarAgentKeys}
             existsInWorkspace={existsInGlobal}
-            onAddSkill={handlePresetAdd}
+            onAddPreset={handlePresetAdd}
+            alsoAffects={presetAlsoAffects}
             onRemoveSkill={handlePresetRemove}
             onComplete={handlePresetComplete}
           />
