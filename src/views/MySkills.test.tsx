@@ -171,6 +171,8 @@ describe("the order on a preset's page", () => {
     const node = await render("list");
     await act(async () => { node.querySelectorAll<HTMLElement>('[role="switch"]')[1].click(); });
     membersOf(new Set(["alpha", "gamma"]));
+    // Installed and added to the preset from the command line meanwhile.
+    app.managedSkills = [...app.managedSkills, { ...skills[0], id: "new", name: "new" }];
     await render("list");
     const handles = node.querySelectorAll<HTMLElement>('[title="mySkills.dragToReorder"]');
     stackVertically(Array.from(handles, (h) => h.closest(".app-panel")!.parentElement!));
@@ -178,7 +180,7 @@ describe("the order on a preset's page", () => {
     await key(handles[2], "Space");
     await key(handles[2], "ArrowUp"); // onto beta
     await key(handles[2], "Space");
-    expect(mocks.invoke).toHaveBeenCalledWith("reorder_preset_skills", { presetId: "preset", skillIds: ["alpha", "gamma"] });
+    expect(mocks.invoke).toHaveBeenCalledWith("reorder_preset_skills", { presetId: "preset", skillIds: ["alpha", "gamma", "new"] });
   });
 
   it("keeps the place of members that a filter hides", async () => {

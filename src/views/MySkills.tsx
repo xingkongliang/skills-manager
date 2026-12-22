@@ -347,6 +347,11 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
         a.name.localeCompare(b.name))
       .map((skill) => skill.id);
   }, [skills, viewedPreset, presetSkillOrder]);
+  // What the page shows: the held order, then skills that arrived since.
+  const pageOrder = useMemo(
+    () => (heldOrder ? [...new Set([...heldOrder, ...presetOrder])] : presetOrder),
+    [heldOrder, presetOrder]
+  );
 
   const { filtered, sourceOptions, preSelectionSourceGroups } = useMemo(() => {
     const result = skills.filter((skill) => {
@@ -378,7 +383,7 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
     });
 
     if (viewedPreset) {
-      const rank = new Map((heldOrder ?? presetOrder).map((id, index) => [id, index]));
+      const rank = new Map(pageOrder.map((id, index) => [id, index]));
       const rankOf = (skill: ManagedSkill) => rank.get(skill.id) ?? rank.size;
       result.sort((a, b) => rankOf(a) - rankOf(b));
     }
@@ -399,7 +404,7 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
       sourceOptions: candidates,
       preSelectionSourceGroups: groups,
     };
-  }, [skills, skillDisplayNames, normalizedQuery, channelFilters, tagFilters, sourceSelection, filterMode, viewedPreset, heldOrder, presetOrder]);
+  }, [skills, skillDisplayNames, normalizedQuery, channelFilters, tagFilters, sourceSelection, filterMode, viewedPreset, pageOrder]);
 
   // Without a source selection the groups from above already describe
   // `filtered`; only a narrowing selection forces a rebuild. That rebuild must
@@ -490,7 +495,7 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
       const inPreset = new Set(
         skills.filter((s) => s.preset_ids.includes(viewedPreset.id)).map((s) => s.id)
       );
-      const moving = [...(heldOrder ?? presetOrder)];
+      const moving = [...pageOrder];
       const oldIndex = moving.indexOf(String(active.id));
       const newIndex = moving.indexOf(String(over.id));
       if (oldIndex === -1 || newIndex === -1 || !inPreset.has(String(active.id))) return;
@@ -508,7 +513,7 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
         await api.getPresetSkillOrder(viewedPreset.id).then(setPresetSkillOrder).catch(() => {});
       }
     },
-    [skills, viewedPreset, heldOrder, presetOrder]
+    [skills, viewedPreset, pageOrder]
   );
 
   // Grouped order is source order, not the preset's order, so dragging would
