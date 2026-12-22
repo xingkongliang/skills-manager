@@ -3,6 +3,7 @@ import {
   DownloadCloud,
   UploadCloud,
   Github,
+  Globe,
   Box,
   Star,
   TrendingUp,
@@ -1050,7 +1051,6 @@ export function InstallSkills() {
                       const displayName = skill.name || skill.skill_id;
                       const showSkillId = skill.skill_id.trim() !== displayName.trim();
                       const owner = skill.source.split("/")[0];
-                      const avatarUrl = `https://github.com/${owner}.png?size=32`;
                       const sourceRef = `${skill.source}/${skill.skill_id}`;
                       const isInstalled = installedSourceRefs.has(sourceRef);
 
@@ -1061,12 +1061,19 @@ export function InstallSkills() {
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex min-w-0 flex-1 items-center gap-2">
-                            <img
-                              src={avatarUrl}
-                              alt={owner}
-                              className="h-6 w-6 shrink-0 rounded-full border border-border-subtle"
-                              loading="lazy"
-                            />
+                            {skill.source.includes("/") ? (
+                              <img
+                                src={`https://github.com/${owner}.png?size=32`}
+                                alt={owner}
+                                className="h-6 w-6 shrink-0 rounded-full border border-border-subtle"
+                                loading="lazy"
+                              />
+                            ) : (
+                              // A website, not a GitHub owner with an avatar.
+                              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-border-subtle text-muted">
+                                <Globe className="h-3.5 w-3.5" />
+                              </span>
+                            )}
                             <div className="min-w-0">
                               <h3 className="truncate text-[13px] font-semibold text-secondary">
                                 {displayName}
