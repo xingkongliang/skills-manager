@@ -3,10 +3,8 @@
     "name": "Skills Manager"
   },
   "sidebar": {
-    "dashboard": "Panel",
     "mySkills": "Biblioteca",
     "globalWorkspace": "Espacio de trabajo global",
-    "lobsterAgents": "Agentes Lobster",
     "installSkills": "Instalar skills",
     "backup": "Copia de seguridad",
     "presets": "Presets",
@@ -67,18 +65,6 @@
       "open": "abrir",
       "toggle": "alternar"
     }
-  },
-  "dashboard": {
-    "greeting": "¡Hola!",
-    "summary": "{{skills}} skills en la Biblioteca · {{agents}} agentes conectados · {{projects}} proyectos",
-    "librarySkills": "Skills de la Biblioteca",
-    "syncCoverage": "Cobertura de sincronización",
-    "connectedAgents": "Agentes conectados",
-    "synced": "Sincronizado",
-    "notSynced": "No sincronizado",
-    "scanImport": "Escanear e importar skills locales",
-    "installNew": "Instalar nuevos skills",
-    "recentActivity": "Actividad reciente"
   },
   "agentControl": {
     "title": "Deja que tus agentes gestionen los skills",
@@ -235,6 +221,8 @@
   },
   "mySkills": {
     "addFirst": "Haz clic en \"Instalar skills\" para agregar skills a la biblioteca central",
+    "scanImport": "Escanear e importar skills locales",
+    "installNew": "Instalar nuevos skills",
     "agentCount": "{{count}} agentes",
     "agentToggleDisabledGlobally": "Deshabilitado en Ajustes",
     "agentToggleNotInstalled": "No instalado",
@@ -1045,12 +1033,6 @@
     "shiftClickHint": "{{name}} · Mayús+clic para alternar",
     "skillCount": "{{count}} skills",
     "deactivateConfirm": "¿Eliminar los {{count}} skills instalados de «{{name}}»?"
-  },
-  "lobsterWorkspace": {
-    "title": "Agentes Lobster",
-    "allAgents": "Todos los agentes Lobster",
-    "noAgents": "No hay agentes Lobster instalados",
-    "noAgentsHint": "Instala OpenClaw, Hermes Agent u otro asistente personal de clase lobster para verlo aquí."
   },
   "globalWorkspace": {
     "addButton": "Añadir {{count}} skills",

@@ -3,10 +3,8 @@
     "name": "Skills Manager"
   },
   "sidebar": {
-    "dashboard": "Dashboard",
     "mySkills": "技能库",
     "globalWorkspace": "全局工作区",
-    "lobsterAgents": "龙虾 Agent",
     "installSkills": "安装 Skills",
     "backup": "备份",
     "presets": "Preset",
@@ -68,18 +66,6 @@
       "open": "打开",
       "toggle": "呼出"
     }
-  },
-  "dashboard": {
-    "greeting": "你好！",
-    "summary": "Library 中 {{skills}} 个 Skills · 已接入 {{agents}} 个 Agent · {{projects}} 个 Project",
-    "librarySkills": "Library Skills",
-    "syncCoverage": "同步覆盖",
-    "connectedAgents": "已接入 Agent",
-    "synced": "已同步",
-    "notSynced": "未同步",
-    "scanImport": "扫描本地 Skills 导入",
-    "installNew": "安装新 Skills",
-    "recentActivity": "近期动态"
   },
   "agentControl": {
     "title": "让你的 Agent 管理 Skills",
@@ -276,6 +262,8 @@
     "viewDoc": "查看文档",
     "noSkills": "没有可显示的 Skills",
     "addFirst": "点击“安装 Skills”开始添加到中央仓库",
+    "scanImport": "扫描本地 Skills 导入",
+    "installNew": "安装新 Skills",
     "noMatch": "没有符合当前搜索或筛选条件的 Skills",
     "clearFilters": "清除筛选",
     "noPreset": "当前还没有可用 Preset",
@@ -1127,15 +1115,13 @@
     "skillCount": "{{count}} 个 Skills",
     "deactivateConfirm": "从 \"{{name}}\" 中移除全部 {{count}} 个已安装 Skills？"
   },
-  "lobsterWorkspace": {
-    "title": "龙虾 Agent",
-    "allAgents": "全部龙虾 Agent",
-    "noAgents": "未安装任何龙虾 Agent",
-    "noAgentsHint": "安装 OpenClaw、Hermes Agent 或其他龙虾类个人助手后会自动出现在这里。"
-  },
   "globalWorkspace": {
     "title": "全局工作区",
     "allAgents": "全部 Agents",
+    "categories": {
+      "coding": "编程 Agent",
+      "lobster": "龙虾 Agent"
+    },
     "subtitle": "各 Agent 当前全局安装的 Skills",
     "skillCount": "{{count}} 个 Skills",
     "addSkill": "添加 Skill",

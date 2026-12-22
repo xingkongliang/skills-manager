@@ -8,7 +8,6 @@ import {
   Settings as SettingsIcon,
   FolderOpen,
   Folder,
-  Home,
   ArrowRight,
 } from "lucide-react";
 import { useApp } from "../context/AppContext";
@@ -141,13 +140,6 @@ export function CommandPalette() {
       }));
 
     const actionDefs: PaletteItem[] = [
-      {
-        id: "action:dashboard",
-        kind: "action",
-        label: t("sidebar.dashboard"),
-        icon: <Home className="h-3.5 w-3.5" />,
-        run: () => navigate("/"),
-      },
       {
         id: "action:my-skills",
         kind: "action",

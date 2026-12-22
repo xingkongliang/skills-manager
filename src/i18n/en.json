@@ -3,10 +3,8 @@
     "name": "Skills Manager"
   },
   "sidebar": {
-    "dashboard": "Dashboard",
     "mySkills": "Library",
     "globalWorkspace": "Global Workspace",
-    "lobsterAgents": "Lobster Agents",
     "installSkills": "Install Skills",
     "backup": "Backup",
     "presets": "Presets",
@@ -68,18 +66,6 @@
       "open": "open",
       "toggle": "toggle"
     }
-  },
-  "dashboard": {
-    "greeting": "Hello!",
-    "summary": "{{skills}} Skills in Library · {{agents}} Agents connected · {{projects}} Projects",
-    "librarySkills": "Library Skills",
-    "syncCoverage": "Sync Coverage",
-    "connectedAgents": "Connected Agents",
-    "synced": "Synced",
-    "notSynced": "Not synced",
-    "scanImport": "Scan & Import Local Skills",
-    "installNew": "Install New Skills",
-    "recentActivity": "Recent Activity"
   },
   "agentControl": {
     "title": "Let your agents manage skills",
@@ -276,6 +262,8 @@
     "viewDoc": "View docs",
     "noSkills": "No skills to display",
     "addFirst": "Click \"Install Skills\" to add skills into the central library",
+    "scanImport": "Scan & Import Local Skills",
+    "installNew": "Install New Skills",
     "noMatch": "No skills match the current search or filter",
     "clearFilters": "Clear filters",
     "noPreset": "No preset is currently available",
@@ -1127,15 +1115,13 @@
     "skillCount": "{{count}} skills",
     "deactivateConfirm": "Remove all {{count}} installed skills from \"{{name}}\"?"
   },
-  "lobsterWorkspace": {
-    "title": "Lobster Agents",
-    "allAgents": "All Lobster Agents",
-    "noAgents": "No Lobster agents installed",
-    "noAgentsHint": "Install OpenClaw, Hermes Agent, or another lobster-class personal assistant to see it here."
-  },
   "globalWorkspace": {
     "title": "Global Workspace",
     "allAgents": "All Agents",
+    "categories": {
+      "coding": "Coding Agents",
+      "lobster": "Lobster Agents"
+    },
     "subtitle": "Skills installed globally for each agent",
     "skillCount": "{{count}} skills",
     "addSkill": "Add Skill",

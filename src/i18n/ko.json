@@ -3,10 +3,8 @@
     "name": "Skills Manager"
   },
   "sidebar": {
-    "dashboard": "대시보드",
     "mySkills": "라이브러리",
     "globalWorkspace": "전역 워크스페이스",
-    "lobsterAgents": "Lobster 에이전트",
     "installSkills": "스킬 설치",
     "backup": "백업",
     "presets": "프리셋",
@@ -67,18 +65,6 @@
       "open": "열기",
       "toggle": "전환"
     }
-  },
-  "dashboard": {
-    "greeting": "안녕하세요!",
-    "summary": "라이브러리 스킬 {{skills}}개, 연결된 에이전트 {{agents}}개, 프로젝트 {{projects}}개",
-    "librarySkills": "라이브러리 스킬",
-    "syncCoverage": "동기화 범위",
-    "connectedAgents": "연결된 에이전트",
-    "synced": "동기화됨",
-    "notSynced": "동기화 안 됨",
-    "scanImport": "로컬 스킬 검사해서 가져오기",
-    "installNew": "새 스킬 설치",
-    "recentActivity": "최근 활동"
   },
   "agentControl": {
     "title": "에이전트가 스킬을 관리하도록 하기",
@@ -267,6 +253,8 @@
     "viewDoc": "문서 보기",
     "noSkills": "표시할 스킬이 없습니다",
     "addFirst": "\"스킬 설치\"를 눌러 중앙 라이브러리에 스킬을 추가하세요",
+    "scanImport": "로컬 스킬 검사해서 가져오기",
+    "installNew": "새 스킬 설치",
     "noMatch": "현재 검색이나 필터에 맞는 스킬이 없습니다",
     "clearFilters": "필터 지우기",
     "noPreset": "지금 쓸 수 있는 프리셋이 없습니다",
@@ -1045,12 +1033,6 @@
     "shiftClickHint": "{{name}}, Shift+클릭으로 전환",
     "skillCount": "스킬 {{count}}개",
     "deactivateConfirm": "\"{{name}}\"에 설치된 스킬 {{count}}개를 모두 제거할까요?"
-  },
-  "lobsterWorkspace": {
-    "title": "Lobster 에이전트",
-    "allAgents": "모든 Lobster 에이전트",
-    "noAgents": "설치된 Lobster 에이전트가 없습니다",
-    "noAgentsHint": "OpenClaw, Hermes Agent 등 lobster 계열 개인 비서를 설치하면 여기에 나타납니다."
   },
   "globalWorkspace": {
     "title": "전역 워크스페이스",
