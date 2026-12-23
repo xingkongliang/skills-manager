@@ -158,9 +158,9 @@ npx skills add xingkongliang/skills-manager
 
 ## 支持的工具
 
-开箱支持 56 个 Agent，包括：
+开箱支持 57 个 Agent，包括：
 
-Claude Code · Codex · Grok Build（原 Cursor）· GitHub Copilot · Gemini CLI · GitLab Duo · OpenCode · OpenClaw · Hermes Agent · OpenHands · Cline · Goose · Windsurf · Continue · Grok Build CLI · Antigravity · Qwen Code · ZCode · Crush · Kilo Code · Roo Code · Amp · Kiro CLI · Droid · TRAE IDE · Warp · Qoder · CodeBuddy · MiniMax Code
+Claude Code · Codex · Grok Build（原 Cursor）· GitHub Copilot · Gemini CLI · GitLab Duo · OpenCode · OpenClaw · Hermes Agent · OpenHands · Cline · Goose · Windsurf · Continue · Grok Build CLI · Antigravity · Qwen Code · Rovo CLI · ZCode · Crush · Kilo Code · Roo Code · Amp · Kiro CLI · Droid · TRAE IDE · Warp · Qoder · CodeBuddy · MiniMax Code
 
 **设置**页会列出全部，并优先展示在你机器上检测到的那些。你也可以在那里添加自定义工具，以相同方式管理其 Skills。
 

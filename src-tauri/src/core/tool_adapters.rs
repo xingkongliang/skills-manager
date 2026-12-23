@@ -777,6 +777,20 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             project_relative_skills_dir: None,
         },
         ToolAdapter {
+            key: "rovo".into(),
+            display_name: "Rovo CLI".into(),
+            relative_skills_dir: ".rovo/skills".into(),
+            relative_detect_dir: ".rovo".into(),
+            additional_detect_dirs: vec![],
+            additional_scan_dirs: vec![],
+            override_skills_dir: None,
+            category: ToolCategory::Coding,
+            is_custom: false,
+            recursive_scan: false,
+            // Only personal skills are documented. Allow an explicit project override.
+            project_relative_skills_dir: Some(String::new()),
+        },
+        ToolAdapter {
             key: "zcode".into(),
             display_name: "ZCode".into(),
             relative_skills_dir: ".zcode/skills".into(),
@@ -1416,6 +1430,16 @@ mod tests {
         assert_eq!(adapter.relative_skills_dir, ".config/opencode/skills");
         // Project path under workspace: .opencode/skills
         assert_eq!(adapter.project_relative_skills_dir(), ".opencode/skills");
+    }
+
+    #[test]
+    fn rovo_uses_native_skills_directory() {
+        let adapter = super::find_adapter("rovo").expect("Rovo CLI adapter should exist");
+        assert_eq!(adapter.display_name, "Rovo CLI");
+        assert_eq!(adapter.relative_detect_dir, ".rovo");
+        assert_eq!(adapter.relative_skills_dir, ".rovo/skills");
+        assert!(adapter.additional_scan_dirs.is_empty());
+        assert_eq!(adapter.category, ToolCategory::Coding);
     }
 
     #[test]
