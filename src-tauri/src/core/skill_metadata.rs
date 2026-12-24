@@ -45,7 +45,8 @@ fn parse_skill_md_with_candidates(dir: &Path, candidates: &[&str]) -> SkillMeta 
 }
 
 fn parse_frontmatter(content: &str) -> SkillMeta {
-    let trimmed = content.trim();
+    // `trim` keeps a byte order mark, which some Windows editors write.
+    let trimmed = content.strip_prefix('\u{feff}').unwrap_or(content).trim();
     if !trimmed.starts_with("---") {
         return SkillMeta {
             name: None,
@@ -272,6 +273,13 @@ mod tests {
         let meta = parse_frontmatter(content);
         assert_eq!(meta.name.as_deref(), Some("foo"));
         assert_eq!(meta.description.as_deref(), Some("a --- b"));
+    }
+
+    #[test]
+    fn parse_frontmatter_byte_order_mark() {
+        let meta = parse_frontmatter("\u{feff}---\nname: foo\ndescription: bar\n---\n");
+        assert_eq!(meta.name.as_deref(), Some("foo"));
+        assert_eq!(meta.description.as_deref(), Some("bar"));
     }
 
     #[test]
