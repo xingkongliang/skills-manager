@@ -161,7 +161,7 @@ fn write_missing_revisions_unlocked(store: &SkillStore) -> Result<()> {
     }
     let mut tags = store.get_tags_map()?;
     for meta in read_skill_files()? {
-        if meta.source.revision.is_some() {
+        if meta.source.revision.is_some() || !carries_revision(&meta.source.source_type) {
             continue;
         }
         if let Some(skill) = store.get_skill_by_id(&meta.skill_id)? {
@@ -286,21 +286,17 @@ pub(crate) fn reindex_from_metadata_unlocked(store: &SkillStore) -> Result<()> {
                 && prev.source_subpath == meta.source.subpath
                 && prev.source_branch == meta.source.branch
         });
-        // The installed revision comes with the synchronized metadata. Metadata
-        // written before it existed has none; the local record may then keep its
-        // own, but only for unchanged content: changed files may have come from
-        // another device, at another revision.
-        let source_revision = meta.source.revision.clone().or_else(|| {
-            same_source
-                .filter(|prev| prev.content_hash.is_some() && prev.content_hash == new_hash)
-                .and_then(|prev| prev.source_revision.clone())
-        });
+        // Unchanged content is still at the revision on record here, which an
+        // update check may have moved past the one in the metadata (#561).
+        // Changed content may have come from another device: what the metadata
+        // says it was installed at holds then, for a local edit as well.
+        let source_revision = same_source
+            .filter(|prev| prev.content_hash.is_some() && prev.content_hash == new_hash)
+            .and_then(|prev| prev.source_revision.clone())
+            .or_else(|| meta.source.revision.clone());
         // An update check compares revisions, so its result holds as long as
-        // the installed revision does. A confirmed upstream removal is about
-        // the source alone.
-        let same_check = same_source.filter(|prev| {
-            prev.source_revision == source_revision || prev.update_status == "source_gone"
-        });
+        // the installed revision does.
+        let same_check = same_source.filter(|prev| prev.source_revision == source_revision);
 
         let record = SkillRecord {
             id: meta.skill_id.clone(),
@@ -520,6 +516,11 @@ fn remove_stale_json_files(dir: &Path, expected_stems: &HashSet<String>) -> Resu
     Ok(())
 }
 
+/// Whether the metadata of such a skill has the commit it was installed at.
+fn carries_revision(source_type: &str) -> bool {
+    matches!(source_type, "git" | "skillssh")
+}
+
 fn write_skill_file(skill: &SkillRecord, tags: &[String]) -> Result<()> {
     let path = relative_skill_path(&skill.central_path)?;
     let tags = sorted_tags(tags);
@@ -552,7 +553,7 @@ fn write_skill_file(skill: &SkillRecord, tags: &[String]) -> Result<()> {
             ref_: source_ref,
             subpath: skill.source_subpath.clone(),
             branch: skill.source_branch.clone(),
-            revision: matches!(skill.source_type.as_str(), "git" | "skillssh")
+            revision: carries_revision(&skill.source_type)
                 .then(|| skill.source_revision.clone())
                 .flatten(),
         },
@@ -1165,10 +1166,39 @@ mod tests {
             None,
             Some(&"1".repeat(40)),
         ).unwrap();
+        repo.store.update_skill_check_state(&skill.id, None, "source_gone", None).unwrap();
+        fs::write(dir.join("new.md"), "from the other device").unwrap();
 
         reindex_from_metadata_unlocked(&repo.store).unwrap();
         let after = repo.store.get_skill_by_id(&skill.id).unwrap().unwrap();
         assert_eq!(after.source_revision, Some("3".repeat(40)));
+        // Updated elsewhere, so the source is back; checks skip `source_gone`.
+        assert_eq!(after.update_status, "unknown");
+    }
+
+    /// A check that finds the skill unchanged at a newer commit records that
+    /// commit (#561) without writing the metadata. A restart must keep it.
+    #[test]
+    fn reindex_keeps_the_revision_an_update_check_moved_to() {
+        let repo = test_repo();
+        let dir = write_skill_dir("demo");
+        let mut skill = sample_skill("skill-1", &dir);
+        skill.source_type = "git".into();
+        skill.source_ref = Some("https://example.com/original.git".into());
+        skill.source_revision = Some("1".repeat(40));
+        skill.content_hash = Some(super::super::content_hash::hash_directory(&dir).unwrap());
+        repo.store.insert_skill(&skill).unwrap();
+        write_all_from_db_unlocked(&repo.store).unwrap();
+        let head = "2".repeat(40);
+        repo.store.update_skill_source_revision(&skill.id, &head).unwrap();
+        repo.store.update_skill_check_state(&skill.id, Some(&head), "up_to_date", None).unwrap();
+
+        reindex_from_metadata_unlocked(&repo.store).unwrap();
+        let after = repo.store.get_skill_by_id(&skill.id).unwrap().unwrap();
+        assert_eq!(after.source_revision.as_ref(), Some(&head));
+        assert_eq!(after.remote_revision.as_ref(), Some(&head));
+        assert_eq!(after.update_status, "up_to_date");
+        assert!(after.last_checked_at.is_some());
     }
 
     /// Metadata from before the revision was carried has none; the record's own

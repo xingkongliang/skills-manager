@@ -1309,8 +1309,6 @@ pub fn compare_subtrees(
     installed: &HashSet<(String, String)>,
     proxy_url: Option<&str>,
 ) -> Result<SubtreeComparison> {
-    // Revisions reach the command line, so only full object ids get there.
-    let is_object_id = |rev: &str| rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit());
     let pairs: Vec<&(String, String)> = installed
         .iter()
         .filter(|(rev, subpath)| rev != head && is_object_id(rev) && !subpath.is_empty())
@@ -1414,6 +1412,12 @@ pub fn checkout_revision(repo_dir: &Path, revision: &str) -> Result<()> {
     Ok(())
 }
 
+/// Revisions reach the git command line, where anything but a full object id
+/// could be read as an option.
+fn is_object_id(rev: &str) -> bool {
+    rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// Check out one exact commit of `url` into a fresh temporary directory.
 ///
 /// For reading a revision other than the one an install or update checkout is
@@ -1432,6 +1436,10 @@ pub fn checkout_commit_scoped(
     cancel: Option<&Arc<AtomicBool>>,
     proxy_url: Option<&str>,
 ) -> Result<PathBuf> {
+    // It may come from synchronized metadata.
+    if !is_object_id(revision) {
+        bail!("not a commit id: {revision:?}");
+    }
     narrow_then_whole(sparse_pattern(subpath), |sparse| {
         fetch_commit_into_temp(url, revision, sparse, cancel, proxy_url)
     })
@@ -3055,6 +3063,11 @@ mod tests {
         fs::write(source.join("skills/demo/SKILL.md"), "---\nname: demo\n---\nv2").unwrap();
         git(&source, &["commit", "--quiet", "-am", "v2"]);
         let url = file_url(&source);
+
+        let ran = tmp.path().join("ran");
+        let option = format!("--upload-pack=touch '{}'; git-upload-pack", ran.display());
+        assert!(checkout_commit_scoped(&url, &option, None, None, None).is_err());
+        assert!(!ran.exists(), "a revision must never be read as an option");
 
         let narrow = checkout_commit_scoped(&url, &first, Some("skills/demo"), None, None).unwrap();
         assert_eq!(

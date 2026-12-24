@@ -83,10 +83,15 @@ pub fn decide(input: &DecisionInput) -> Result<MergePlan> {
         };
         match snap.skills.get(id) {
             Some(obj) => {
+                let mut meta = obj.meta.clone();
+                // Either device may have pinned its own side of the same skill.
+                if let (Some(o), Some(t)) = (input.ours.skills.get(id), input.theirs.skills.get(id)) {
+                    meta.source.revision = merged_revision(obj.content, &obj.meta.source, [o, t]);
+                }
                 plan.skills.insert(
                     id.clone(),
                     PlannedSkill {
-                        meta: obj.meta.clone(),
+                        meta,
                         content: obj.content,
                         renamed_for_collision: false,
                         changed_from_theirs: *side == Side::Theirs,
@@ -768,6 +773,28 @@ mod tests {
         assert_eq!(plan.skills["s"].content, Some(oid(3)));
         assert!(plan.new_conflicts.is_empty());
         assert_eq!(plan.still_pending, vec!["s"]);
+    }
+
+    #[test]
+    fn a_pin_held_on_both_devices_gives_one_revision() {
+        let at = |revision: Option<&str>| {
+            let mut obj = git_skill("skills/x", &[]);
+            obj.meta.source.revision = revision.map(str::to_string);
+            snap(vec![obj])
+        };
+        let pinned = BTreeMap::from([("s".to_string(), Side::Ours)]);
+        let empty = BTreeMap::new();
+        let merged = |ours: &Snapshot, theirs: &Snapshot| {
+            let base = at(Some("r0"));
+            let input = DecisionInput {
+                base: &base, ours, theirs, pinned: &pinned, ours_touch: &empty, theirs_touch: &empty,
+            };
+            decide(&input).unwrap().skills["s"].meta.source.revision.clone()
+        };
+        let (a, b, older_app) = (at(Some("r1")), at(Some("r2")), at(None));
+        assert_eq!(merged(&a, &b), Some("r2".to_string()));
+        assert_eq!(merged(&b, &a), Some("r2".to_string()));
+        assert_eq!(merged(&older_app, &a), Some("r1".to_string()));
     }
 
     // ── whole-file newest-wins ──
