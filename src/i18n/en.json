@@ -608,8 +608,46 @@
       }
     }
   },
+  "ai": {
+    "providers": {
+      "openai": "OpenAI",
+      "anthropic": "Anthropic",
+      "gemini": "Google Gemini",
+      "deepseek": "DeepSeek",
+      "openrouter": "OpenRouter",
+      "ollama": "Ollama (local)",
+      "custom-openai": "Custom OpenAI-compatible",
+      "bailian-cli": "Bailian CLI",
+      "dsh-cli": "DSH CLI",
+      "custom-cli": "Custom CLI"
+    }
+  },
   "settings": {
     "title": "Settings",
+    "ai": {
+      "title": "AI Skill Organization",
+      "description": "Choose the model used to organize skills and the principles it should follow.",
+      "enabled": "Enable AI skill organization",
+      "provider": "Provider",
+      "baseUrl": "Base URL",
+      "model": "Model",
+      "apiKey": "API Key",
+      "apiKeyHint": "Stored encrypted on this device only. Never written to AI result files or Git backups.",
+      "cliCommand": "CLI command",
+      "cliCommandHint": "Executable name or absolute path on this machine. Login is managed by the local CLI.",
+      "customPrompt": "Categorization principles",
+      "customPromptHint": "Tell the AI how to group skills and what makes a skill valuable to reuse.",
+      "test": "Test connection",
+      "save": "Save",
+      "testing": "Testing connection...",
+      "saving": "Saving...",
+      "testSuccess": "Connection succeeded",
+      "testFailed": "Connection failed",
+      "saveSuccess": "Saved",
+      "saveFailed": "Save failed",
+      "loadFailed": "Failed to load AI settings",
+      "notSyncedHint": "Secrets stay encrypted on this device and are never synced with Git backups."
+    },
     "supportedAgents": "Supported Agents",
     "agentsSummary": "{{detected}} detected, {{enabled}} enabled, {{custom}} custom",
     "detectedAgents": "Detected",

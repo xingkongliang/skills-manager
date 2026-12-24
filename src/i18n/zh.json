@@ -608,8 +608,46 @@
       }
     }
   },
+  "ai": {
+    "providers": {
+      "openai": "OpenAI",
+      "anthropic": "Anthropic",
+      "gemini": "Google Gemini",
+      "deepseek": "DeepSeek",
+      "openrouter": "OpenRouter",
+      "ollama": "Ollama（本地）",
+      "custom-openai": "自定义 OpenAI 兼容",
+      "bailian-cli": "百炼 CLI",
+      "dsh-cli": "DSH CLI",
+      "custom-cli": "自定义 CLI"
+    }
+  },
   "settings": {
     "title": "设置",
+    "ai": {
+      "title": "AI 技能整理",
+      "description": "配置用于技能分类的模型，以及分类时遵循的原则。",
+      "enabled": "启用 AI 技能整理",
+      "provider": "模型来源",
+      "baseUrl": "Base URL",
+      "model": "模型",
+      "apiKey": "API Key",
+      "apiKeyHint": "仅在本机加密保存，绝不会写入 AI 结果文件或 Git 备份。",
+      "cliCommand": "CLI 命令",
+      "cliCommandHint": "填写本机可执行文件名或绝对路径；登录状态由本地 CLI 管理。",
+      "customPrompt": "分类原则",
+      "customPromptHint": "告诉 AI 如何划分技能分类，以及什么样的技能更有复用价值。",
+      "test": "测试连接",
+      "save": "保存",
+      "testing": "正在测试连接…",
+      "saving": "正在保存…",
+      "testSuccess": "连接成功",
+      "testFailed": "连接失败",
+      "saveSuccess": "已保存",
+      "saveFailed": "保存失败",
+      "loadFailed": "加载 AI 配置失败",
+      "notSyncedHint": "密钥只加密保存在本机，绝不会随 Git 备份同步。"
+    },
     "supportedAgents": "支持的 Agent",
     "agentsSummary": "已检测 {{detected}} 个，已启用 {{enabled}} 个，自定义 {{custom}} 个",
     "detectedAgents": "已检测",

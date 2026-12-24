@@ -918,3 +918,80 @@ export const updateGlobalLocalSkillFromCenter = (agent: string, skillRelativePat
 
 export const deleteGlobalLocalSkill = (agent: string, skillRelativePath: string) =>
   invoke<void>("delete_global_local_skill", { agent, skillRelativePath });
+
+// ── AI Organization ──
+
+export type AiProviderId =
+  | "openai"
+  | "anthropic"
+  | "gemini"
+  | "deepseek"
+  | "openrouter"
+  | "ollama"
+  | "custom-openai"
+  | "bailian-cli"
+  | "dsh-cli"
+  | "custom-cli";
+
+export interface AiSettings {
+  enabled: boolean;
+  provider: AiProviderId;
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  cliCommand: string;
+  customPrompt: string;
+}
+
+export interface AiAnalysisItem {
+  id: string;
+  category: string;
+  score: number;
+  summary: string;
+  reason: string;
+}
+
+export interface AiSkillAnalysis {
+  category: string;
+  score: number;
+  summary: string;
+  reason: string;
+  model: string;
+  analyzedAt: number;
+}
+
+export interface AiOrganizationFile {
+  schemaVersion: number;
+  customPrompt: string;
+  updatedAt: number;
+  skills: Record<string, AiSkillAnalysis>;
+}
+
+export interface AiOrganizationView {
+  file: AiOrganizationFile;
+  totalSkills: number;
+  analyzedSkills: number;
+  estimatedTokens: number;
+  estimatedBatches: number;
+  enabled: boolean;
+}
+
+export interface AiConnectionTest {
+  ok: boolean;
+  message: string;
+  latencyMs: number;
+  model: string;
+}
+
+export const getAiSettings = () => invoke<AiSettings>("get_ai_settings");
+
+export const saveAiSettings = (settings: AiSettings) =>
+  invoke<AiSettings>("save_ai_settings", { settings });
+
+export const testAiConnection = (settings: AiSettings) =>
+  invoke<AiConnectionTest>("test_ai_connection", { settings });
+
+export const getAiOrganization = () => invoke<AiOrganizationView>("get_ai_organization");
+
+export const organizeSkills = (force?: boolean) =>
+  invoke<AiOrganizationView>("organize_skills", { force: force ?? false });

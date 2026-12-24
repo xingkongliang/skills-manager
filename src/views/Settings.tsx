@@ -62,6 +62,7 @@ import { AgentIcon } from "../components/AgentIcon";
 import { AgentIconPicker } from "../components/AgentIconPicker";
 import { ToggleSwitch } from "../components/ToggleSwitch";
 import { WhatsNewDialog } from "../components/WhatsNewDialog";
+import { AiOrganizationSettings } from "../components/AiOrganizationSettings";
 import { loadChangelog, selectWhatsNew, type ChangelogEntry } from "../lib/changelog";
 import * as api from "../lib/tauri";
 import { applyTextSize } from "../lib/textScale";
@@ -2001,6 +2002,8 @@ export function Settings() {
             </div>
           </div>
         </section>
+
+        <AiOrganizationSettings />
       </div>
       {whatsNewOpen && (
         <WhatsNewDialog entries={currentRelease} onClose={() => setWhatsNewOpen(false)} />
