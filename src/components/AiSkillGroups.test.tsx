@@ -324,21 +324,42 @@ describe("AiSkillGroups", () => {
     });
     expect(node.textContent).toContain("timeout");
 
+    // Retry starts a real background task: running, then completed with the
+    // newly saved groups and the action error cleared by the context.
     taskMock.actionError = null;
     taskMock.task = idleSnapshot({
       taskId: "task-1",
-      status: "failed",
+      status: "running",
       totalItems: 2,
-      processedItems: 1,
-      percent: 50,
+      processedItems: 0,
+      percent: 0,
+      startedAt: 1_000,
+    });
+    await act(async () => {
+      mount(<AiSkillGroups skills={[skill("a", "Alpha"), skill("b", "Beta")]} onOpenSkill={vi.fn()} />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(node.textContent).not.toContain("timeout");
+    expect(button(node, "ai.analyzing").disabled).toBe(true);
+
+    taskMock.task = idleSnapshot({
+      taskId: "task-1",
+      status: "completed",
+      totalItems: 2,
+      processedItems: 2,
+      percent: 100,
+      startedAt: 1_000,
       finishedAt: 2_000,
-      error: "partial",
     });
     vi.mocked(api.getAiOrganization).mockResolvedValue(
       view({
-        file: organizationFile({ a: analysis("Writing", 90, "新摘要", "新理由") }),
+        file: organizationFile({
+          a: analysis("Writing", 90, "新摘要", "新理由"),
+          b: analysis("Writing", 80, "第二摘要", "第二理由"),
+        }),
         totalSkills: 2,
-        analyzedSkills: 1,
+        analyzedSkills: 2,
       }),
     );
     await act(async () => {
@@ -349,12 +370,11 @@ describe("AiSkillGroups", () => {
 
     expect(taskMock.start).toHaveBeenCalledTimes(1);
     expect(node.textContent).not.toContain("timeout");
-    await act(async () => {
-      button(node, "ai.continue").click();
-    });
-    expect(taskMock.start).toHaveBeenCalledTimes(2);
-    expect(taskMock.start).toHaveBeenLastCalledWith(false);
+    expect(node.querySelector('[role="alert"]')).toBeNull();
     expect(node.textContent).toContain("新摘要");
+    expect(node.textContent).toContain("第二摘要");
+    expect(node.textContent).toContain("已分析 2");
+    expect(button(node, "ai.reanalyze").disabled).toBe(false);
   });
 
   it("shows_load_error_and_retries_when_button_clicked", async () => {
@@ -472,6 +492,120 @@ describe("AiSkillGroups", () => {
     });
 
     expect(taskMock.start).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps_start_disabled_after_start_resolves_until_task_state_is_observed", async () => {
+    vi.mocked(api.getAiOrganization).mockResolvedValue(
+      view({ totalSkills: 1, analyzedSkills: 0 }),
+    );
+    let resolveStart!: () => void;
+    taskMock.start.mockImplementation(
+      () => new Promise<void>((resolve) => { resolveStart = resolve; }),
+    );
+
+    const node = await renderGroups([skill("a", "Alpha")]);
+    await act(async () => {
+      button(node, "ai.start").click();
+    });
+    expect(button(node, "ai.analyzing").disabled).toBe(true);
+
+    // The invoke resolves before the task snapshot has rendered as running.
+    await act(async () => {
+      resolveStart();
+      await Promise.resolve();
+    });
+    const pending = button(node, "ai.analyzing");
+    expect(pending.disabled).toBe(true);
+    act(() => pending.click());
+    expect(taskMock.start).toHaveBeenCalledTimes(1);
+
+    taskMock.task = idleSnapshot({
+      taskId: "task-1",
+      status: "running",
+      totalItems: 1,
+      processedItems: 0,
+      percent: 0,
+      startedAt: 1_000,
+    });
+    await act(async () => {
+      mount(<AiSkillGroups skills={[skill("a", "Alpha")]} onOpenSkill={vi.fn()} />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(button(node, "ai.analyzing").disabled).toBe(true);
+
+    taskMock.task = idleSnapshot({
+      taskId: "task-1",
+      status: "completed",
+      totalItems: 1,
+      processedItems: 1,
+      percent: 100,
+      startedAt: 1_000,
+      finishedAt: 2_000,
+    });
+    vi.mocked(api.getAiOrganization).mockResolvedValue(
+      view({
+        file: organizationFile({ a: analysis("Writing", 91) }),
+        totalSkills: 1,
+        analyzedSkills: 1,
+      }),
+    );
+    await act(async () => {
+      mount(<AiSkillGroups skills={[skill("a", "Alpha")]} onOpenSkill={vi.fn()} />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(button(node, "ai.reanalyze").disabled).toBe(false);
+    expect(taskMock.start).toHaveBeenCalledTimes(1);
+  });
+
+  it("does_not_refetch_when_initial_hydration_resolves_to_a_terminal_task", async () => {
+    vi.mocked(api.getAiOrganization).mockResolvedValue(
+      view({
+        file: organizationFile({ a: analysis("Writing", 90) }),
+        totalSkills: 1,
+        analyzedSkills: 1,
+      }),
+    );
+    taskMock.task = null;
+
+    const node = await renderGroups([skill("a", "Alpha")]);
+    expect(api.getAiOrganization).toHaveBeenCalledTimes(1);
+    expect(node.textContent).toContain("Writing");
+
+    // getAiTask resolves after the page already loaded its first snapshot.
+    taskMock.task = idleSnapshot({
+      taskId: "task-old",
+      status: "completed",
+      totalItems: 1,
+      processedItems: 1,
+      percent: 100,
+      startedAt: 1_000,
+      finishedAt: 2_000,
+    });
+    await act(async () => {
+      mount(<AiSkillGroups skills={[skill("a", "Alpha")]} onOpenSkill={vi.fn()} />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(api.getAiOrganization).toHaveBeenCalledTimes(1);
+
+    // A later terminal transition is still a real refresh signal.
+    taskMock.task = idleSnapshot({
+      taskId: "task-new",
+      status: "completed",
+      totalItems: 1,
+      processedItems: 1,
+      percent: 100,
+      startedAt: 1_000,
+      finishedAt: 3_000,
+    });
+    await act(async () => {
+      mount(<AiSkillGroups skills={[skill("a", "Alpha")]} onOpenSkill={vi.fn()} />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(api.getAiOrganization).toHaveBeenCalledTimes(2);
   });
 
   it("refreshes_analysis_when_a_running_task_fails", async () => {

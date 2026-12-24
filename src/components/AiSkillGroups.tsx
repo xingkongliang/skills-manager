@@ -40,17 +40,23 @@ export function AiSkillGroups({
   const [loadFailed, setLoadFailed] = useState(false);
   const [loadDetail, setLoadDetail] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
+  const [startPending, setStartPending] = useState(false);
   const { task, start, actionError } = useAiTask();
   const running = task?.status === "running";
   const baseId = useId();
   const loadSeq = useRef(0);
   const mountedRef = useRef(false);
   const startPendingRef = useRef(false);
+  const previousTaskRef = useRef(task);
   const terminalKey =
     task && task.status !== "running" && task.finishedAt != null
       ? `${task.taskId ?? ""}:${task.finishedAt}`
       : null;
   const handledTerminalRef = useRef<string | null>(terminalKey);
+  // Keep the button pending from the click until the task state or an action
+  // error is actually observed, so an early-resolving start() cannot re-enable it.
+  const startPendingVisible = startPending && !running && !terminalKey && !actionError;
+  const analyzing = running || startPendingVisible;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -91,13 +97,25 @@ export function AiSkillGroups({
   }
 
   useEffect(() => {
+    const previousTask = previousTaskRef.current;
+    previousTaskRef.current = task;
     if (!terminalKey || handledTerminalRef.current === terminalKey) return;
     handledTerminalRef.current = terminalKey;
+    // The first snapshot after mount is initial hydration, not a transition.
+    if (!previousTask) return;
     // A task reaching a terminal state is an external signal to re-read the
     // analysis file; this runs once per terminal snapshot.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setReloadKey((k) => k + 1);
-  }, [terminalKey]);
+  }, [task, terminalKey]);
+
+  useEffect(() => {
+    if (!startPending) return;
+    if (!running && !terminalKey && !actionError) return;
+    startPendingRef.current = false;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setStartPending(false);
+  }, [actionError, running, startPending, terminalKey]);
 
   if (loading && !view) {
     return (
@@ -144,9 +162,8 @@ export function AiSkillGroups({
   function handleAnalyze(force: boolean) {
     if (!view || running || !mode || startPendingRef.current) return;
     startPendingRef.current = true;
-    void start(force).finally(() => {
-      startPendingRef.current = false;
-    });
+    setStartPending(true);
+    void start(force);
   }
 
   return (
@@ -165,15 +182,15 @@ export function AiSkillGroups({
           <button
             type="button"
             onClick={() => handleAnalyze(mode === "reanalyze")}
-            disabled={running}
+            disabled={analyzing}
             className="app-button-primary"
           >
-            {running ? (
+            {analyzing ? (
               <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
               <Sparkles className="h-4 w-4" />
             )}
-            {running ? t("ai.analyzing") : analyzeLabel}
+            {analyzing ? t("ai.analyzing") : analyzeLabel}
           </button>
         )}
       </div>
