@@ -134,6 +134,20 @@ impl ToolAdapter {
         dirs
     }
 
+    /// The existing folders this agent reads besides its own (#696).
+    pub fn also_reads(&self) -> Vec<PathBuf> {
+        let real = |dir: &PathBuf| dunce::canonicalize(dir).unwrap_or_else(|_| dir.clone());
+        let mut seen = vec![real(&self.skills_dir())];
+        let mut dirs = self.additional_existing_scan_dirs();
+        dirs.retain(|dir| {
+            let dir = real(dir);
+            let new = !seen.contains(&dir);
+            seen.push(dir);
+            new
+        });
+        dirs
+    }
+
     pub fn is_installed(&self) -> bool {
         // Product decision: when users explicitly provide a skills path (override/custom),
         // we treat the tool as available so sync can proceed without probing vendor install state.
