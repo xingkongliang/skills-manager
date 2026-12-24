@@ -5,17 +5,108 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.45.0] - 2026-11-14
+## [1.48.0] - 2026-12-23
 
 ### Release Overview
-- After an update, the app now shows what changed.
+- Installing more skills from a repository you already use takes one click, a project can use its presets for only the agents you pick, and checking for app updates works behind a shared proxy.
 
 ### User-facing
-- **See what's new after an update** — The first time you open the app after updating, a "What's new" dialog lists what changed for you in that release. If you skipped several releases, it covers each of them, up to five. It appears once per update; **What's new** in Settings, next to the version, opens it again at any time. The notes ship with the app, so the dialog works offline (#669).
+- **Your repositories on the Git Install tab** — The tab lists the repositories you have installed from. Click one to open its import dialog: skills you don't have yet come first and are ticked, and the ones you have are marked as installed (#786, #611, #694).
+- **Search and a grid in the Git import dialog** — Find a skill by name or description, and see how many are selected. Select All and Deselect All only affect the skills your search shows. Thanks to @Number2099 (#712).
+- **Choose which agents a project's presets are used for** — A project's page has a new row, **Use presets for**: all agents by default, or only the ones you pick. It goes back to all agents the next time you open the project (#783, #700).
+- **Cards stay where they are** — On a preset's page, using a skill's switch no longer moves its card (#782, #702).
+- **Notes in the list view** — A skill with your own note shows the note in place of its description, and searching the Library also finds notes (#782, #754).
+- **Full names in the sidebar** — Point at an agent, project or preset to see a name that is too long to fit (#782, #697).
+- **Fixed: checking for app updates failed behind a shared proxy** — The check used a GitHub service that limits requests per network address. It now reads the release file first and uses that service only as a fallback. Thanks to @zhirogo (#760).
+- **Fixed: a manual backup could be missing from the history** — If an automatic backup had already uploaded your changes, backing up by hand added no version. Now it does. Thanks to @SanzarRehman (#758, #757).
+- **Fixed: OpenCode was not named when it would lose a skill** — OpenCode also reads `~/.agents/skills`, and `.agents/skills` in a project. Removing a skill from there now names OpenCode too. Thanks to @Isshin-O (#785, #698).
+- **Fixed: broken image for skills published by a website** — They now show a globe (#777).
+- What's new has a line at the bottom for giving the project a star on GitHub (#781).
 
 ### Developer & Governance
-- The dialog reads the `CHANGELOG.md` / `CHANGELOG-zh.md` bundled at build time and shows only the "Release Overview" and "User-facing" sections. Each file is a separate chunk, loaded on demand. The last version seen is stored in the `whats_new_seen_version` setting, which stays on this machine and is not part of the backup (#669).
-- A frontend test now fails when the two CHANGELOG files list different releases, or when one of the latest ten releases uses a section heading other than the three standard ones. A release whose template is left unfilled opens no dialog (#669).
+- **CLI changes** (the CLI is the agents' interface):
+  - Every command has a description, and its `--help` explains the result fields and when it refuses (#779).
+  - Refusals that `--force` or `--shared` can lift say to ask the user first. Codes, `details` and `reason` are unchanged. Without `--json`, a refusal also prints the paths its message leaves out (#779).
+  - An unknown agent error lists the installed agents (#779).
+  - `skills update` and `skills check` take several skills (#779).
+  - `skills check` gains `--offline`: local skills are checked, remote ones are reported as `skipped` with their stored status. It cannot be combined with `--force`. Thanks to @bsbofmusic (#706, #705).
+  - `skills undeploy` from the shared folder refuses without `--shared` when OpenCode is installed (#785).
+  - `skills enable`, `skills disable`, `skills sync`, `presets apply` and `presets deactivate` are hidden from `--help` and still work (#779).
+- The bundled `manage-skills` skill says which CLI version it describes (#778).
+- Review guide: recorded how #765 got through, and to read a contributor's diff before running it (#776, #784).
+
+## [1.47.0] - 2026-12-22
+
+### Release Overview
+- Skills Manager now writes to an agent's folder only when you ask it to, shows what is really on disk, and keeps the edits you made there. The sidebar is shorter, every preset has a page of its own, and a large library with many linked projects no longer brings the app to a standstill.
+
+### User-facing
+- **Behaviour change: nothing is deployed behind your back** — Starting the app, enabling an agent, changing its path and restoring a backup no longer deploy the active preset, and disabling an agent no longer removes its skills. After a restore, the app offers to add the library or a preset to the agents you choose; you can skip that (#761).
+- **Behaviour change: clicking a preset only adds** — Clicking a preset pill adds the skills that are missing, all in one step. If something else is in the way, nothing is written and the app lists the paths. Clicking a preset that is fully installed no longer removes it: use the × next to it, which asks first (#769).
+- **What you see is what is on disk** — A skill counts as deployed only when its link or copy is really in the folder the agent reads. One you deleted by hand is no longer shown as installed (#767).
+- **Your edits in an agent's folder are kept** — With Sync Mode set to Copy, updating, deploying or deleting a skill no longer overwrites or removes a copy you have edited; the app tells you which ones it kept. Removing the skill from that agent asks before deleting the copy. If an agent's or a project's skills folder is a link to the library, removing a skill there no longer deletes it from the library (#759, #768).
+- **Asks before taking a skill from other agents** — Some agents read the same folder: Codex also reads `~/.agents/skills`, for example, where Cline and Warp keep theirs. Removing a skill from such a folder now names the other agents and asks first (#772).
+- **New skills in a repository are pointed out** — When a repository you installed from has gained skills, the Library names them after an update check. Choose the ones you want or dismiss the notice; nothing is installed by itself (#771, #349).
+- **A shorter sidebar** — The Dashboard is gone, and the app opens the workspace you used last. Lobster agents are in the All Agents overview, with a switch between the two kinds. Backup opens from Settings and from the Library toolbar (#773).
+- **Every preset has its own page** — Choose a preset's skills on its page. The Library no longer carries the switches of whichever preset you looked at last; each card shows the presets a skill is in and whether it is deployed (#774).
+- **No more standstill with a large library** — Updating one skill used to rewrite the records of all of them, and each write started two more scans of every project, until twenty ran at once. Unchanged records are no longer written, and scans no longer overlap. Thanks to @FurmaPanda for a very thorough report (#775, #765).
+
+### Developer & Governance
+- **CLI changes** (the CLI is the agents' interface). The bundled `manage-skills` skill describes all of them:
+  - `skills undeploy` and `presets undeploy` refuse a copy that was edited, with `TARGET_CONFLICT`, and change nothing. New `--force` deletes it anyway (#759).
+  - `skills undeploy`, `presets undeploy` and `projects undeploy` with `--agent` refuse when another installed agent reads the same folder, and name it. New `--shared` removes the skill for all of them (#770).
+  - `skills check` gains `new_in_repo`: skills the repository has gained, omitted when empty (#771).
+  - `skills update`, `skills set-source` and `skills remove` gain `kept_copies`; `skills deploy` and `presets deploy` list edited copies in `preserved`. `held_back_removals` now covers library files only (#768).
+  - `deployed_to` and `skills status` no longer list a deployment that is not on disk where the agent reads it (#767).
+  - `agents enable` and `agents disable` only change availability. `skills sync --preset` no longer changes the active preset, and `presets deactivate` no longer switches to another one. `install --sync-preset` deploys whether or not that preset is active, and reports `not_deployed_to` (#761).
+  - `skills deploy` and `presets deploy` report writes that failed, even when an earlier deployment left a record (#769).
+- Presets, agents and the library keep their own load errors, so one that loads no longer hides that another failed (#773).
+- Sync metadata files are written only when their content changes, which also spares the Git backup needless work (#775).
+- README screenshots show the new interface.
+
+## [1.46.0] - 2026-12-17
+
+### Release Overview
+- Your own notes on skills, a two-column skill detail sheet with a Files tab, and a "What's new" dialog after each update; plus fixes for backups shared with Windows, Antigravity deployments, large source diffs and the Linux AppImage. macOS builds are now signed by a new Apple Developer account. 1.45.0 was never published; its changes are part of this release.
+
+### User-facing
+- **macOS: allow keychain access once more after updating** — This release is signed with a new Apple Developer account. The first time the app reads your Git backup token after updating, macOS asks again for access to the keychain item. Choose **Always Allow** and it will not ask again. Downloads still open without any security workaround.
+- **See what's new after an update** — The first time you open the app after updating, a "What's new" dialog lists what changed for you in that release. If you skipped several releases, it covers each of them, up to five. It appears once per update; **What's new** in Settings, next to the version, opens it again at any time. The notes ship with the app, so the dialog works offline (#669).
+- **Notes on skills** — Add a one-line note of your own to any skill in the Library, under its description, from the card or the detail sheet: what it is for, why you installed it. Notes stay on this device. They are not written into SKILL.md or the Git backup, and updates never touch them. Thanks to @lsy23 (#736, #265, #709).
+- **A new skill detail sheet** — The detail sheet now has two columns: the document, with Local / Diff / Source / Files tabs, and a side column with presets, agents, the projects the skill is in, and its source (revision, last check, a Check button, and the library path with copy and reveal). The new **Files** tab lists every file in the skill and opens it; relative links inside a document open in place. The status badge, the Update pill, the `⋯` menu and tags are in the header. Project and workspace sheets use the same layout (#687).
+- **Behaviour change: the switch on a "pending sync" agent** — On the active preset, an agent row marked "pending sync" now has its switch turn that agent off, and the **Pending sync** pill deploys. In 1.44.0 the switch deployed (#687).
+- **Opening a git skill no longer goes online** — The source document and the diff load only when you open their tab (#687).
+- **Cursor is now shown as Grok Build** — Cursor was renamed Grok Build on 2026-11-30, and the `grok` terminal agent is now listed as **Grok Build CLI**. Only the names change: the same folders are used and nothing needs redoing (#747, #742).
+- **Pick an icon for a custom agent** — Custom agents get an icon picker in Settings, and the icon is used wherever the agent appears. Thanks to @Carlo1911 (#444).
+- **Antigravity sees the skills you deploy** — On Windows without Developer Mode, Antigravity skipped the directory junctions used in place of links; in a project's `.agents/skills` it ignores links on every platform. Antigravity now gets copies in both places, whatever the Sync Mode. Existing global links on Windows are converted at the next launch; for project links, undeploy and deploy again (#691, #653).
+- **Antigravity installed as CLI only is detected** — A machine with just the `agy` CLI used to show Antigravity as not installed. Thanks to @keros68 (#726).
+- **Changing Sync Mode converts existing deployments** — Switching from Symlink to Copy now turns the skills already deployed to agents into copies; it used to affect only new deployments. Switching from Copy to Symlink leaves existing copies alone. Project deployments are not converted yet. Thanks to @zerone0x (#685, #654).
+- **Skills removed upstream stop being retried** — When a skill's repository no longer contains it, the skill is marked as removed upstream instead of failing on every check. Your copy and its source are kept, automatic checks skip it, and a manual update looks again, so a skill that was moved or restored recovers. Thanks to @ZhuYichuan, whose discussion defined this (#655, #608, #671).
+- **A name chosen at install survives** — A skill installed under a name of your own no longer reverts to the name in its SKILL.md after a restart or a restore (#711).
+- **Huge source diffs no longer exhaust memory** — A source that added thousands of files (a `.venv`, for example) could take the window to 13 GB. The diff preview now lists at most 200 files and 2 MiB of text, opens one file at a time in a long list, and summarizes very large files. Updating still applies every change (#690, #658).
+- **Updates no longer loop at startup** — With a busy file watcher, the startup check-and-update round could rerun every half minute for hours, stacking notifications until the window went white. It now runs once per launch, and a repeated notification replaces the previous one.
+- **Git backups shared with Windows** — Syncing no longer aborts on changes that are only line endings, which Git for Windows produces by default; neither does the automatic backup round. Thanks to @adham-2002 (#681, #688). Windows now records a skill's path inside its repository with `/`, and the one-time rewrite of older records does not conflict with an edit made on another device. Thanks to @JonathanPitre (#720, #745).
+- **Library filters** — When grouped sources are collapsed or a filter hides selected skills, the toolbar and the delete confirmation say how many selected skills are not shown. A long tag row folds to two rows. The add-skills drawer can filter by Source, like the Library. Skills installed from a website show the channel **Website**. Thanks to @ZhuYichuan (#606, #607, #670).
+- **Keyboard and screen readers** — A skill card's Update and More buttons are reachable on their own; the drag handle owns sorting and shows on focus (#609).
+- **Linux AppImage** — Built with a newer Tauri bundler, which fixes the gray window on recent Mesa (`EGL_BAD_PARAMETER`) and makes the AppImage's `.DirIcon` link relative. Please tell us in #638 if the window is still gray (#748, #638, #573).
+- The command palette's label and the "No content changes" notice are now translated (#749).
+
+### Developer & Governance
+- **CLI changes** (the CLI is the agents' interface):
+  - New `skills note <skill> [text] [--dry-run]`: omit the text to read, pass `""` to clear. It reports `{skill_id, name, note, changed, dry_run}`; the note is one line, trimmed, with line breaks turned into spaces. `skills show` gains a `note` field (#736).
+  - `skills install` refuses a source that is not exactly one skill, with `MULTIPLE_SKILLS_FOUND` (candidates in `details.candidates`) or `SKILL_NOT_FOUND` (#684).
+  - A failed `skills update` exits non-zero, and reports gain a `skipped` field; `--all` passes over website skills. `remove --dry-run` and `adopt --git-url --dry-run` fail where the real run would (#684).
+  - An update whose skill was removed upstream reports `update_status: "source_gone"` with `refreshed: false` and `error: null` instead of failing (#655).
+  - `skills deploy` and `presets deploy` treat a deployment left outside the agent's current skills folder as drifted: it counts in `changed_pairs` and the audit, and the old copy is listed in a new `preserved` field instead of being deleted. `presets deploy` also checks the recorded sync mode (#746, #718).
+  - `skills deploy` counts and audits pairs whose recorded mode the current Sync Mode no longer allows, dry run included (#685).
+  - The CLI's `git` backup commands follow the app's steps: credentials go to the keychain, never `.git/config` (#684).
+- Creating or deleting a preset in the app no longer undeploys skills (#684).
+- Security: a skills.sh id must be a single, portable directory name; one like `../../x` is rejected instead of installing outside the library. Operations that replace or delete a skill's folder refuse a record pointing outside the library (#689, #422).
+- Database schema v10 adds `skill_notes`. Once a library has been opened by 1.46.0, version 1.44.0 refuses to open it.
+- Sync metadata stores the installed name when it differs from SKILL.md; metadata without the field still loads (#711).
+- `@tauri-apps/cli` 2.10.0 → 2.13.1; the `tauri` crate and plugins are unchanged (#748).
+- macOS signing and notarization use the new Apple Developer account (Team `L5SCDD4TAX`); the release workflow is unchanged.
+- The "What's new" dialog reads the `CHANGELOG.md` / `CHANGELOG-zh.md` bundled at build time and shows only "Release Overview" and "User-facing". A frontend test fails when the two files list different releases or a recent release uses a non-standard section heading (#669).
 ## [1.44.0] - 2026-11-12
 
 ### Release Overview

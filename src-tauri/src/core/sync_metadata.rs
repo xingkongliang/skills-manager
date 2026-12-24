@@ -124,37 +124,6 @@ pub(crate) fn write_all_from_db_unlocked(store: &SkillStore) -> Result<()> {
     Ok(())
 }
 
-/// Rewrite one preset member's file, which holds its per-agent toggles, for
-/// callers that change only that member. `write_all_from_db_unlocked` fsyncs
-/// every metadata file, too slow for commands that run once per (skill, agent)
-/// pair. Without a complete scenario snapshot the reindex leaves memberships
-/// to the database, so there is nothing to keep in step.
-pub(crate) fn write_scenario_skill_unlocked(
-    store: &SkillStore,
-    scenario_id: &str,
-    skill_id: &str,
-) -> Result<()> {
-    if !metadata_has_complete_scenario_snapshot() {
-        return Ok(());
-    }
-    let skill_ids = store.get_skill_ids_for_scenario(scenario_id)?;
-    let Some(index) = skill_ids.iter().position(|id| id == skill_id) else {
-        return Ok(());
-    };
-    let tools = store
-        .get_scenario_skill_tool_toggles(scenario_id, skill_id)?
-        .into_iter()
-        .map(|toggle| (toggle.tool, toggle.enabled))
-        .collect::<BTreeMap<_, _>>();
-    write_membership_file(&ScenarioSkillMetaFile {
-        schema_version: SCHEMA_VERSION,
-        scenario_id: scenario_id.to_string(),
-        skill_id: skill_id.to_string(),
-        sort_order: index as i32,
-        tools,
-    })
-}
-
 #[allow(dead_code)]
 pub fn reindex_from_metadata(store: &SkillStore) -> Result<()> {
     // Foreground wait: runs at process startup (GUI and every CLI invocation),
@@ -708,6 +677,15 @@ fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
         fs::create_dir_all(parent)?;
     }
     let bytes = canonical_json_bytes(value)?;
+    // Every change to one skill passes all of them through here. Writing the
+    // unchanged ones too costs two syncs each, and the watcher reports every
+    // write as a change to the library (#765). A link is replaced even so:
+    // reading the metadata back passes over links.
+    if fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+        && fs::read(path).is_ok_and(|current| current == bytes)
+    {
+        return Ok(());
+    }
     let tmp = path.with_extension(format!("json.tmp.{}", uuid::Uuid::now_v7()));
     {
         let mut file = fs::File::create(&tmp)?;
@@ -814,6 +792,61 @@ mod tests {
         }
     }
 
+    /// Notes live only in the database, keyed by skill id: a reindex (every
+    /// launch and CLI command) and a local update keep them, and they are
+    /// never written into the skill's files.
+    #[test]
+    fn skill_note_survives_reindex_and_update() {
+        let repo = test_repo();
+        let source = repo._tmp.path().join("source");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("SKILL.md"), "---\nname: s\ndescription: d\n---\n").unwrap();
+        let installed = super::super::installer::install_from_local(&source, None).unwrap();
+        let mut record = sample_skill("skill-1", &installed.central_path);
+        record.source_ref = Some(source.to_string_lossy().to_string());
+        repo.store.insert_skill(&record).unwrap();
+        write_all_from_db_unlocked(&repo.store).unwrap();
+        repo.store.set_note_for_skill("skill-1", "  for PDFs  ").unwrap();
+
+        reindex_from_metadata_unlocked(&repo.store).unwrap();
+        fs::write(source.join("SKILL.md"), "---\nname: s\ndescription: new\n---\n").unwrap();
+        let result =
+            crate::commands::skills::reimport_local_skill_internal(&repo.store, "skill-1", None)
+                .unwrap();
+        assert!(result.pending_removals.is_empty());
+        assert_eq!(result.skill.description.as_deref(), Some("new"), "the update ran");
+        reindex_from_metadata_unlocked(&repo.store).unwrap();
+
+        assert_eq!(
+            repo.store.get_note_for_skill("skill-1").unwrap().as_deref(),
+            Some("for PDFs")
+        );
+        let skill_md = fs::read_to_string(installed.central_path.join("SKILL.md")).unwrap();
+        assert!(!skill_md.contains("for PDFs"));
+        for entry in walkdir::WalkDir::new(central_repo::base_dir()) {
+            let path = entry.unwrap().into_path();
+            if path.extension().is_some_and(|ext| ext == "json") {
+                let text = fs::read_to_string(&path).unwrap_or_default();
+                assert!(!text.contains("for PDFs"), "note leaked into {}", path.display());
+            }
+        }
+
+        // A restore to a snapshot without the skill drops its row; restoring
+        // back brings the same id, and the note with it.
+        let record = repo.store.get_skill_by_id("skill-1").unwrap().unwrap();
+        repo.store.delete_skill("skill-1").unwrap();
+        repo.store.insert_skill(&record).unwrap();
+        assert_eq!(
+            repo.store.get_note_for_skill("skill-1").unwrap().as_deref(),
+            Some("for PDFs")
+        );
+
+        // Removing the skill removes its note.
+        crate::commands::skills::delete_managed_skills_by_ids(&repo.store, &["skill-1".to_string()])
+            .unwrap();
+        assert_eq!(repo.store.get_note_for_skill("skill-1").unwrap(), None);
+    }
+
     #[test]
     fn installed_name_survives_reindex_update_and_restore() {
         let repo = test_repo();
@@ -871,8 +904,12 @@ mod tests {
         let after_restore = repo.store.get_skill_by_id("skill-1").unwrap().unwrap();
         assert_eq!(after_restore.name, "my-custom-name");
         assert_eq!(after_restore.description.as_deref(), Some("original"));
+        // Git for Windows checks out with `core.autocrlf=true`, so the restored
+        // file may be CRLF there; only the content matters.
         assert_eq!(
-            fs::read_to_string(installed.central_path.join("SKILL.md")).unwrap(),
+            fs::read_to_string(installed.central_path.join("SKILL.md"))
+                .unwrap()
+                .replace("\r\n", "\n"),
             original
         );
     }
@@ -913,51 +950,6 @@ mod tests {
     }
 
     /// The single-member write must produce the file a full write would.
-    #[test]
-    fn member_write_matches_full_write() {
-        let repo = test_repo();
-        for skill_id in ["skill-1", "skill-2"] {
-            let dir = write_skill_dir(skill_id);
-            repo.store
-                .insert_skill(&sample_skill(skill_id, &dir))
-                .unwrap();
-        }
-        insert_preset_with_member(&repo.store, "p1", "skill-1");
-        repo.store.add_skill_to_scenario("p1", "skill-2").unwrap();
-        write_all_from_db_unlocked(&repo.store).unwrap();
-        // The member at index 1, so a wrong sort_order shows in the file.
-        let skill_id = repo.store.get_skill_ids_for_scenario("p1").unwrap()[1].clone();
-        repo.store
-            .set_scenario_skill_tool_enabled("p1", &skill_id, "claude_code", false)
-            .unwrap();
-        let path = metadata_dir().join(format!("scenario-skills/p1/{skill_id}.json"));
-
-        write_scenario_skill_unlocked(&repo.store, "p1", &skill_id).unwrap();
-        let member_write = fs::read_to_string(&path).unwrap();
-        write_all_from_db_unlocked(&repo.store).unwrap();
-
-        assert!(member_write.contains("claude_code"));
-        assert_eq!(member_write, fs::read_to_string(&path).unwrap());
-    }
-
-    /// Without scenarios/ the reindex leaves presets to the database, so a
-    /// member write has nothing to keep in step and writes nothing.
-    #[test]
-    fn member_write_skips_a_snapshot_without_scenario_metadata() {
-        let repo = test_repo();
-        let skill_dir = write_skill_dir("skill-1");
-        repo.store
-            .insert_skill(&sample_skill("skill-1", &skill_dir))
-            .unwrap();
-        insert_preset_with_member(&repo.store, "p1", "skill-1");
-        // Writes schema.json and skills/ only.
-        ensure_skill_metadata_unlocked(&repo.store, "skill-1").unwrap();
-
-        write_scenario_skill_unlocked(&repo.store, "p1", "skill-1").unwrap();
-
-        assert!(!metadata_dir().join("scenario-skills").exists());
-    }
-
     #[test]
     fn incomplete_metadata_snapshot_does_not_delete_existing_skills() {
         let repo = test_repo();
@@ -1147,6 +1139,54 @@ mod tests {
             .unwrap()
             .set_modified(at)
             .unwrap();
+    }
+
+    /// #765: one changed skill used to rewrite the file of every skill, and the
+    /// watcher reported each of them as a change to the library.
+    #[test]
+    fn only_a_changed_record_is_written_again() {
+        let repo = test_repo();
+        stamped_skill(&repo, "s1");
+        stamped_skill(&repo, "s2");
+        write_all_from_db(&repo.store).unwrap();
+        let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        let files: Vec<PathBuf> = WalkDir::new(metadata_dir())
+            .into_iter()
+            .flatten()
+            .filter(|entry| entry.file_type().is_file())
+            .map(|entry| entry.into_path())
+            .collect();
+        for file in &files {
+            set_mtime(file, long_ago);
+        }
+
+        repo.store
+            .set_tags_for_skill("s1", &["new".to_string()])
+            .unwrap();
+        write_all_from_db(&repo.store).unwrap();
+
+        let written: Vec<_> = files
+            .iter()
+            .filter(|file| fs::metadata(file).unwrap().modified().unwrap() != long_ago)
+            .map(|file| file.file_name().unwrap().to_str().unwrap())
+            .collect();
+        assert_eq!(written, ["s1.json"]);
+        assert!(files.len() > 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_record_is_replaced_by_a_file() {
+        let repo = test_repo();
+        stamped_skill(&repo, "s1");
+        write_all_from_db(&repo.store).unwrap();
+        let record = metadata_dir().join("skills").join("s1.json");
+        let elsewhere = repo._tmp.path().join("elsewhere.json");
+        fs::rename(&record, &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &record).unwrap();
+
+        write_all_from_db(&repo.store).unwrap();
+        assert!(fs::symlink_metadata(&record).unwrap().is_file());
     }
 
     /// #623: an unchanged skill is not read again on the next launch.

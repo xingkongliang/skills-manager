@@ -7,10 +7,10 @@ import { CloseActionGuard } from "./components/CloseActionGuard";
 import { FirstRunRestoreDialog } from "./components/FirstRunRestoreDialog";
 import { WhatsNewOnUpdate } from "./components/WhatsNewDialog";
 import { Layout } from "./components/Layout";
-import { Dashboard } from "./views/Dashboard";
+import { Home } from "./views/Home";
 import { MySkills } from "./views/MySkills";
+import { PresetView } from "./views/PresetView";
 import { WorkspaceView } from "./views/WorkspaceView";
-import { CODING_WORKSPACE_CONFIG, LOBSTER_WORKSPACE_CONFIG } from "./views/workspaceConfigs";
 import { InstallSkills } from "./views/InstallSkills";
 import { Settings } from "./views/Settings";
 import { ProjectDetail } from "./views/ProjectDetail";
@@ -40,12 +40,11 @@ function App() {
         <BrowserRouter>
           <Routes>
             <Route element={<Layout />}>
-              <Route path="/" element={<Dashboard />} />
+              <Route path="/" element={<Home />} />
               <Route path="/my-skills" element={<MySkills />} />
-              <Route path="/global-workspace" element={<WorkspaceView config={CODING_WORKSPACE_CONFIG} />} />
-              <Route path="/global-workspace/:agentKey" element={<WorkspaceView config={CODING_WORKSPACE_CONFIG} />} />
-              <Route path="/lobster-workspace" element={<WorkspaceView config={LOBSTER_WORKSPACE_CONFIG} />} />
-              <Route path="/lobster-workspace/:agentKey" element={<WorkspaceView config={LOBSTER_WORKSPACE_CONFIG} />} />
+              <Route path="/preset/:presetId" element={<PresetView />} />
+              <Route path="/global-workspace" element={<WorkspaceView />} />
+              <Route path="/global-workspace/:agentKey" element={<WorkspaceView />} />
               <Route path="/install" element={<InstallSkills />} />
               <Route path="/backup" element={<Backup />} />
               <Route path="/project/:id" element={<ProjectDetail />} />

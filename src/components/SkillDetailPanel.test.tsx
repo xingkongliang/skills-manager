@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
-import type { ManagedSkill, SkillToolToggle } from "../lib/tauri";
+import type { ManagedSkill, SkillTarget, ToolInfo } from "../lib/tauri";
 import * as api from "../lib/tauri";
 import { SkillDetailPanel } from "./SkillDetailPanel";
 
@@ -49,7 +49,7 @@ const skill: ManagedSkill = {
   source_revision: null, remote_revision: null, update_status: "local_only",
   last_checked_at: null, last_check_error: null, central_path: "/fixture/demo",
   enabled: true, created_at: 0, updated_at: 0, status: "ok", targets: [],
-  preset_ids: ["p1"], tags: [],
+  preset_ids: ["p1"], tags: [], note: "",
 };
 
 const gitSkill: ManagedSkill = {
@@ -63,17 +63,26 @@ const gitSkill: ManagedSkill = {
   update_status: "up_to_date",
 };
 
-function toggle(tool: string, enabled: boolean, deployed: boolean): SkillToolToggle {
-  return { tool, display_name: tool, installed: true, globally_enabled: true, enabled, deployed };
+function tool(key: string, installed = true, enabled = true): ToolInfo {
+  return {
+    key, display_name: key, installed, skills_dir: `/agents/${key}`, enabled, is_custom: false,
+    has_path_override: false, project_relative_skills_dir: null, has_project_path_override: false,
+    category: "coding", icon: null, read_by: [],
+  };
 }
 
-// The #384 case: intent and fact disagree in both directions.
-const toggles = [
-  toggle("codex", true, true),
-  toggle("claude_code", true, false),
-  toggle("gemini_cli", false, true),
-  toggle("opencode", true, false),
-];
+const tools = [tool("codex"), tool("claude_code"), tool("gemini_cli", true, false), tool("opencode", false)];
+
+function target(toolKey: string): SkillTarget {
+  return { id: toolKey, skill_id: "demo", tool: toolKey, target_path: `/agents/${toolKey}/demo`, mode: "symlink", status: "ok", synced_at: 1 };
+}
+
+// Deployed to codex, to gemini_cli (disabled in Settings since) and to an
+// agent that is gone; not to claude_code or opencode.
+const deployedSkill: ManagedSkill = {
+  ...skill,
+  targets: [target("codex"), target("gemini_cli"), target("removed_agent")],
+};
 
 let container: HTMLDivElement;
 let root: Root;
@@ -94,15 +103,17 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function render(isActivePreset: boolean, target: ManagedSkill = skill) {
+async function render(target: ManagedSkill = deployedSkill, viewedPresetName: string | null = null) {
   await act(async () =>
     root.render(
       <SkillDetailPanel
         skill={target}
         onClose={() => {}}
-        toolToggles={toggles}
+        tools={tools}
         onToggleTool={onToggleTool}
-        isActivePreset={isActivePreset}
+        viewedPresetName={viewedPresetName}
+        inViewedPreset={false}
+        onTogglePreset={() => {}}
       />
     )
   );
@@ -126,51 +137,48 @@ function tab(label: string): HTMLButtonElement {
   return button!;
 }
 
-describe("SkillDetailPanel agent toggles (#384)", () => {
-  it("passes the deployed fact through to the rows and the synced count", async () => {
-    await render(true);
+describe("SkillDetailPanel agent rows", () => {
+  it("shows what is deployed where, one row per agent", async () => {
+    await render();
     expect(row("codex").dataset.state).toBe("deployed");
-    expect(row("claude_code").dataset.state).toBe("pending");
-    expect(row("gemini_cli").dataset.state).toBe("off");
-    // Counts the green rows: only codex is both enabled and deployed. A count
-    // from intent would read 3 (three agents are enabled), and a count from
-    // deployment alone would read 2 (gemini_cli has files but is turned off).
-    expect(document.body.textContent).toContain('mySkills.syncSummary{"synced":1,"total":4}');
+    expect(row("claude_code").dataset.state).toBe("off");
+    expect(document.body.textContent).toContain('mySkills.syncSummary{"synced":1,"total":2}');
   });
 
-  it("deploys a pending row from its pending pill", async () => {
-    await render(true);
-    const pill = [...row("claude_code").querySelectorAll("button")]
-      .find((b) => b.textContent === "mySkills.agentTogglePendingSync");
-    expect(pill).toBeDefined();
-    await act(async () => pill!.click());
-    expect(onToggleTool).toHaveBeenCalledWith("claude_code", true);
-  });
-
-  it("turns a pending row off from its switch", async () => {
-    await render(true);
-    expect(rowSwitch("claude_code").getAttribute("aria-checked")).toBe("true");
+  it("deploys and undeploys from the switch", async () => {
+    await render();
+    expect(rowSwitch("codex").getAttribute("aria-checked")).toBe("true");
     await act(async () => rowSwitch("claude_code").click());
-    expect(onToggleTool).toHaveBeenCalledWith("claude_code", false);
-  });
-
-  it("flips intent from the switch on off and deployed rows", async () => {
-    await render(true);
-    await act(async () => rowSwitch("gemini_cli").click());
     await act(async () => rowSwitch("codex").click());
-    expect(onToggleTool.mock.calls).toEqual([["gemini_cli", true], ["codex", false]]);
+    expect(onToggleTool.mock.calls).toEqual([["claude_code", true], ["codex", false]]);
   });
 
-  it("does not show pending on a preset that is not active", async () => {
-    await render(false);
-    expect(row("claude_code").dataset.state).toBe("enabled");
-    expect(document.body.textContent).not.toContain("mySkills.agentTogglePendingSync");
+  // Rows used to appear only for a skill in the viewed preset, and switched
+  // that preset's toggle rather than the deployment.
+  it("shows the same rows whether or not the skill is in the viewed preset", async () => {
+    await render(deployedSkill, "Work");
+    expect(row("codex").dataset.state).toBe("deployed");
+    await act(async () => rowSwitch("codex").click());
+    expect(onToggleTool).toHaveBeenCalledWith("codex", false);
+  });
+
+  it("keeps a deployment on an unavailable or removed agent undeployable", async () => {
+    await render();
+    const more = [...document.body.querySelectorAll("button")]
+      .find((b) => b.textContent?.startsWith("mySkills.agentUnavailableCount"));
+    await act(async () => more!.click());
+    expect(rowSwitch("gemini_cli").disabled).toBe(false);
+    expect(rowSwitch("removed_agent").disabled).toBe(false);
+    // Nothing is deployed to opencode, which is not installed: nothing to do.
+    expect(rowSwitch("opencode").disabled).toBe(true);
+    await act(async () => rowSwitch("removed_agent").click());
+    expect(onToggleTool).toHaveBeenCalledWith("removed_agent", false);
   });
 });
 
 describe("SkillDetailPanel source loading", () => {
   it("does not reach for the source on mount, only when its tab is opened", async () => {
-    await render(true, gitSkill);
+    await render(gitSkill);
     expect(api.getSkillDocument).toHaveBeenCalledTimes(1);
     expect(api.getSourceSkillDocument).not.toHaveBeenCalled();
     expect(api.getSkillSourceDiff).not.toHaveBeenCalled();
@@ -226,7 +234,7 @@ describe("SkillDetailPanel source loading", () => {
     c.fetch().mockImplementationOnce(deferred).mockImplementationOnce(deferred);
     const renderSkill = (target: ManagedSkill) =>
       act(async () =>
-        root.render(<SkillDetailPanel skill={target} onClose={() => {}} isActivePreset={false} />)
+        root.render(<SkillDetailPanel skill={target} onClose={() => {}} />)
       );
 
     await renderSkill(gitSkill);
@@ -240,7 +248,7 @@ describe("SkillDetailPanel source loading", () => {
   });
 
   it("lists files only when the Files tab is opened", async () => {
-    await render(true, gitSkill);
+    await render(gitSkill);
     expect(api.listSkillFiles).not.toHaveBeenCalled();
     await act(async () => tab("mySkills.docTabs.files").click());
     expect(api.listSkillFiles).toHaveBeenCalledWith("demo");
@@ -254,7 +262,7 @@ describe("SkillDetailPanel source loading", () => {
     vi.mocked(api.readSkillFile)
       .mockResolvedValueOnce({ relative_path: "references/a.md", content_kind: "text", text: "a" })
       .mockResolvedValueOnce({ relative_path: "SKILL.md", content_kind: "text", text: "root" });
-    await render(true, gitSkill);
+    await render(gitSkill);
     await act(async () => tab("mySkills.docTabs.files").click());
     const fileRow = [...document.body.querySelectorAll<HTMLButtonElement>(".app-panel button")]
       .find((b) => b.textContent?.includes("references/a.md"));
@@ -269,7 +277,7 @@ describe("SkillDetailPanel source loading", () => {
 });
 
 it("labels an upstream removal without offering it as an update", async () => {
-  await render(true, { ...gitSkill, update_status: "source_gone" });
+  await render({ ...gitSkill, update_status: "source_gone" });
   expect(document.body.textContent).toContain("mySkills.updateStatus.sourceGone");
   expect(document.body.textContent).not.toContain("mySkills.updateActions.alreadyUpToDate");
 });

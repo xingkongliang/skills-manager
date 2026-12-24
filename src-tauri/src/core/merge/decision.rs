@@ -247,6 +247,19 @@ enum ComponentOutcome {
     Conflict,
 }
 
+/// `x` differs from `b` only in that its source subpath swapped Windows `\`
+/// separators for `/`. Windows clients wrote `\` before #720 and rewrite the
+/// subpath on every update, so this one-time flip must not conflict with an
+/// edit (tags, enabled, name) made on another device.
+fn only_separators_normalized(b: &SkillMetaFile, x: &SkillMetaFile) -> bool {
+    let Some(subpath) = b.source.subpath.as_deref().filter(|s| s.contains('\\')) else {
+        return false;
+    };
+    let mut normalized = b.clone();
+    normalized.source.subpath = Some(subpath.replace('\\', "/"));
+    attrs_eq(&normalized, x)
+}
+
 /// Component-level merge (§3): content / path / attrs each decide
 /// independently; any per-component two-sided divergence conflicts the whole
 /// skill.
@@ -273,12 +286,20 @@ fn merge_components(b: &SkillObj, o: &SkillObj, t: &SkillObj) -> ComponentOutcom
     // attrs are one component: name + enabled + tags + source move together.
     let attrs_changed_o = !attrs_eq(&b.meta, &o.meta);
     let attrs_changed_t = !attrs_eq(&b.meta, &t.meta);
-    let attrs: Option<(&SkillMetaFile, bool)> = match (attrs_changed_o, attrs_changed_t) {
-        (false, false) | (true, false) => Some((&o.meta, false)),
-        (false, true) => Some((&t.meta, true)),
+    let attrs: Option<(SkillMetaFile, bool)> = match (attrs_changed_o, attrs_changed_t) {
+        (false, false) | (true, false) => Some((o.meta.clone(), false)),
+        (false, true) => Some((t.meta.clone(), true)),
         (true, true) => {
             if attrs_eq(&o.meta, &t.meta) {
-                Some((&o.meta, false))
+                Some((o.meta.clone(), false))
+            } else if only_separators_normalized(&b.meta, &o.meta)
+                && t.meta.source == b.meta.source
+            {
+                Some((SkillMetaFile { source: o.meta.source.clone(), ..t.meta.clone() }, true))
+            } else if only_separators_normalized(&b.meta, &t.meta)
+                && o.meta.source == b.meta.source
+            {
+                Some((SkillMetaFile { source: t.meta.source.clone(), ..o.meta.clone() }, true))
             } else {
                 None
             }
@@ -553,6 +574,42 @@ mod tests {
         assert!(!plan.skills.contains_key("del-both"));
         assert!(plan.new_conflicts.is_empty());
         assert_eq!(plan.updated_from_theirs, vec!["only-theirs"]);
+    }
+
+    fn git_skill(subpath: &str, tags: &[&str]) -> SkillObj {
+        let mut obj = skill("s", "s", 1, true, tags);
+        obj.meta.source = SourceMeta {
+            source_type: "git".to_string(),
+            ref_: Some("https://example.com/r.git".to_string()),
+            subpath: Some(subpath.to_string()),
+            branch: None,
+        };
+        obj
+    }
+
+    #[test]
+    fn separator_only_subpath_flip_merges_with_a_tag_edit_either_way() {
+        // A Windows client from before #720 wrote `skills\x`; an update on one
+        // device rewrites it as `skills/x` while the other device adds a tag.
+        let base = snap(vec![git_skill("skills\\x", &[])]);
+        let flipped = snap(vec![git_skill("skills/x", &[])]);
+        let tagged = snap(vec![git_skill("skills\\x", &["t"])]);
+
+        let a = decide_simple(&base, &flipped, &tagged);
+        let b = decide_simple(&base, &tagged, &flipped);
+        assert!(a.new_conflicts.is_empty() && b.new_conflicts.is_empty());
+        assert_eq!(a.skills["s"].meta, b.skills["s"].meta);
+        assert_eq!(a.skills["s"].meta.source.subpath.as_deref(), Some("skills/x"));
+        assert_eq!(a.skills["s"].meta.tags, vec!["t"]);
+    }
+
+    #[test]
+    fn real_subpath_change_against_a_tag_edit_still_conflicts() {
+        let base = snap(vec![git_skill("skills\\x", &[])]);
+        let moved = snap(vec![git_skill("skills/y", &[])]);
+        let tagged = snap(vec![git_skill("skills\\x", &["t"])]);
+        assert_eq!(decide_simple(&base, &moved, &tagged).new_conflicts.len(), 1);
+        assert_eq!(decide_simple(&base, &tagged, &moved).new_conflicts.len(), 1);
     }
 
     #[test]

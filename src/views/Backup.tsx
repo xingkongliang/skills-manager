@@ -32,6 +32,7 @@ import { useApp } from "../context/AppContext";
 import { getErrorKind, getErrorMessage } from "../lib/error";
 import { mapGitErrorMessage } from "../lib/gitErrors";
 import { useSetAsideOffer } from "../hooks/useSetAsideOffer";
+import { useRestoreDeployOffer } from "../hooks/useRestoreDeployOffer";
 import * as api from "../lib/tauri";
 import type {
   GitBackupSizeReport,
@@ -97,6 +98,7 @@ export function Backup() {
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   const [recoveryReason, setRecoveryReason] = useState<RecoveryReason>("unrelated_histories");
   const { attempt: offerSetAsideOnDiffering, announceLocalCopies, dialog: setAsideDialog } = useSetAsideOffer();
+  const { offer: offerDeploy, dialog: deployDialog } = useRestoreDeployOffer();
   const [restoreVersionTag, setRestoreVersionTag] = useState<string | null>(null);
   const [restoringVersionTag, setRestoringVersionTag] = useState<string | null>(null);
   const [disconnectConfirmOpen, setDisconnectConfirmOpen] = useState(false);
@@ -391,6 +393,7 @@ export function Backup() {
         announceLocalCopies(await api.gitBackupClone(remoteConfig, setAside));
         toast.success(t("settings.gitCloneSuccess"));
         await Promise.all([refreshGitStatus(true), refreshManagedSkills(), refreshPresets(), refreshVersions()]);
+        offerDeploy();
       });
     } catch (error) {
       toast.error(mapGitError(error), { duration: 12000 });
@@ -433,6 +436,7 @@ export function Backup() {
           toast.success(t("settings.gitRecoveryRecloneSuccess"));
         }
         await Promise.all([refreshGitStatus(true), refreshManagedSkills(), refreshPresets(), refreshVersions()]);
+        offerDeploy();
       });
     } catch (error) {
       toast.error(mapGitError(error), { duration: 12000 });
@@ -596,6 +600,7 @@ export function Backup() {
         await offerSetAsideOnDiffering(async (setAside) => {
           announceLocalCopies(await api.gitBackupClone(res.url, setAside));
           await restored();
+          offerDeploy();
         });
       } else {
         await api.gitBackupSetRemote(res.url);
@@ -687,6 +692,7 @@ export function Backup() {
       toast.info(t("backup.restoreSafetyPoint", { tag: displaySnapshotLabel(safetyTag) }));
       await Promise.all([refreshGitStatus(), refreshVersions(), refreshManagedSkills(), refreshPresets()]);
       setRestoreVersionTag(null);
+      offerDeploy();
     } catch (error) {
       toast.error(mapGitError(error));
     } finally {
@@ -1385,6 +1391,7 @@ export function Backup() {
       />
       {/* After the setup and recovery dialogs, so it opens on top of them. */}
       {setAsideDialog}
+      {deployDialog}
     </div>
   );
 }

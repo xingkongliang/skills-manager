@@ -20,6 +20,9 @@ pub struct ToolAdapter {
     pub display_name: String,
     pub relative_skills_dir: String,
     pub relative_detect_dir: String,
+    /// Further home-relative paths whose presence also marks the tool as installed,
+    /// for tools whose variants leave different footprints (e.g. a CLI-only install).
+    pub additional_detect_dirs: Vec<String>,
     /// Additional directories to scan for skills (e.g. plugin/marketplace dirs).
     /// These are only used for discovery, not for deployment.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -137,8 +140,9 @@ impl ToolAdapter {
         if self.is_custom || self.override_skills_dir.is_some() {
             return true;
         }
-        Self::candidate_paths(&self.relative_detect_dir)
-            .iter()
+        std::iter::once(&self.relative_detect_dir)
+            .chain(&self.additional_detect_dirs)
+            .flat_map(|rel| Self::candidate_paths(rel))
             .any(|path| path.exists())
     }
 
@@ -152,9 +156,10 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
     vec![
         ToolAdapter {
             key: "cursor".into(),
-            display_name: "Cursor".into(),
+            display_name: "Grok Build".into(),
             relative_skills_dir: ".cursor/skills".into(),
             relative_detect_dir: ".cursor".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -167,6 +172,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Claude Code".into(),
             relative_skills_dir: ".claude/skills".into(),
             relative_detect_dir: ".claude".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -184,6 +190,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "OMP Agent".into(),
             relative_skills_dir: ".omp/agent/skills".into(),
             relative_detect_dir: ".omp/agent".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -207,6 +214,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Codex".into(),
             relative_skills_dir: ".codex/skills".into(),
             relative_detect_dir: ".codex".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![".agents/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -219,9 +227,10 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             // project-level skills from `<repo>/.grok/skills/`.
             // See https://docs.x.ai/build/features/skills-plugins-marketplaces
             key: "grok".into(),
-            display_name: "Grok".into(),
+            display_name: "Grok Build CLI".into(),
             relative_skills_dir: ".grok/skills".into(),
             relative_detect_dir: ".grok".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -230,11 +239,15 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             project_relative_skills_dir: None,
         },
         ToolAdapter {
+            // OpenCode also reads `~/.agents/skills`, and the folder of that
+            // name in a project (https://opencode.ai/docs/skills/). Discovery
+            // only: deployments land in its own folder.
             key: "opencode".into(),
             display_name: "OpenCode".into(),
             relative_skills_dir: ".config/opencode/skills".into(),
             relative_detect_dir: ".config/opencode".into(),
-            additional_scan_dirs: vec![],
+            additional_detect_dirs: vec![],
+            additional_scan_dirs: vec![".agents/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
@@ -252,6 +265,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Antigravity".into(),
             relative_skills_dir: ".gemini/config/skills".into(),
             relative_detect_dir: ".gemini/antigravity".into(),
+            additional_detect_dirs: vec![".gemini/antigravity-cli".into()],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -264,6 +278,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Amp".into(),
             relative_skills_dir: ".config/agents/skills".into(),
             relative_detect_dir: ".config/agents".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -276,6 +291,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Kilo Code".into(),
             relative_skills_dir: ".kilocode/skills".into(),
             relative_detect_dir: ".kilocode".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -288,6 +304,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Roo Code".into(),
             relative_skills_dir: ".roo/skills".into(),
             relative_detect_dir: ".roo".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -300,6 +317,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Goose".into(),
             relative_skills_dir: ".config/goose/skills".into(),
             relative_detect_dir: ".config/goose".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -312,6 +330,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Gemini CLI".into(),
             relative_skills_dir: ".gemini/skills".into(),
             relative_detect_dir: ".gemini".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -324,6 +343,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "GitHub Copilot".into(),
             relative_skills_dir: ".copilot/skills".into(),
             relative_detect_dir: ".copilot".into(),
+            additional_detect_dirs: vec![],
             // GitHub Copilot now reads skills from the unified `~/.agents/skills` location too.
             additional_scan_dirs: vec![".agents/skills".into()],
             override_skills_dir: None,
@@ -337,6 +357,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "OpenClaw".into(),
             relative_skills_dir: ".openclaw/skills".into(),
             relative_detect_dir: ".openclaw".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Lobster,
@@ -349,6 +370,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Droid".into(),
             relative_skills_dir: ".factory/skills".into(),
             relative_detect_dir: ".factory".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -361,6 +383,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Windsurf".into(),
             relative_skills_dir: ".codeium/windsurf/skills".into(),
             relative_detect_dir: ".codeium/windsurf".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -373,6 +396,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "TRAE IDE".into(),
             relative_skills_dir: ".trae/skills".into(),
             relative_detect_dir: ".trae".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -385,6 +409,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Cline".into(),
             relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".cline".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -397,6 +422,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Deep Agents".into(),
             relative_skills_dir: ".deepagents/agent/skills".into(),
             relative_detect_dir: ".deepagents".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -409,6 +435,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Firebender".into(),
             relative_skills_dir: ".firebender/skills".into(),
             relative_detect_dir: ".firebender".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -421,6 +448,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Kimi Code CLI".into(),
             relative_skills_dir: ".kimi-code/skills".into(),
             relative_detect_dir: ".kimi-code".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -433,6 +461,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Replit".into(),
             relative_skills_dir: ".config/agents/skills".into(),
             relative_detect_dir: ".replit".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -445,6 +474,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Warp".into(),
             relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".warp".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -457,6 +487,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Augment".into(),
             relative_skills_dir: ".augment/skills".into(),
             relative_detect_dir: ".augment".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -469,6 +500,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "IBM Bob".into(),
             relative_skills_dir: ".bob/skills".into(),
             relative_detect_dir: ".bob".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -481,6 +513,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "CodeBuddy".into(),
             relative_skills_dir: ".codebuddy/skills".into(),
             relative_detect_dir: ".codebuddy".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -493,6 +526,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Command Code".into(),
             relative_skills_dir: ".commandcode/skills".into(),
             relative_detect_dir: ".commandcode".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -505,6 +539,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Continue".into(),
             relative_skills_dir: ".continue/skills".into(),
             relative_detect_dir: ".continue".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -517,6 +552,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Cortex Code".into(),
             relative_skills_dir: ".snowflake/cortex/skills".into(),
             relative_detect_dir: ".snowflake/cortex".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -529,6 +565,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Crush".into(),
             relative_skills_dir: ".config/crush/skills".into(),
             relative_detect_dir: ".config/crush".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -541,6 +578,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "iFlow CLI".into(),
             relative_skills_dir: ".iflow/skills".into(),
             relative_detect_dir: ".iflow".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -553,6 +591,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Junie".into(),
             relative_skills_dir: ".junie/skills".into(),
             relative_detect_dir: ".junie".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -565,6 +604,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Kiro CLI".into(),
             relative_skills_dir: ".kiro/skills".into(),
             relative_detect_dir: ".kiro".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -577,6 +617,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Kode".into(),
             relative_skills_dir: ".kode/skills".into(),
             relative_detect_dir: ".kode".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -589,6 +630,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "MCPJam".into(),
             relative_skills_dir: ".mcpjam/skills".into(),
             relative_detect_dir: ".mcpjam".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -601,6 +643,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Mistral Vibe".into(),
             relative_skills_dir: ".vibe/skills".into(),
             relative_detect_dir: ".vibe".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -613,6 +656,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Mux".into(),
             relative_skills_dir: ".mux/skills".into(),
             relative_detect_dir: ".mux".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -625,6 +669,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Neovate".into(),
             relative_skills_dir: ".neovate/skills".into(),
             relative_detect_dir: ".neovate".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -637,6 +682,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "OpenHands".into(),
             relative_skills_dir: ".openhands/skills".into(),
             relative_detect_dir: ".openhands".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -655,6 +701,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Pi".into(),
             relative_skills_dir: ".pi/agent/skills".into(),
             relative_detect_dir: ".pi/agent".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![".agents/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -667,6 +714,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Pochi".into(),
             relative_skills_dir: ".pochi/skills".into(),
             relative_detect_dir: ".pochi".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -679,6 +727,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Qoder".into(),
             relative_skills_dir: ".qoder/skills".into(),
             relative_detect_dir: ".qoder".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -691,6 +740,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Qwen Code".into(),
             relative_skills_dir: ".qwen/skills".into(),
             relative_detect_dir: ".qwen".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -703,6 +753,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "TRAE CN".into(),
             relative_skills_dir: ".trae-cn/skills".into(),
             relative_detect_dir: ".trae-cn".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -717,6 +768,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Zencoder".into(),
             relative_skills_dir: ".zencoder/skills".into(),
             relative_detect_dir: ".zencoder".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -729,6 +781,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "ZCode".into(),
             relative_skills_dir: ".zcode/skills".into(),
             relative_detect_dir: ".zcode".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -741,6 +794,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "AdaL".into(),
             relative_skills_dir: ".adal/skills".into(),
             relative_detect_dir: ".adal".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -753,6 +807,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Hermes Agent".into(),
             relative_skills_dir: ".hermes/skills".into(),
             relative_detect_dir: ".hermes".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Lobster,
@@ -765,6 +820,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "QClaw".into(),
             relative_skills_dir: ".qclaw/skills".into(),
             relative_detect_dir: ".qclaw".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Lobster,
@@ -777,6 +833,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "EasyClaw".into(),
             relative_skills_dir: ".easyclaw/skills".into(),
             relative_detect_dir: ".easyclaw".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Lobster,
@@ -789,6 +846,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "AutoClaw".into(),
             relative_skills_dir: ".openclaw-autoclaw/skills".into(),
             relative_detect_dir: ".openclaw-autoclaw".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Lobster,
@@ -813,6 +871,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "WorkBuddy".into(),
             relative_skills_dir: ".workbuddy/skills".into(),
             relative_detect_dir: ".workbuddy".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Lobster,
@@ -834,6 +893,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "WorkBuddy AI".into(),
             relative_skills_dir: ".workbuddy-ai/skills".into(),
             relative_detect_dir: ".workbuddy-ai".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Lobster,
@@ -860,6 +920,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "DeepSeek Harness".into(),
             relative_skills_dir: ".dsh/skills".into(),
             relative_detect_dir: ".dsh".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![".agents/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -902,6 +963,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "GitLab Duo".into(),
             relative_skills_dir: ".gitlab/duo/skills".into(),
             relative_detect_dir: ".gitlab/duo".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![".agents/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -952,6 +1014,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "MiniMax Code".into(),
             relative_skills_dir: ".minimax/skills".into(),
             relative_detect_dir: ".minimax".into(),
+            additional_detect_dirs: vec![],
             additional_scan_dirs: vec![".agents/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -1016,6 +1079,7 @@ fn custom_tool_adapter(ct: CustomToolDef) -> ToolAdapter {
         display_name: ct.display_name,
         relative_skills_dir: ct.project_relative_skills_dir.unwrap_or_default(),
         relative_detect_dir: String::new(),
+        additional_detect_dirs: vec![],
         additional_scan_dirs: vec![],
         override_skills_dir: Some(ct.skills_dir),
         category: ct.category,
@@ -1111,8 +1175,31 @@ mod tests {
         // `~/.gemini/config/skills`, workspace skills in `.agents/skills`.
         assert_eq!(adapter.relative_skills_dir, ".gemini/config/skills");
         assert_eq!(adapter.project_relative_skills_dir(), ".agents/skills");
-        // Detection still keys off the appDataDir Antigravity creates.
+        // Detection keys off the appDataDir the App/IDE create, or the
+        // `antigravity-cli` dir a CLI-only (`agy`) install creates instead.
         assert_eq!(adapter.relative_detect_dir, ".gemini/antigravity");
+        assert_eq!(adapter.additional_detect_dirs, [".gemini/antigravity-cli"]);
+    }
+
+    /// A tool counts as installed when any of its detect dirs exists, so a
+    /// CLI-only Antigravity install (no `~/.gemini/antigravity`) is still found.
+    #[test]
+    fn is_installed_checks_additional_detect_dirs() {
+        let home = tempdir().unwrap();
+        let present = home.path().join("cli-footprint");
+        std::fs::create_dir_all(&present).unwrap();
+
+        let mut adapter = default_tool_adapters()
+            .into_iter()
+            .find(|adapter| adapter.key == "antigravity")
+            .expect("antigravity adapter should exist");
+        // Absolute paths make `home.join(..)` resolve to the tempdir.
+        adapter.relative_detect_dir = home.path().join("missing").to_string_lossy().into_owned();
+        adapter.additional_detect_dirs = vec![];
+        assert!(!adapter.is_installed());
+
+        adapter.additional_detect_dirs = vec![present.to_string_lossy().into_owned()];
+        assert!(adapter.is_installed());
     }
 
     #[test]

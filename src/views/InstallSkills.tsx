@@ -3,6 +3,7 @@ import {
   DownloadCloud,
   UploadCloud,
   Github,
+  Globe,
   Box,
   Star,
   TrendingUp,
@@ -31,10 +32,18 @@ import * as api from "../lib/tauri";
 import type { ScanResult, SkillsShSkill, BatchImportResult, GitPreviewResult } from "../lib/tauri";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { useSearchParams, useNavigate } from "react-router-dom";
+import { useLocation, useSearchParams, useNavigate } from "react-router-dom";
 import { listen } from "@tauri-apps/api/event";
 import { StatusBanner } from "../components/StatusBanner";
 import { getErrorMessage, getErrorKind } from "../lib/error";
+import {
+  installedRepos,
+  missingSelections,
+  previewSelections,
+  type GitPreviewSelection,
+  type InstalledRepo,
+} from "../lib/gitPreview";
+import { normalizeSkillSearch, skillSearchMatches } from "../lib/skillSearch";
 
 const MARKET_PAGE_SIZE = 24;
 const MARKET_SEARCH_STEP = 60;
@@ -67,7 +76,8 @@ export function InstallSkills() {
   const [gitCancelKey, setGitCancelKey] = useState<string | null>(null);
   const [gitPreview, setGitPreview] = useState<GitPreviewResult | null>(null);
   const [gitPreviewRepoUrl, setGitPreviewRepoUrl] = useState<string | null>(null);
-  const [gitSelections, setGitSelections] = useState<{ rel_path: string; name: string; description: string | null; selected: boolean }[]>([]);
+  const [gitSelections, setGitSelections] = useState<GitPreviewSelection[]>([]);
+  const [gitSearchQuery, setGitSearchQuery] = useState("");
   const [gitConfirmLoading, setGitConfirmLoading] = useState(false);
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
   const [scanLoading, setScanLoading] = useState(false);
@@ -472,10 +482,18 @@ export function InstallSkills() {
     });
   };
 
-  const handleGitPreview = async () => {
-    if (!gitUrl.trim()) return;
+  const left = useRef(false);
+  useEffect(() => {
+    left.current = false;
+    return () => { left.current = true; };
+  }, []);
+
+  const knownRepos = useMemo(() => installedRepos(managedSkills), [managedSkills]);
+
+  /** `only`: tick just these directories, or for a known repository what is not installed yet. */
+  const previewRepo = async (url: string, only?: string[] | InstalledRepo) => {
+    if (!url) return;
     setGitLoading(true);
-    const url = gitUrl.trim();
     setGitCancelKey(url);
 
     const toastId = toast.loading(t("install.toast.cloning"));
@@ -497,14 +515,19 @@ export function InstallSkills() {
       );
       const preview = await api.previewGitInstall(url);
       toast.dismiss(toastId);
+      if (left.current) {
+        // Nobody will see it, so nobody would discard its checkout.
+        api.cancelGitPreview(preview.temp_dir).catch(() => {});
+        return;
+      }
       setGitPreview(preview);
       setGitPreviewRepoUrl(url);
-      setGitSelections(preview.skills.map((s) => ({
-        rel_path: s.rel_path,
-        name: s.name,
-        description: s.description,
-        selected: true,
-      })));
+      setGitSearchQuery("");
+      setGitSelections(
+        only && !Array.isArray(only)
+          ? missingSelections(preview.skills, only)
+          : previewSelections(preview.skills, only)
+      );
     } catch (error: unknown) {
       if (getErrorKind(error) === "cancelled") {
         toast.info(t("install.toast.cancelled"), { id: toastId });
@@ -518,6 +541,22 @@ export function InstallSkills() {
     }
   };
 
+  const handleGitPreview = () => previewRepo(gitUrl.trim());
+
+  // Opened from the library's notice about a repository's new skills.
+  const location = useLocation();
+  const previewedFor = useRef<string | null>(null);
+  useEffect(() => {
+    const request = (location.state as { gitPreview?: api.NewRepoSkills } | null)?.gitPreview;
+    if (!request || previewedFor.current === location.key) return;
+    previewedFor.current = location.key;
+    // Going back to this entry later must not clone again.
+    navigate("/install?tab=git", { replace: true });
+    setGitUrl(request.url);
+    void previewRepo(request.url, request.paths);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location]);
+
   const handleGitPreviewClose = () => {
     if (gitConfirmLoading) return;
     if (gitPreview) {
@@ -526,6 +565,7 @@ export function InstallSkills() {
     setGitPreview(null);
     setGitPreviewRepoUrl(null);
     setGitSelections([]);
+    setGitSearchQuery("");
   };
 
   const handleGitConfirm = async () => {
@@ -702,6 +742,28 @@ export function InstallSkills() {
   const filteredOverflowSources = sourceSearch
     ? overflowSources.filter((s) => s.toLowerCase().includes(sourceSearch.toLowerCase()))
     : overflowSources;
+
+  const filteredGitSelections = useMemo(() => {
+    const q = normalizeSkillSearch(gitSearchQuery);
+    // By the repository's names: a row must not vanish while it is being renamed.
+    const found = new Set(
+      gitPreview?.skills
+        .filter((s) => skillSearchMatches(q, [s.name, s.description]))
+        .map((s) => s.rel_path)
+    );
+    return gitSelections.filter((s) => found.has(s.rel_path));
+  }, [gitPreview, gitSelections, gitSearchQuery]);
+  /**
+   * Acts on the rows a search leaves: the user cannot see the others change.
+   * Installed ones are ticked by hand only: importing one again can add a copy.
+   */
+  const selectShownGitSkills = (selected: boolean) => {
+    const shown = new Set(filteredGitSelections.map((s) => s.rel_path));
+    setGitSelections((prev) =>
+      prev.map((s) => (shown.has(s.rel_path) && !(selected && s.installed) ? { ...s, selected } : s))
+    );
+  };
+  const gitSelectedCount = gitSelections.filter((s) => s.selected).length;
 
   useEffect(() => {
     if (sourceOverflowOpen && visibleSourceCount >= sourceOptions.length) {
@@ -1027,7 +1089,6 @@ export function InstallSkills() {
                       const displayName = skill.name || skill.skill_id;
                       const showSkillId = skill.skill_id.trim() !== displayName.trim();
                       const owner = skill.source.split("/")[0];
-                      const avatarUrl = `https://github.com/${owner}.png?size=32`;
                       const sourceRef = `${skill.source}/${skill.skill_id}`;
                       const isInstalled = installedSourceRefs.has(sourceRef);
 
@@ -1038,12 +1099,19 @@ export function InstallSkills() {
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex min-w-0 flex-1 items-center gap-2">
-                            <img
-                              src={avatarUrl}
-                              alt={owner}
-                              className="h-6 w-6 shrink-0 rounded-full border border-border-subtle"
-                              loading="lazy"
-                            />
+                            {skill.source.includes("/") ? (
+                              <img
+                                src={`https://github.com/${owner}.png?size=32`}
+                                alt={owner}
+                                className="h-6 w-6 shrink-0 rounded-full border border-border-subtle"
+                                loading="lazy"
+                              />
+                            ) : (
+                              // A website, not a GitHub owner with an avatar.
+                              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-border-subtle text-muted">
+                                <Globe className="h-3.5 w-3.5" />
+                              </span>
+                            )}
                             <div className="min-w-0">
                               <h3 className="truncate text-[13px] font-semibold text-secondary">
                                 {displayName}
@@ -1519,6 +1587,24 @@ export function InstallSkills() {
                   </button>
                 )}
               </div>
+              {knownRepos.length > 0 && (
+                <div className="border-t border-border-faint pt-3">
+                  <p className="mb-2 text-[12px] text-muted">{t("install.knownRepos")}</p>
+                  <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto scrollbar-hide">
+                    {knownRepos.map((repo) => (
+                      <button
+                        key={repo.url}
+                        type="button"
+                        onClick={() => previewRepo(repo.url, repo)}
+                        disabled={gitLoading}
+                        className="max-w-full truncate rounded-full bg-surface-hover px-2.5 py-0.5 text-[12px] font-medium text-tertiary transition-colors hover:text-primary disabled:opacity-50"
+                      >
+                        {repo.label} <span className="tabular-nums text-muted">{repo.installed.length}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -1526,12 +1612,12 @@ export function InstallSkills() {
 
       {/* Git preview / selection dialog */}
       {gitPreview && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div
             className="absolute inset-0 bg-black/70 backdrop-blur-sm"
             onClick={handleGitPreviewClose}
           />
-          <div className="relative w-full max-w-md rounded-xl border border-border bg-surface p-5 shadow-2xl">
+          <div className="relative flex max-h-[85vh] w-full max-w-3xl flex-col rounded-xl border border-border bg-surface p-5 shadow-2xl">
             <div className="mb-4 flex items-center justify-between">
               <h2 className="text-[14px] font-semibold text-primary">{t("install.gitPreview.title")}</h2>
               <button
@@ -1544,75 +1630,100 @@ export function InstallSkills() {
             </div>
             <p className="mb-3 text-[13px] text-muted">{t("install.gitPreview.description")}</p>
 
-            {/* Select all / deselect all */}
-            <div className="mb-2 flex gap-2">
-              <button
-                type="button"
-                onClick={() => setGitSelections((prev) => prev.map((s) => ({ ...s, selected: true })))}
-                disabled={gitConfirmLoading}
-                className="text-[13px] text-accent-light hover:underline"
-              >
-                {t("install.gitPreview.selectAll")}
-              </button>
-              <span className="text-faint">·</span>
-              <button
-                type="button"
-                onClick={() => setGitSelections((prev) => prev.map((s) => ({ ...s, selected: false })))}
-                disabled={gitConfirmLoading}
-                className="text-[13px] text-muted hover:underline"
-              >
-                {t("install.gitPreview.deselectAll")}
-              </button>
+            {/* Search + select all / deselect all */}
+            <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div className="relative w-full sm:max-w-xs">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+                <input
+                  type="text"
+                  value={gitSearchQuery}
+                  onChange={(e) => setGitSearchQuery(e.target.value)}
+                  placeholder={t("install.gitPreview.searchPlaceholder")}
+                  className="app-input w-full bg-background py-1.5 pl-9 pr-2 text-[13px]"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                />
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => selectShownGitSkills(true)}
+                  disabled={gitConfirmLoading}
+                  className="text-[13px] text-accent-light hover:underline"
+                >
+                  {t("install.gitPreview.selectAll")}
+                </button>
+                <span className="text-faint">·</span>
+                <button
+                  type="button"
+                  onClick={() => selectShownGitSkills(false)}
+                  disabled={gitConfirmLoading}
+                  className="text-[13px] text-muted hover:underline"
+                >
+                  {t("install.gitPreview.deselectAll")}
+                </button>
+              </div>
             </div>
 
             {gitSelections.length === 0 ? (
               <p className="py-6 text-center text-[13px] text-muted">{t("install.gitPreview.empty")}</p>
+            ) : filteredGitSelections.length === 0 ? (
+              <p className="py-6 text-center text-[13px] text-muted">{t("install.gitPreview.noMatch")}</p>
             ) : (
-              <div className="max-h-64 space-y-2 overflow-y-auto scrollbar-hide pr-1">
-                {gitSelections.map((item, idx) => (
-                  <div
-                    key={item.rel_path}
-                    className={cn(
-                      "flex items-center gap-3 rounded-lg border px-3 py-2 transition-colors",
-                      item.selected
-                        ? "border-accent-border bg-accent-bg/40"
-                        : "border-border-subtle bg-background opacity-50"
-                    )}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={item.selected}
-                      disabled={gitConfirmLoading}
-                      onChange={(e) =>
-                        setGitSelections((prev) =>
-                          prev.map((s, i) => i === idx ? { ...s, selected: e.target.checked } : s)
-                        )
-                      }
-                      className="h-4 w-4 shrink-0 accent-accent"
-                    />
-                    <div className="min-w-0 flex-1">
+              <div className="-mr-1 flex-1 overflow-y-auto scrollbar-hide pr-1">
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {filteredGitSelections.map((item) => (
+                    <div
+                      key={item.rel_path}
+                      className={cn(
+                        "flex items-start gap-2.5 rounded-lg border p-3 transition-colors",
+                        item.selected
+                          ? "border-accent-border bg-accent-bg/40"
+                          : "border-border-subtle bg-background opacity-60"
+                      )}
+                    >
                       <input
-                        type="text"
-                        value={item.name}
+                        type="checkbox"
+                        checked={item.selected}
+                        disabled={gitConfirmLoading}
                         onChange={(e) =>
                           setGitSelections((prev) =>
-                            prev.map((s, i) => i === idx ? { ...s, name: e.target.value } : s)
+                            prev.map((s) => s.rel_path === item.rel_path ? { ...s, selected: e.target.checked } : s)
                           )
                         }
-                        disabled={!item.selected || gitConfirmLoading}
-                        placeholder={t("install.gitPreview.namePlaceholder")}
-                        className="app-input w-full bg-background py-1 text-[13px]"
+                        className="mt-0.5 h-4 w-4 shrink-0 accent-accent"
                       />
-                      {item.description ? (
-                        <p className="mt-1 truncate text-[12px] text-muted">{item.description}</p>
-                      ) : null}
+                      <div className="min-w-0 flex-1">
+                        <input
+                          type="text"
+                          value={item.name}
+                          onChange={(e) =>
+                            setGitSelections((prev) =>
+                              prev.map((s) => s.rel_path === item.rel_path ? { ...s, name: e.target.value } : s)
+                            )
+                          }
+                          disabled={!item.selected || gitConfirmLoading}
+                          placeholder={t("install.gitPreview.namePlaceholder")}
+                          className="app-input w-full bg-background py-1 text-[13px] font-medium"
+                        />
+                        {item.installed ? (
+                          <p className="mt-1 text-[11px] font-medium text-accent">{t("install.installed")}</p>
+                        ) : null}
+                        {item.description ? (
+                          <p className="mt-1 line-clamp-2 text-[12px] leading-4 text-muted">{item.description}</p>
+                        ) : null}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
             )}
 
-            <div className="mt-4 flex justify-end gap-2">
+            <div className="mt-4 flex items-center justify-end gap-2 border-t border-border-subtle pt-4">
+              <span className="mr-auto text-[13px] text-muted">
+                {t("install.gitPreview.selected", { count: gitSelectedCount })}
+              </span>
               <button
                 type="button"
                 onClick={handleGitPreviewClose}

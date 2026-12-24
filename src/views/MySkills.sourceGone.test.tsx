@@ -14,7 +14,7 @@ const fixture = vi.hoisted(() => ({
     source_subpath: "skills/gone", source_branch: null, source_revision: "old",
     remote_revision: "new", update_status: "update_available", last_checked_at: null,
     last_check_error: null, central_path: "/fixture/gone", enabled: true,
-    created_at: 1, updated_at: 1, status: "ok", targets: [], preset_ids: [], tags: [],
+    created_at: 1, updated_at: 1, status: "ok", targets: [], preset_ids: [], tags: [], note: "",
   },
   refresh: vi.fn(async () => {}),
 }));
@@ -25,7 +25,7 @@ vi.mock("../context/AppContext", () => {
   const managedSkills = [fixture.skill];
   return {
     useApp: () => ({
-      managedSkills, tools: [], projects: [], viewedPreset: null, activePreset: null,
+      managedSkills, tools: [], projects: [], presets: [],
       refreshManagedSkills: fixture.refresh, refreshPresets: fixture.refresh, refreshTools: fixture.refresh,
       refreshProjects: fixture.refresh, detailSkillId: null,
     }),
@@ -34,6 +34,7 @@ vi.mock("../context/AppContext", () => {
 });
 vi.mock("../hooks/useSkillViewMode", () => ({ useSkillViewMode: () => ["list", vi.fn(), false, vi.fn()] }));
 vi.mock("../lib/tauri", () => ({
+  getNewRepoSkills: vi.fn().mockResolvedValue([]),
   getAllTags: vi.fn(async () => []),
   gitBackupPendingConflicts: vi.fn(async () => []),
   getSettings: vi.fn(async () => null),
@@ -62,7 +63,7 @@ afterEach(async () => {
 it("reports a removed upstream without an already-up-to-date toast", async () => {
   vi.mocked(api.updateSkill).mockResolvedValue({
     skill: { ...fixture.skill, update_status: "source_gone" } as ManagedSkill,
-    content_changed: false, pending_removals: [], removal_approval: null,
+    content_changed: false, pending_removals: [], removal_approval: null, kept_copies: [],
   });
   await act(async () => root.render(<MySkills />));
   const refresh = container.querySelector<HTMLButtonElement>('[data-action="refresh"]');
@@ -73,4 +74,14 @@ it("reports a removed upstream without an already-up-to-date toast", async () =>
   expect(toast.info).not.toHaveBeenCalledWith("mySkills.updateActions.alreadyUpToDate");
   expect(toast.success).not.toHaveBeenCalled();
   expect(fixture.refresh).toHaveBeenCalled();
+});
+it("says when an edited agent copy stayed on the old version", async () => {
+  vi.mocked(api.updateSkill).mockResolvedValue({
+    skill: fixture.skill as ManagedSkill,
+    content_changed: true, pending_removals: [], removal_approval: null, kept_copies: ["/agent/gone"],
+  });
+  await act(async () => root.render(<MySkills />));
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-action="refresh"]')!.click());
+  expect(toast.success).toHaveBeenCalledWith("mySkills.updateActions.updated");
+  expect(toast.warning).toHaveBeenCalledWith("mySkills.keptCopies");
 });

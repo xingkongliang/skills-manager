@@ -2,39 +2,56 @@ import { useCallback, useMemo, useState } from "react";
 import { Check, Loader2, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { cn } from "../utils";
+import { cn, compactHomePath } from "../utils";
 import { computePresetStatus, type PresetStatusMode } from "../lib/presetStatus";
 import { getPresetIconOption } from "../lib/presetIcons";
 import type { ManagedSkill, Preset } from "../lib/tauri";
-import { getErrorMessage } from "../lib/error";
+import { getErrorMessage, isAppError } from "../lib/error";
+import { ConfirmDialog } from "./ConfirmDialog";
 
 export interface PresetBarProps {
   presets: Preset[];
   managedSkills: ManagedSkill[];
   agentKeys: string[];
   existsInWorkspace: (skill: ManagedSkill, agentKey: string) => boolean;
-  onAddSkill: (skill: ManagedSkill, agentKey: string) => Promise<void>;
+  /** Add what the agents lack of a preset, as one batch. Resolves to why each
+   *  item that could not be written failed; rejects if nothing was written. */
+  onAddPreset: (preset: Preset) => Promise<string[]>;
   onRemoveSkill: (skill: ManagedSkill, agentKey: string) => Promise<void>;
   onComplete: () => Promise<void>;
-  /** Asked before a preset's copies are removed; resolving false cancels. */
-  confirmRemove?: (pairs: { skill: ManagedSkill; agentKey: string }[]) => Promise<boolean>;
+  /** Names of other agents reading the same folders: they get and lose the
+   *  skills too. */
+  alsoAffects?: string[];
+  /** Asked after the bar's own question; resolving false cancels. */
+  confirmRemove?: (pairs: SkillAgentPair[]) => Promise<boolean>;
   /** Whether the status badge counts agent copies or logical skills. */
   statusMode?: PresetStatusMode;
 }
+
+type SkillAgentPair = { skill: ManagedSkill; agentKey: string };
+
+/** What the bar asks or tells before it goes on. */
+type Question =
+  | { kind: "shared"; preset: Preset }
+  // The pairs as asked about: a refresh must not add to what is removed.
+  | { kind: "remove"; preset: Preset; pairs: SkillAgentPair[] }
+  | { kind: "blocked"; preset: Preset; paths: string[]; retry: () => Promise<void> };
 
 export function PresetBar({
   presets,
   managedSkills,
   agentKeys,
   existsInWorkspace,
-  onAddSkill,
+  onAddPreset,
   onRemoveSkill,
   onComplete,
+  alsoAffects = [],
   confirmRemove,
   statusMode = "agent-pair",
 }: PresetBarProps) {
   const { t } = useTranslation();
   const [loadingKey, setLoadingKey] = useState<string | null>(null);
+  const [question, setQuestion] = useState<Question | null>(null);
 
   const statuses = useMemo(() => {
     const map = new Map<string, ReturnType<typeof computePresetStatus>>();
@@ -52,47 +69,57 @@ export function PresetBar({
     [presets, statuses]
   );
 
-  const handleActivate = useCallback(async (preset: Preset) => {
-    setLoadingKey(`${preset.id}-add`);
-    try {
-      const presetSkills = managedSkills.filter((s) => s.preset_ids.includes(preset.id));
-      let added = 0, skipped = 0, failed = 0;
-      const failures: string[] = [];
-      for (const skill of presetSkills) {
-        for (const agentKey of agentKeys) {
-          if (existsInWorkspace(skill, agentKey)) { skipped++; continue; }
-          try { await onAddSkill(skill, agentKey); added++; }
-          catch (e) { failed++; failures.push(getErrorMessage(e, t("common.error"))); }
-        }
-      }
-      if (added > 0) {
-        toast.success(t("presetActions.addedToast", { added, skipped }));
-      } else if (failed === 0) {
-        toast.info(t("presetActions.nothingToAdd"));
-      }
-      if (failed > 0) {
-        toast.error(
-          [t("presetActions.partialFailedToast", { count: failed }), failures[0]]
-            .filter(Boolean)
-            .join(" — "),
-        );
-      }
-      await onComplete();
-    } catch (error) {
-      toast.error(getErrorMessage(error, t("common.error")));
-    } finally {
-      setLoadingKey(null);
-    }
-  }, [agentKeys, existsInWorkspace, managedSkills, onAddSkill, onComplete, t]);
-
-  const handleDeactivate = useCallback(async (preset: Preset) => {
-    const pairs = managedSkills
+  const pairsOf = useCallback((preset: Preset, installed: boolean) =>
+    managedSkills
       .filter((s) => s.preset_ids.includes(preset.id))
       .flatMap((skill) =>
         agentKeys
-          .filter((agentKey) => existsInWorkspace(skill, agentKey))
+          .filter((agentKey) => existsInWorkspace(skill, agentKey) === installed)
           .map((agentKey) => ({ skill, agentKey }))
-      );
+      ),
+  [agentKeys, existsInWorkspace, managedSkills]);
+
+  const handleActivate = useCallback((preset: Preset) => {
+    // Named so that a retry adds to the agents this was for: the workspace may
+    // show others by the time it is blocked.
+    const run = async () => {
+      const missing = pairsOf(preset, false).length;
+      setLoadingKey(`${preset.id}-add`);
+      let blocked: string[] = [];
+      try {
+        const failures = await onAddPreset(preset);
+        const added = missing - failures.length;
+        if (added > 0) {
+          toast.success(t("presetActions.addedToast", { added, skipped: pairsOf(preset, true).length }));
+        }
+        if (failures.length > 0) {
+          toast.error(
+            `${t("presetActions.partialFailedToast", { count: failures.length })} — ${failures[0]}`
+          );
+        }
+      } catch (error) {
+        blocked = (isAppError(error) && error.details?.conflicts.map(({ path }) => path)) || [];
+        if (blocked.length === 0) toast.error(getErrorMessage(error, t("common.error")));
+      }
+      try {
+        await onComplete();
+      } catch (error) {
+        toast.error(getErrorMessage(error, t("common.error")));
+      } finally {
+        setLoadingKey(null);
+      }
+      if (blocked.length > 0) setQuestion({ kind: "blocked", preset, paths: blocked, retry: run });
+    };
+    return run();
+  }, [onAddPreset, onComplete, pairsOf, t]);
+
+  const handleClick = (preset: Preset) => {
+    if (pairsOf(preset, false).length === 0) toast.info(t("presetActions.nothingToAdd"));
+    else if (alsoAffects.length > 0) setQuestion({ kind: "shared", preset });
+    else void handleActivate(preset);
+  };
+
+  const handleDeactivate = useCallback(async (preset: Preset, pairs: SkillAgentPair[]) => {
     // Busy before asking, so a second click cannot start another removal.
     setLoadingKey(`${preset.id}-remove`);
     try {
@@ -121,11 +148,14 @@ export function PresetBar({
     } finally {
       setLoadingKey(null);
     }
-  }, [agentKeys, confirmRemove, existsInWorkspace, managedSkills, onComplete, onRemoveSkill, t]);
+  }, [confirmRemove, onComplete, onRemoveSkill, t]);
 
   if (visiblePresets.length === 0) return null;
 
   const busy = loadingKey !== null;
+  const removing = question?.kind === "remove"
+    ? [...new Map(question.pairs.map(({ skill }) => [skill.id, skill.name])).values()]
+    : [];
 
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -142,9 +172,7 @@ export function PresetBar({
               <button
                 type="button"
                 onClick={() => {
-                  if (busy) return;
-                  if (s.status === "active") handleDeactivate(preset);
-                  else handleActivate(preset);
+                  if (!busy) handleClick(preset);
                 }}
                 disabled={busy}
                 title={preset.description ? `${preset.name} — ${preset.description}` : preset.name}
@@ -168,14 +196,14 @@ export function PresetBar({
                   </span>
                 )}
               </button>
-              {s.status === "partial" && (
+              {s.status !== "inactive" && (
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => { if (!busy) void handleDeactivate(preset); }}
+                  onClick={() => { if (!busy) setQuestion({ kind: "remove", preset, pairs: pairsOf(preset, true) }); }}
                   title={t("presetActions.removePreset", { name: preset.name })}
                   aria-label={t("presetActions.removePreset", { name: preset.name })}
-                  className="rounded-md p-1 text-amber-600 transition-colors hover:bg-amber-500/12 disabled:opacity-50 dark:text-amber-400"
+                  className="rounded-md p-1 text-muted transition-colors hover:bg-surface-hover hover:text-secondary disabled:opacity-50"
                 >
                   <X className="h-3 w-3" />
                 </button>
@@ -184,6 +212,37 @@ export function PresetBar({
           );
         })}
       </div>
+      {question && (
+        <ConfirmDialog
+          open
+          title={t(`presetActions.${question.kind}Title`, { name: question.preset.name })}
+          message={[
+            t(`presetActions.${question.kind}Message`, {
+              agents: alsoAffects.join(", "),
+              count: removing.length,
+            }),
+            question.kind === "remove" && alsoAffects.length > 0 &&
+              t("sharedFolder.message", { agents: alsoAffects.join(", ") }),
+          ].filter(Boolean).join(" ")}
+          details={question.kind === "blocked" ? question.paths.map(compactHomePath) : [...new Set(removing)]}
+          tone={question.kind === "remove" ? "danger" : "warning"}
+          confirmLabel={t(
+            question.kind === "blocked"
+              ? "common.retry"
+              : question.kind === "remove"
+              ? "presetActions.removeMatching"
+              : "presetActions.addMissing"
+          )}
+          // The answer closes the dialog at once and the chip shows progress;
+          // a retry that is blocked again asks a new question, which must stay.
+          onClose={() => setQuestion((current) => (current === question ? null : current))}
+          onConfirm={async () => {
+            if (question.kind === "remove") void handleDeactivate(question.preset, question.pairs);
+            else if (question.kind === "blocked") void question.retry();
+            else void handleActivate(question.preset);
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -30,12 +30,14 @@ const SUPPORTS_LOOKBEHIND = (() => {
 const REMARK_PLUGINS = SUPPORTS_LOOKBEHIND ? [remarkGfm] : [];
 
 function stripMarkdownFrontmatter(content: string) {
-  const opening = /^---\r?\n/.exec(content);
+  // Same delimiters as the backend: a BOM and spaces after --- are allowed.
+  const text = content.replace(/^\uFEFF/, "");
+  const opening = /^---[ \t]*\r?\n/.exec(text);
   if (!opening) return content;
 
-  const rest = content.slice(opening[0].length);
+  const rest = text.slice(opening[0].length);
   // Match a complete line, including an empty block or a delimiter at EOF.
-  const closing = /(?:^|\n)---(?:\r?\n|$)/.exec(rest);
+  const closing = /(?:^|\n)---[ \t]*(?:\r?\n|$)/.exec(rest);
   if (!closing) return content;
 
   return rest.slice(closing.index + closing[0].length).trimStart();
