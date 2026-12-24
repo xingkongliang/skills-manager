@@ -714,6 +714,24 @@ enum ProjectsCommand {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Scan folders for project-level agent skill folders that are not
+    /// registered yet (read-only; registers nothing).
+    ///
+    /// Looks for every built-in adapter's project-relative folder (e.g.
+    /// `.claude/skills`, `.codex/skills`, `.agents/skills`, `.codeartsdoer/skills`,
+    /// `.zcode/skills`) up to `--depth` levels below each `--root`
+    /// (default root: the current directory).
+    Discover {
+        /// Folder to scan; repeat for several (default: current directory)
+        #[arg(long = "root", value_name = "PATH")]
+        roots: Vec<String>,
+        /// How many folder levels below each root to look
+        #[arg(long, default_value_t = 5)]
+        depth: usize,
+        /// Also list project folders that exist but hold no skill yet
+        #[arg(long)]
+        all: bool,
+    },
 }
 
 #[derive(Args, Debug)]
@@ -2104,6 +2122,33 @@ fn collect_files(root: &Path) -> anyhow::Result<Vec<String>> {
     collect_files_inner(root, root, &mut out)?;
     out.sort();
     Ok(out)
+}
+
+/// First 120 chars of the SKILL.md frontmatter `description:` (if any).
+fn skill_md_description(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut lines = text.lines();
+    if lines.next()?.trim() != "---" {
+        return None;
+    }
+    for line in lines.take(80) {
+        let trimmed = line.trim();
+        if trimmed == "---" {
+            break;
+        }
+        if let Some(rest) = trimmed.strip_prefix("description:") {
+            let value = rest.trim().trim_matches('"').trim_matches('\'').trim();
+            if !value.is_empty() {
+                let count = value.chars().count();
+                let mut out: String = value.chars().take(120).collect();
+                if count > 120 {
+                    out.push('…');
+                }
+                return Some(out);
+            }
+        }
+    }
+    None
 }
 
 fn collect_files_inner(root: &Path, current: &Path, out: &mut Vec<String>) -> anyhow::Result<()> {
@@ -3949,6 +3994,152 @@ struct ProjectImportReport {
     result: project_cmd::ProjectImportResult,
 }
 
+fn expand_scan_root(raw: &str) -> PathBuf {
+    let raw = raw.trim();
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        if let Some(home) = dirs::home_dir() {
+            return home.join(rest);
+        }
+    }
+    PathBuf::from(raw)
+}
+
+/// (agent key, project-relative skills folder using `/`), deduped by folder.
+fn project_skill_rel_dirs() -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for adapter in tool_adapters::default_tool_adapters() {
+        let rel = adapter.project_relative_skills_dir().replace('\\', "/");
+        let rel = rel.trim_matches('/').to_string();
+        if rel.is_empty() || rel.starts_with("AppData/") || out.iter().any(|(_, existing)| existing == &rel) {
+            continue;
+        }
+        out.push((adapter.key.clone(), rel));
+    }
+    out
+}
+
+/// Read-only scan: walk `roots` for `<project>/<adapter project skills folder>`
+/// and report the skills already sitting there (`projects discover`).
+fn discover_project_skills(
+    store: &SkillStore,
+    roots: &[PathBuf],
+    max_depth: usize,
+    include_empty: bool,
+) -> anyhow::Result<serde_json::Value> {
+    use std::collections::{BTreeMap, HashSet};
+    let rel_dirs = project_skill_rel_dirs();
+    let skip: HashSet<&str> = [
+        "node_modules", ".git", "target", "build", "dist", ".venv", "venv", "__pycache__", ".next",
+        "out",
+    ]
+    .into_iter()
+    .collect();
+    let mut found: BTreeMap<String, BTreeMap<String, serde_json::Value>> = BTreeMap::new();
+    for root in roots {
+        if !root.exists() {
+            continue;
+        }
+        let walker = walkdir::WalkDir::new(root)
+            .max_depth(max_depth + 1)
+            .into_iter()
+            .filter_entry(|e| {
+                if e.depth() == 0 || !e.file_type().is_dir() {
+                    return true;
+                }
+                let name = e.file_name().to_string_lossy();
+                !skip.contains(name.as_ref())
+            });
+        for entry in walker.filter_map(|e| e.ok()) {
+            if !entry.file_type().is_dir() {
+                continue;
+            }
+            let norm = entry.path().to_string_lossy().replace('\\', "/");
+            let Some((agent, rel)) = rel_dirs
+                .iter()
+                .find(|(_, rel)| norm.ends_with(&format!("/{rel}")))
+            else {
+                continue;
+            };
+            let proj_len = norm.len() - rel.len() - 1;
+            if proj_len == 0 {
+                continue;
+            }
+            let project = norm[..proj_len].to_string();
+            let mut skills = Vec::new();
+            let mut files = Vec::new();
+            if let Ok(rd) = std::fs::read_dir(entry.path()) {
+                let mut entries: Vec<_> = rd.filter_map(|e| e.ok()).collect();
+                entries.sort_by_key(|e| e.file_name());
+                for e in entries {
+                    let p = e.path();
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if p.is_dir() {
+                        let md = if p.join("SKILL.md").is_file() {
+                            Some(p.join("SKILL.md"))
+                        } else if p.join("skill.md").is_file() {
+                            Some(p.join("skill.md"))
+                        } else {
+                            None
+                        };
+                        if let Some(md) = md {
+                            skills.push(serde_json::json!({
+                                "dir": name,
+                                "name": name,
+                                "description": skill_md_description(&md),
+                            }));
+                        } else {
+                            files.push(format!("{name}/"));
+                        }
+                    } else {
+                        files.push(name);
+                    }
+                }
+            }
+            let entry_val = serde_json::json!({
+                "agent": agent,
+                "skills_dir": entry.path().to_string_lossy(),
+                "skill_count": skills.len(),
+                "skills": skills,
+                "other_files": files,
+            });
+            found
+                .entry(project)
+                .or_default()
+                .insert(agent.clone(), entry_val);
+        }
+    }
+    let mut registered: HashSet<String> = HashSet::new();
+    for p in store.get_all_projects()? {
+        registered.insert(p.path.replace('\\', "/").trim_end_matches('/').to_lowercase());
+    }
+    let mut projects = Vec::new();
+    for (path, agents_map) in found {
+        let agents: Vec<serde_json::Value> = agents_map.into_values().collect();
+        let skill_count: usize = agents
+            .iter()
+            .map(|a| a["skill_count"].as_u64().unwrap_or(0) as usize)
+            .sum();
+        if skill_count == 0 && !include_empty {
+            continue;
+        }
+        let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+        let is_registered = registered.contains(&path.to_lowercase());
+        projects.push(serde_json::json!({
+            "path": path,
+            "name": name,
+            "registered": is_registered,
+            "skill_count": skill_count,
+            "agents": agents,
+        }));
+    }
+    Ok(serde_json::json!({
+        "ok": true,
+        "roots": roots.iter().map(|r| r.to_string_lossy().to_string()).collect::<Vec<_>>(),
+        "project_count": projects.len(),
+        "projects": projects,
+    }))
+}
+
 fn run_projects(args: ProjectsArgs, store: &SkillStore, json: bool) -> anyhow::Result<()> {
     match args.command {
         ProjectsCommand::List => print_json(&list_projects(store)?, json),
@@ -3972,6 +4163,14 @@ fn run_projects(args: ProjectsArgs, store: &SkillStore, json: bool) -> anyhow::R
                 },
                 json,
             );
+        }
+        ProjectsCommand::Discover { roots, depth, all } => {
+            let roots: Vec<PathBuf> = if roots.is_empty() {
+                vec![std::env::current_dir()?]
+            } else {
+                roots.iter().map(|r| expand_scan_root(r)).collect()
+            };
+            print_json(&discover_project_skills(store, &roots, depth, all)?, json);
         }
         ProjectsCommand::Deploy {
             project,
@@ -6873,5 +7072,15 @@ mod project_tests {
         let again = deploy_to_project(&fx.store, &repo, &["demo".into()], None, &["test_agent".into()], false).unwrap();
         assert_eq!(again.targets[0].result, "already_deployed");
         assert_eq!(again.changed_pairs, 0);
+    }
+
+    #[test]
+    fn project_rel_dirs_cover_builtin_adapters() {
+        let dirs = project_skill_rel_dirs();
+        let has = |agent: &str, rel: &str| dirs.iter().any(|(a, r)| a == agent && r == rel);
+        assert!(has("claude_code", ".claude/skills"));
+        assert!(has("codex", ".codex/skills"));
+        assert!(has("antigravity", ".agents/skills"));
+        assert!(has("zcode", ".zcode/skills"));
     }
 }
