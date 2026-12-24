@@ -7,6 +7,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use super::ai_organization::{
@@ -323,6 +324,10 @@ pub fn cli_command_args(
                 "--no-stream",
                 "--enable-search",
                 "false",
+                "--enable-thinking",
+                "false",
+                "--max-tokens",
+                "8192",
             ]
             .into_iter()
             .map(str::to_string)
@@ -374,9 +379,21 @@ pub fn extract_cli_output(provider: &str, stdout: &str) -> Result<String, AppErr
             if let Some(text) = non_empty_text(value.pointer("/choices/0/message/content")) {
                 return Ok(text);
             }
-            find_content_or_text(&value).ok_or_else(|| {
-                AppError::network("bailian-cli 输出中没有有效的文本内容")
-            })
+            if let Some(text) = find_content_or_text(&value) {
+                return Ok(text);
+            }
+            let finish_reason = value
+                .pointer("/choices/0/finish_reason")
+                .and_then(Value::as_str);
+            if finish_reason == Some("length") {
+                return Err(AppError::network(
+                    "百炼 CLI 返回被截断（finish_reason=length），没有有效文本内容；请确认已启用 --enable-thinking false 且 --max-tokens 足够生成完整结果",
+                ));
+            }
+            Err(AppError::network(format!(
+                "百炼 CLI 输出中没有有效的文本内容（finish_reason={}）",
+                finish_reason.unwrap_or("unknown")
+            )))
         }
         "dsh-cli" | "custom-cli" => {
             let text = stdout.trim();
@@ -528,6 +545,7 @@ fn resolve_cli_program(program: &str, search_path: &OsStr) -> PathBuf {
     path.to_path_buf()
 }
 
+#[allow(dead_code)]
 fn run_cli_with_timeout(
     provider: &str,
     program: &str,
@@ -535,12 +553,32 @@ fn run_cli_with_timeout(
     api_key: &str,
     timeout: Duration,
 ) -> Result<String, AppError> {
+    run_cli_with_timeout_cancellable(provider, program, args, api_key, timeout, None)
+}
+
+pub(crate) fn run_cli_with_timeout_cancellable(
+    provider: &str,
+    program: &str,
+    args: &[String],
+    api_key: &str,
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+) -> Result<String, AppError> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let current_path = std::env::var_os("PATH");
     let search_path = cli_search_path(home.as_deref(), current_path.as_deref());
-    run_cli_with_timeout_in(provider, program, args, api_key, timeout, &search_path)
+    run_cli_with_timeout_in_cancellable(
+        provider,
+        program,
+        args,
+        api_key,
+        timeout,
+        &search_path,
+        cancel,
+    )
 }
 
+#[allow(dead_code)]
 fn run_cli_with_timeout_in(
     provider: &str,
     program: &str,
@@ -549,6 +587,21 @@ fn run_cli_with_timeout_in(
     timeout: Duration,
     search_path: &OsStr,
 ) -> Result<String, AppError> {
+    run_cli_with_timeout_in_cancellable(provider, program, args, api_key, timeout, search_path, None)
+}
+
+fn run_cli_with_timeout_in_cancellable(
+    provider: &str,
+    program: &str,
+    args: &[String],
+    api_key: &str,
+    timeout: Duration,
+    search_path: &OsStr,
+    cancel: Option<&AtomicBool>,
+) -> Result<String, AppError> {
+    if cancel.map_or(false, |flag| flag.load(Ordering::SeqCst)) {
+        return Err(AppError::cancelled("AI 分析任务已停止"));
+    }
     let executable = resolve_cli_program(program, search_path);
     let mut command = Command::new(executable);
     command
@@ -591,6 +644,12 @@ fn run_cli_with_timeout_in(
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {
+                if cancel.map_or(false, |flag| flag.load(Ordering::SeqCst)) {
+                    kill_process_group(pgid);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(AppError::cancelled("AI 分析任务已停止"));
+                }
                 if Instant::now() >= deadline {
                     kill_process_group(pgid);
                     let _ = child.kill();
@@ -656,6 +715,22 @@ fn sanitized_http_error(err: reqwest::Error, api_key: &str) -> AppError {
 }
 
 pub fn call_provider_blocking(settings: &AiSettings, prompt: &str) -> Result<String, AppError> {
+    call_provider_blocking_with_cancel(settings, prompt, None)
+}
+
+pub fn call_provider_blocking_cancellable(
+    settings: &AiSettings,
+    prompt: &str,
+    cancel: Option<&AtomicBool>,
+) -> Result<String, AppError> {
+    call_provider_blocking_with_cancel(settings, prompt, cancel)
+}
+
+fn call_provider_blocking_with_cancel(
+    settings: &AiSettings,
+    prompt: &str,
+    cancel: Option<&AtomicBool>,
+) -> Result<String, AppError> {
     let provider = settings.provider.trim();
     if is_cli_provider(provider) {
         let program = settings.cli_command.trim();
@@ -665,12 +740,13 @@ pub fn call_provider_blocking(settings: &AiSettings, prompt: &str) -> Result<Str
             )));
         }
         let args = cli_command_args(provider, prompt, &settings.model)?;
-        return run_cli_with_timeout(
+        return run_cli_with_timeout_cancellable(
             provider,
             program,
             &args,
             settings.api_key.trim(),
             Duration::from_secs(CLI_TIMEOUT_SECS),
+            cancel,
         );
     }
 
@@ -713,7 +789,11 @@ pub fn call_provider_blocking(settings: &AiSettings, prompt: &str) -> Result<Str
     let raw = response
         .text()
         .map_err(|err| sanitized_http_error(err, settings.api_key.trim()))?;
-    parse_provider_response(provider, &raw)
+    let parsed = parse_provider_response(provider, &raw);
+    if cancel.map_or(false, |flag| flag.load(Ordering::SeqCst)) {
+        return Err(AppError::cancelled("AI 分析任务已停止"));
+    }
+    parsed
 }
 
 pub fn organization_view(store: &SkillStore) -> Result<AiOrganizationView, AppError> {
@@ -812,6 +892,7 @@ mod tests {
     use crate::core::ai_organization::{
         AiSettings, DEFAULT_AI_PROMPT, load_organization_file, write_organization_file,
     };
+    use crate::core::error::ErrorKind;
     use crate::core::{central_repo, skill_store::SkillStore};
     use serde_json::{Value, json};
     use std::cell::RefCell;
@@ -1000,10 +1081,30 @@ mod tests {
                 "--no-stream",
                 "--enable-search",
                 "false",
+                "--enable-thinking",
+                "false",
+                "--max-tokens",
+                "8192",
                 "--model",
                 "qwen-plus"
             ]
         );
+        let enable_search_at = bailian
+            .windows(2)
+            .position(|pair| pair == ["--enable-search", "false"])
+            .expect("bailian args must contain --enable-search false");
+        let thinking_at = bailian
+            .windows(4)
+            .position(|pair| {
+                pair == ["--enable-thinking", "false", "--max-tokens", "8192"]
+            })
+            .expect("bailian args must contain --enable-thinking false --max-tokens 8192");
+        let model_at = bailian
+            .iter()
+            .position(|arg| arg == "--model")
+            .expect("bailian args must contain --model");
+        assert!(enable_search_at < thinking_at, "thinking flag must follow search flag");
+        assert!(thinking_at + 4 <= model_at, "thinking/max-tokens flags must precede --model");
 
         let bailian_no_model = cli_command_args("bailian-cli", "hi", "  ").unwrap();
         assert_eq!(
@@ -1017,18 +1118,22 @@ mod tests {
                 "json",
                 "--no-stream",
                 "--enable-search",
-                "false"
+                "false",
+                "--enable-thinking",
+                "false",
+                "--max-tokens",
+                "8192"
             ]
         );
 
-        assert_eq!(
-            cli_command_args("dsh-cli", "hi", "ignored-model").unwrap(),
-            vec!["headless", "hi"]
-        );
-        assert_eq!(
-            cli_command_args("custom-cli", "hi", "whatever").unwrap(),
-            vec!["hi"]
-        );
+        let dsh = cli_command_args("dsh-cli", "hi", "ignored-model").unwrap();
+        assert_eq!(dsh, vec!["headless", "hi"]);
+        assert!(!dsh.contains(&"--enable-thinking".to_string()));
+        assert!(!dsh.contains(&"--max-tokens".to_string()));
+        let custom = cli_command_args("custom-cli", "hi", "whatever").unwrap();
+        assert_eq!(custom, vec!["hi"]);
+        assert!(!custom.contains(&"--enable-thinking".to_string()));
+        assert!(!custom.contains(&"--max-tokens".to_string()));
         assert!(cli_command_args("openai", "hi", "").is_err());
         assert!(cli_command_args("unknown", "hi", "").is_err());
     }
@@ -1057,11 +1162,59 @@ mod tests {
         );
         assert_eq!(extract_cli_output("dsh-cli", "  hello \n").unwrap(), "hello");
         assert_eq!(extract_cli_output("custom-cli", "out").unwrap(), "out");
+        assert_eq!(
+            extract_cli_output(
+                "bailian-cli",
+                r#"{"choices":[{"finish_reason":"stop","message":{"content":"OK-WITH-REASON"}}]}"#
+            )
+            .unwrap(),
+            "OK-WITH-REASON"
+        );
         assert!(extract_cli_output("bailian-cli", "").is_err());
-        assert!(extract_cli_output("bailian-cli", r#"{"content":""}"#).is_err());
+        let empty = extract_cli_output("bailian-cli", r#"{"content":""}"#).unwrap_err();
+        assert!(
+            empty.message.contains("finish_reason=unknown"),
+            "unexpected error: {}",
+            empty.message
+        );
         assert!(extract_cli_output("bailian-cli", "not json").is_err());
         assert!(extract_cli_output("dsh-cli", "   ").is_err());
         assert!(extract_cli_output("unknown", "x").is_err());
+    }
+
+    #[test]
+    fn extract_cli_output_reports_truncated_bailian_response() {
+        let truncated = r#"{"choices":[{"finish_reason":"length","message":{"content":"","reasoning_content":"SECRET-REASONING"}}]}"#;
+        let err = extract_cli_output("bailian-cli", truncated).unwrap_err();
+        assert!(err.message.contains("截断"), "unexpected error: {}", err.message);
+        assert!(
+            err.message.contains("finish_reason=length"),
+            "unexpected error: {}",
+            err.message
+        );
+        assert!(
+            err.message.contains("--max-tokens"),
+            "unexpected error: {}",
+            err.message
+        );
+        assert!(
+            !err.message.contains("SECRET-REASONING"),
+            "error leaked reasoning_content: {}",
+            err.message
+        );
+
+        let empty_stop = r#"{"choices":[{"finish_reason":"stop","message":{"content":"","reasoning_content":"SECRET-REASONING"}}]}"#;
+        let err = extract_cli_output("bailian-cli", empty_stop).unwrap_err();
+        assert!(
+            err.message.contains("finish_reason=stop"),
+            "unexpected error: {}",
+            err.message
+        );
+        assert!(
+            !err.message.contains("SECRET-REASONING"),
+            "error leaked reasoning_content: {}",
+            err.message
+        );
     }
 
     fn serve_once(
@@ -1258,12 +1411,135 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn http_call_observes_cancelled_flag_after_response() {
+        use std::io::{Read, Write};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_for_server = Arc::clone(&cancel);
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 2048];
+            loop {
+                match stream.read(&mut tmp) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        buf.extend_from_slice(&tmp[..n]);
+                        let text = String::from_utf8_lossy(&buf);
+                        if let Some(pos) = text.find("\r\n\r\n") {
+                            let content_length = text[..pos]
+                                .lines()
+                                .find_map(|line| {
+                                    let lower = line.to_ascii_lowercase();
+                                    lower
+                                        .strip_prefix("content-length:")
+                                        .and_then(|v| v.trim().parse::<usize>().ok())
+                                })
+                                .unwrap_or(0);
+                            if buf.len() >= pos + 4 + content_length {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            cancel_for_server.store(true, Ordering::SeqCst);
+            let body = r#"{"choices":[{"message":{"content":"OK-after-cancel"}}]}"#;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        });
+
+        let mut settings = settings_for("openai");
+        settings.base_url = url;
+        settings.api_key = "sk-local-secret".to_string();
+        let result = call_provider_blocking_cancellable(&settings, "测试取消", Some(cancel.as_ref()));
+        server.join().unwrap();
+        let err = result.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Cancelled);
+    }
+
+    #[cfg(unix)]
     fn write_script(dir: &TempDir, name: &str, body: &str) -> String {
         use std::os::unix::fs::PermissionsExt;
         let script = dir.path().join(name);
         std::fs::write(&script, format!("#!/bin/sh\n{body}")).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         script.to_string_lossy().to_string()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_cancellation_kills_process_group_and_reports_cancelled() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = tempdir().unwrap();
+        let script = write_script(&dir, "cancel-hang.sh", "sleep 20\n");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_for_thread = Arc::clone(&cancel);
+        let started = Instant::now();
+        let handle = std::thread::spawn(move || {
+            run_cli_with_timeout_cancellable(
+                "custom-cli",
+                &script,
+                &["hi".to_string()],
+                "",
+                Duration::from_secs(5),
+                Some(cancel_for_thread.as_ref()),
+            )
+        });
+        std::thread::sleep(Duration::from_millis(150));
+        cancel.store(true, Ordering::SeqCst);
+        let err = handle.join().unwrap().unwrap_err();
+        let elapsed = started.elapsed();
+        assert_eq!(err.kind, ErrorKind::Cancelled);
+        assert!(err.message.contains("停止"), "unexpected error: {}", err.message);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "CLI cancellation took too long: {elapsed:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_pre_cancelled_flag_skips_spawning_script() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+
+        let dir = tempdir().unwrap();
+        let marker = dir.path().join("started-marker");
+        let script = write_script(
+            &dir,
+            "pre-cancelled.sh",
+            &format!("touch '{}'\nsleep 20\n", marker.to_string_lossy()),
+        );
+        let cancel = Arc::new(AtomicBool::new(true));
+        let started = Instant::now();
+        let err = run_cli_with_timeout_cancellable(
+            "custom-cli",
+            &script,
+            &["hi".to_string()],
+            "",
+            Duration::from_secs(5),
+            Some(cancel.as_ref()),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Cancelled);
+        assert!(err.message.contains("停止"), "unexpected error: {}", err.message);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "pre-cancelled CLI call was not fast"
+        );
+        assert!(!marker.exists(), "script should not have been launched");
     }
 
     #[cfg(unix)]
