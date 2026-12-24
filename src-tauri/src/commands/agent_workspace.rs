@@ -161,16 +161,21 @@ fn find_verified_center_match<'a>(
         .map(|(managed, _)| managed)
 }
 
+/// `own_only` leaves out the folders the agent also reads. The overview asks
+/// for every agent at once, and most of them read the same shared folder.
 #[tauri::command]
 pub async fn get_global_local_skills(
     store: State<'_, Arc<SkillStore>>,
     agent: String,
+    own_only: Option<bool>,
 ) -> Result<Vec<project_scanner::ProjectSkillInfo>, AppError> {
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let adapter = adapter_for_agent(&store, &agent)?;
         let mut skills = read_agent_local_skills(&adapter);
-        skills.extend(read_shared_skills(&adapter));
+        if !own_only.unwrap_or(false) {
+            skills.extend(read_shared_skills(&adapter));
+        }
         let all_managed = store.get_all_skills().map_err(AppError::db)?;
         let all_targets = store.get_all_targets().map_err(AppError::db)?;
         let tags_map = store.get_tags_map().unwrap_or_default();

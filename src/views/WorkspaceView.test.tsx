@@ -38,8 +38,10 @@ afterEach(cleanup);
 
 it("counts only an agent's own skills on the overview", async () => {
   const scanned = [skill("own"), ...["a", "b", "c"].map((name) => skill(name, "/shared"))];
-  mocks.invoke.mockImplementation(async (cmd: string) =>
-    cmd === "get_global_local_skills" ? scanned : []
+  mocks.invoke.mockImplementation(async (cmd: string, args?: { ownOnly?: boolean }) =>
+    cmd === "get_global_local_skills"
+      ? scanned.filter((s) => !args?.ownOnly || !s.shared_from)
+      : []
   );
   const node = mount(<WorkspaceView />);
   await act(async () => {});

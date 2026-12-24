@@ -908,8 +908,9 @@ export const slugifySkillNames = (names: string[]) =>
 
 // ── Agent Local Workspace ──
 
-export const getGlobalLocalSkills = (agent: string) =>
-  invoke<ProjectSkill[]>("get_global_local_skills", { agent });
+/** `ownOnly` leaves out the folders the agent also reads. */
+export const getGlobalLocalSkills = (agent: string, ownOnly = false) =>
+  invoke<ProjectSkill[]>("get_global_local_skills", { agent, ownOnly });
 
 export const getGlobalLocalSkillDocument = (agent: string, skillRelativePath: string) =>
   invoke<ProjectSkillDocument>("get_global_local_skill_document", { agent, skillRelativePath });
