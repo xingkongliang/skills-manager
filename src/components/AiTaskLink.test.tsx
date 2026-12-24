@@ -43,6 +43,8 @@ vi.mock("react-i18next", async () => {
 import { AiTaskLink } from "./AiTaskLink";
 
 const base: AiTaskSnapshot = {
+  revision: 0,
+  force: false,
   taskId: null,
   status: "idle",
   cancelRequested: false,
@@ -97,18 +99,36 @@ describe("AiTaskLink", () => {
     expect(link!.getAttribute("aria-current")).toBe("page");
   });
 
-  it("keeps the link for non-running states without a percentage or progressbar", () => {
+  it("shows a distinct badge and icon for each task state without a progressbar when not running", () => {
+    const expected: Record<string, string | null> = {
+      idle: null,
+      completed: "100%",
+      failed: "失败",
+      cancelled: "已停止",
+    };
+    const icons = new Map<string, string>();
     for (const status of ["idle", "completed", "failed", "cancelled"] as const) {
       state.task = snap({ status, percent: status === "completed" ? 100 : 40 });
       const node = render("/");
       const link = node.querySelector("a");
       expect(link, status).toBeTruthy();
       expect(link!.getAttribute("href")).toBe("/tasks");
-      expect(link!.textContent).toContain("AI 任务");
-      expect(link!.textContent).not.toContain("%");
+      const badge = expected[status];
+      expect(link!.textContent, status).toContain("AI 任务");
+      if (badge) {
+        expect(link!.textContent, status).toContain(badge);
+        expect(link!.textContent!.slice(link!.textContent!.indexOf("AI 任务") + "AI 任务".length).trim(), status).toBe(badge);
+      } else {
+        expect(link!.textContent, status).toBe("AI 任务");
+      }
+      if (status !== "completed") expect(link!.textContent, status).not.toContain("%");
       expect(node.querySelector('[role="progressbar"]'), status).toBeNull();
+      const svg = link!.querySelector("svg");
+      expect(svg, status).toBeTruthy();
+      icons.set(status, svg!.outerHTML);
       cleanup();
     }
+    expect(new Set(icons.values()).size).toBe(4);
   });
 
   it("keeps the entry visible even before a snapshot has loaded", () => {

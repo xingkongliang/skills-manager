@@ -31,6 +31,8 @@ pub enum AiTaskStatus {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiTaskSnapshot {
+    pub revision: u64,
+    pub force: bool,
     pub task_id: Option<String>,
     pub status: AiTaskStatus,
     pub cancel_requested: bool,
@@ -49,6 +51,8 @@ pub struct AiTaskSnapshot {
 impl Default for AiTaskSnapshot {
     fn default() -> Self {
         Self {
+            revision: 0,
+            force: false,
             task_id: None,
             status: AiTaskStatus::Idle,
             cancel_requested: false,
@@ -73,7 +77,6 @@ struct Inner {
     cancel_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
     resume_ids: Vec<String>,
     emitter: Option<Emitter>,
-    revision: u64,
 }
 
 impl Default for Inner {
@@ -83,7 +86,6 @@ impl Default for Inner {
             cancel_flag: None,
             resume_ids: Vec::new(),
             emitter: None,
-            revision: 0,
         }
     }
 }
@@ -152,12 +154,10 @@ impl AiTaskManager {
             if let Some(flag) = &inner.cancel_flag {
                 flag.store(true, Ordering::SeqCst);
             }
-            inner.revision = inner.revision.wrapping_add(1);
-            (
-                inner.snapshot.clone(),
-                inner.emitter.clone(),
-                inner.revision,
-            )
+            inner.snapshot.revision = inner.snapshot.revision.wrapping_add(1);
+            let snapshot = inner.snapshot.clone();
+            let revision = snapshot.revision;
+            (snapshot, inner.emitter.clone(), revision)
         };
         *last = revision;
         if let Some(emit) = emitter {
@@ -229,7 +229,10 @@ impl AiTaskManager {
             let total_items = plan.len();
             let total_batches = total_items.div_ceil(BATCH_SIZE);
             let sequence = NEXT_TASK_SEQUENCE.fetch_add(1, Ordering::SeqCst) + 1;
+            let revision = inner.snapshot.revision.wrapping_add(1);
             let running = AiTaskSnapshot {
+                revision,
+                force,
                 task_id: Some(format!("ai-{now}-{sequence}")),
                 status: AiTaskStatus::Running,
                 cancel_requested: false,
@@ -251,7 +254,6 @@ impl AiTaskManager {
                 inner.cancel_flag.clone(),
                 inner.resume_ids.clone(),
                 inner.emitter.clone(),
-                inner.revision,
             );
             inner.snapshot = running.clone();
             inner.cancel_flag = Some(Arc::clone(&cancel));
@@ -259,7 +261,6 @@ impl AiTaskManager {
                 inner.resume_ids.clear();
             }
             inner.emitter = Some(Arc::clone(&emitter));
-            inner.revision = inner.revision.wrapping_add(1);
             let todo_ids = todo.iter().map(|skill| skill.id.clone()).collect::<Vec<_>>();
             (running, cancel, previous, plan, todo_ids)
         };
@@ -287,12 +288,11 @@ impl AiTaskManager {
             });
         if let Err(err) = spawn_result {
             let mut inner = self.lock_inner();
-            let (snapshot, flag, resume_ids, emitter, revision) = previous;
+            let (snapshot, flag, resume_ids, emitter) = previous;
             inner.snapshot = snapshot;
             inner.cancel_flag = flag;
             inner.resume_ids = resume_ids;
             inner.emitter = emitter;
-            inner.revision = revision;
             return Err(AppError::internal(format!(
                 "无法启动 AI 分析后台任务：{err}"
             )));
@@ -433,14 +433,11 @@ impl AiTaskManager {
     /// older event be delivered after a newer one.
     fn emit_current(&self) -> Result<(), Box<dyn std::any::Any + Send>> {
         let mut last = self.lock_emit_gate();
-        let (revision, snapshot, emitter) = {
+        let (snapshot, emitter) = {
             let inner = self.lock_inner();
-            (
-                inner.revision,
-                inner.snapshot.clone(),
-                inner.emitter.clone(),
-            )
+            (inner.snapshot.clone(), inner.emitter.clone())
         };
+        let revision = snapshot.revision;
         if revision <= *last {
             return Ok(());
         }
@@ -459,12 +456,10 @@ impl AiTaskManager {
         let (revision, snapshot, emitter) = {
             let mut inner = self.lock_inner();
             change(&mut inner);
-            inner.revision = inner.revision.wrapping_add(1);
-            (
-                inner.revision,
-                inner.snapshot.clone(),
-                inner.emitter.clone(),
-            )
+            inner.snapshot.revision = inner.snapshot.revision.wrapping_add(1);
+            let snapshot = inner.snapshot.clone();
+            let revision = snapshot.revision;
+            (revision, snapshot, inner.emitter.clone())
         };
         *last = revision;
         if let Some(emit) = emitter {
@@ -493,12 +488,10 @@ impl AiTaskManager {
                 inner.resume_ids = remaining.iter().map(|skill| skill.id.clone()).collect();
             }
             inner.cancel_flag = None;
-            inner.revision = inner.revision.wrapping_add(1);
-            (
-                inner.snapshot.clone(),
-                inner.emitter.clone(),
-                inner.revision,
-            )
+            inner.snapshot.revision = inner.snapshot.revision.wrapping_add(1);
+            let snapshot = inner.snapshot.clone();
+            let revision = snapshot.revision;
+            (snapshot, inner.emitter.clone(), revision)
         };
         *last = revision;
         if let Some(emit) = emitter {
@@ -661,6 +654,8 @@ mod tests {
 
     fn idle_snapshot() -> AiTaskSnapshot {
         AiTaskSnapshot {
+            revision: 0,
+            force: false,
             task_id: None,
             status: AiTaskStatus::Idle,
             cancel_requested: false,
@@ -712,6 +707,8 @@ mod tests {
         assert!(initial.error.is_none());
         let wire = serde_json::to_value(&initial).unwrap();
         for key in [
+            "revision",
+            "force",
             "taskId",
             "status",
             "cancelRequested",
@@ -728,6 +725,8 @@ mod tests {
         ] {
             assert!(wire.get(key).is_some(), "missing camelCase field {key}: {wire}");
         }
+        assert_eq!(wire["revision"], 1);
+        assert_eq!(wire["force"], false);
         assert_eq!(wire["status"], "running");
 
         entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -742,12 +741,81 @@ mod tests {
         assert_eq!(completed.percent, 100);
         assert!(completed.error.is_none());
         assert!(completed.finished_at.is_some());
+        assert!(completed.revision > initial.revision);
+        assert!(!completed.force);
         assert_eq!(serde_json::to_value(&completed).unwrap()["status"], "completed");
 
         let file = load_organization_file().unwrap();
         assert_eq!(file.skills.len(), 2);
         assert!(file.skills.contains_key("skill-01"));
         assert!(file.skills.contains_key("skill-02"));
+    }
+
+    #[test]
+    fn snapshots_expose_monotonic_revision_and_force() {
+        let repo = test_repo();
+        seed_skills(&repo.store, 1);
+        enable(&repo.store);
+        let manager = Arc::new(ai_task::AiTaskManager::new());
+        let (tx, rx) = mpsc::channel();
+
+        let initial = manager.snapshot();
+        assert_eq!(initial.revision, 0);
+        assert!(!initial.force);
+        let wire = serde_json::to_value(&initial).unwrap();
+        assert_eq!(wire["revision"], 0);
+        assert_eq!(wire["force"], false);
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release = Arc::new(Mutex::new(Some(release_rx)));
+        let started = manager
+            .start(
+                Arc::clone(&repo.store),
+                true,
+                move |_settings: &AiSettings, prompt: &str, _cancel: Option<&AtomicBool>| {
+                    let _ = entered_tx.send(());
+                    if let Some(rx) = release.lock().unwrap().take() {
+                        rx.recv().unwrap();
+                    }
+                    Ok(response_for_prompt(prompt))
+                },
+                emitter(&tx),
+            )
+            .unwrap();
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(started.revision, 1);
+        assert!(started.force);
+        assert_eq!(manager.snapshot().revision, 1);
+        assert!(manager.snapshot().force);
+
+        let running = wait_for(&rx, "initial running event", |snapshot| {
+            snapshot.status == AiTaskStatus::Running && snapshot.revision == started.revision
+        });
+        assert!(running.force);
+
+        release_tx.send(()).unwrap();
+        let completed = wait_for_status(&rx, AiTaskStatus::Completed, "forced completion");
+        assert!(completed.revision > started.revision);
+        assert!(completed.force);
+
+        let resumed = manager
+            .start(
+                Arc::clone(&repo.store),
+                false,
+                |_settings: &AiSettings, prompt: &str, _cancel: Option<&AtomicBool>| {
+                    Ok(response_for_prompt(prompt))
+                },
+                emitter(&tx),
+            )
+            .unwrap();
+        assert_eq!(resumed.revision, completed.revision + 1);
+        assert!(!resumed.force);
+        let done = wait_for(&rx, "second completion", |snapshot| {
+            snapshot.status == AiTaskStatus::Completed && snapshot.revision > resumed.revision
+        });
+        assert!(done.revision > resumed.revision);
+        assert!(!done.force);
     }
 
     #[test]

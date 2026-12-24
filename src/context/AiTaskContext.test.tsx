@@ -28,6 +28,8 @@ vi.mock("@tauri-apps/api/event", () => ({
 import { AiTaskProvider, useAiTask } from "./AiTaskContext";
 
 const base: AiTaskSnapshot = {
+  revision: 0,
+  force: false,
   taskId: null,
   status: "idle",
   cancelRequested: false,
@@ -234,6 +236,134 @@ it("passes force to startAiOrganization, surfaces rejection, clears it on retry,
   await flush();
   expect(text(node, "status")).toBe("running");
   expect(text(node, "percent")).toBe("30");
+});
+
+it("ignores an older start rejection after a newer start succeeds", async () => {
+  mocks.getAiTask.mockResolvedValue(snap());
+  const older = deferred<AiTaskSnapshot>();
+  const newer = deferred<AiTaskSnapshot>();
+  mocks.startAiOrganization.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+  const node = mount(providerTree());
+  await flush();
+
+  await clickButton(node, "start");
+  await clickButton(node, "start");
+  expect(mocks.startAiOrganization).toHaveBeenCalledTimes(2);
+
+  newer.resolve(snap({ revision: 2, status: "running", percent: 30 }));
+  await flush();
+  expect(text(node, "percent")).toBe("30");
+  expect(text(node, "error")).toBe("");
+
+  older.reject(new Error("old start failed"));
+  await flush();
+  expect(text(node, "error")).toBe("");
+  expect(text(node, "status")).toBe("running");
+  expect(text(node, "percent")).toBe("30");
+});
+
+it("ignores a stale start rejection after a newer event", async () => {
+  mocks.getAiTask.mockResolvedValue(snap());
+  const started = deferred<AiTaskSnapshot>();
+  mocks.startAiOrganization.mockReturnValue(started.promise);
+  const node = mount(providerTree());
+  await flush();
+  await clickButton(node, "start");
+
+  act(() => {
+    mocks.handlers.get("ai-task-updated")!({
+      payload: snap({ revision: 2, status: "running", percent: 60 }),
+    });
+  });
+  started.reject(new Error("old start failed"));
+  await flush();
+
+  expect(text(node, "error")).toBe("");
+  expect(text(node, "status")).toBe("running");
+  expect(text(node, "percent")).toBe("60");
+});
+
+it("ignores a stale cancel rejection after a newer event", async () => {
+  mocks.getAiTask.mockResolvedValue(snap({ status: "running", percent: 40 }));
+  const cancelling = deferred<AiTaskSnapshot>();
+  mocks.cancelAiTask.mockReturnValue(cancelling.promise);
+  const node = mount(providerTree());
+  await flush();
+  await clickButton(node, "cancel");
+
+  act(() => {
+    mocks.handlers.get("ai-task-updated")!({
+      payload: snap({
+        revision: 3,
+        status: "running",
+        percent: 70,
+        cancelRequested: true,
+      }),
+    });
+  });
+  cancelling.reject(new Error("old cancel failed"));
+  await flush();
+
+  expect(text(node, "error")).toBe("");
+  expect(text(node, "percent")).toBe("70");
+  expect(text(node, "cancel-requested")).toBe("true");
+});
+
+it("ignores an older-revision event after a newer command response", async () => {
+  mocks.getAiTask.mockResolvedValue(snap());
+  mocks.startAiOrganization.mockResolvedValue(
+    snap({
+      revision: 3,
+      taskId: "ai-1",
+      status: "completed",
+      percent: 100,
+      processedItems: 2,
+      totalItems: 2,
+      finishedAt: 5_000,
+    })
+  );
+  const node = mount(providerTree());
+  await flush();
+  await clickButton(node, "start");
+  expect(text(node, "status")).toBe("completed");
+  expect(text(node, "percent")).toBe("100");
+
+  act(() => {
+    mocks.handlers.get("ai-task-updated")!({
+      payload: snap({
+        revision: 2,
+        taskId: "ai-1",
+        status: "running",
+        percent: 60,
+        processedItems: 1,
+        totalItems: 2,
+      }),
+    });
+  });
+
+  expect(text(node, "status")).toBe("completed");
+  expect(text(node, "percent")).toBe("100");
+});
+
+it("ignores an older-revision refresh response after a newer event", async () => {
+  mocks.getAiTask.mockResolvedValueOnce(snap({ revision: 0 }));
+  const refreshed = deferred<AiTaskSnapshot>();
+  mocks.getAiTask.mockReturnValueOnce(refreshed.promise);
+  const node = mount(providerTree());
+  await flush();
+
+  act(() => {
+    mocks.handlers.get("ai-task-updated")!({
+      payload: snap({ revision: 5, status: "running", percent: 70 }),
+    });
+  });
+  await clickButton(node, "refresh");
+  refreshed.resolve(snap({ revision: 4, status: "running", percent: 10 }));
+  await flush();
+
+  expect(text(node, "status")).toBe("running");
+  expect(text(node, "percent")).toBe("70");
+  expect(text(node, "loading")).toBe("ready");
 });
 
 it("calls cancelAiTask and surfaces a non-Error rejection as an action error", async () => {

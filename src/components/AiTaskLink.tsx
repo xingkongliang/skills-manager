@@ -1,6 +1,6 @@
 import { Link, useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { AlertCircle, CheckCircle2, ListTodo } from "lucide-react";
+import { AlertCircle, CheckCircle2, ListTodo, Loader2, Square } from "lucide-react";
 import { useAiTask } from "../context/AiTaskContext";
 import { cn } from "../utils";
 
@@ -10,19 +10,32 @@ export function AiTaskLink({ className }: { className?: string } = {}) {
   const location = useLocation();
   const active = location.pathname === "/tasks";
   const running = task?.status === "running";
+  const status = task?.status ?? "idle";
   const percent = Math.min(100, Math.max(0, task?.percent ?? 0));
 
   let StatusIcon = ListTodo;
   let iconClass = active ? "text-accent" : "text-muted";
+  let badge: string | null = null;
+  let badgeClass = "text-muted";
   if (running) {
-    StatusIcon = ListTodo;
+    StatusIcon = Loader2;
     iconClass = "text-accent";
-  } else if (task?.status === "completed") {
+    badge = `${percent}%`;
+    badgeClass = "text-accent";
+  } else if (status === "completed") {
     StatusIcon = CheckCircle2;
     iconClass = "text-accent";
-  } else if (task?.status === "failed") {
+    badge = "100%";
+    badgeClass = "text-accent";
+  } else if (status === "failed") {
     StatusIcon = AlertCircle;
     iconClass = "text-danger";
+    badge = t("aiTasks.status.failed");
+    badgeClass = "text-danger";
+  } else if (status === "cancelled") {
+    StatusIcon = Square;
+    iconClass = "text-muted";
+    badge = t("aiTasks.status.cancelled");
   }
 
   return (
@@ -37,11 +50,11 @@ export function AiTaskLink({ className }: { className?: string } = {}) {
             : "text-tertiary hover:text-secondary hover:bg-surface-hover"
         )}
       >
-        <StatusIcon className={cn("w-4 h-4 shrink-0", iconClass)} />
+        <StatusIcon className={cn("w-4 h-4 shrink-0", iconClass, running && "animate-spin")} />
         <span className="min-w-0 flex-1 truncate">{t("sidebar.aiTask")}</span>
-        {running && (
-          <span className="shrink-0 text-[12px] font-medium tabular-nums text-accent">
-            {percent}%
+        {badge && (
+          <span className={cn("shrink-0 whitespace-nowrap text-[12px] font-medium tabular-nums", badgeClass)}>
+            {badge}
           </span>
         )}
       </Link>

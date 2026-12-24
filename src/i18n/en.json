@@ -663,6 +663,8 @@
     "cancelling": "Stopping…",
     "stop": "Stop task",
     "goToAi": "Go to AI classification",
+    "retryIncomplete": "Retry unfinished items",
+    "continueIncomplete": "Continue unfinished items",
     "retry": "Retry",
     "loadFailed": "Unable to load task status: {{message}}",
     "subscribeFailed": "Live task updates are unavailable: {{message}}",

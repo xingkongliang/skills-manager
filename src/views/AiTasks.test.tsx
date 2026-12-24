@@ -57,6 +57,8 @@ vi.mock("react-i18next", async () => {
 import { AiTasks } from "./AiTasks";
 
 const base: AiTaskSnapshot = {
+  revision: 0,
+  force: false,
   taskId: null,
   status: "idle",
   cancelRequested: false,
@@ -231,6 +233,106 @@ describe("AiTasks", () => {
       "有 8 个技能未返回有效的分析结果"
     );
     expect(findButton(node, "停止任务")).toBeUndefined();
+  });
+
+  it("retries unfinished items from a failed task with start(false)", async () => {
+    ctx.task = snap({
+      taskId: "ai-1",
+      status: "failed",
+      percent: 60,
+      processedItems: 12,
+      totalItems: 20,
+      completedBatches: 1,
+      totalBatches: 2,
+      analyzedSkills: 12,
+      totalSkills: 20,
+      error: "有 8 个技能未返回有效的分析结果",
+    });
+    const node = renderView();
+    const retry = findButton(node, "重试未完成项") as HTMLButtonElement | undefined;
+
+    expect(retry).toBeTruthy();
+    expect(retry!.disabled).toBe(false);
+    await clickButton(node, "重试未完成项");
+    expect(ctx.start).toHaveBeenCalledTimes(1);
+    expect(ctx.start).toHaveBeenCalledWith(false);
+  });
+
+  it("continues unfinished items from a cancelled task with start(false)", async () => {
+    ctx.task = snap({
+      taskId: "ai-1",
+      status: "cancelled",
+      percent: 40,
+      processedItems: 8,
+      totalItems: 20,
+      completedBatches: 1,
+      totalBatches: 2,
+      analyzedSkills: 8,
+      totalSkills: 20,
+    });
+    const node = renderView();
+    const resume = findButton(node, "继续未完成项") as HTMLButtonElement | undefined;
+
+    expect(resume).toBeTruthy();
+    expect(resume!.disabled).toBe(false);
+    await clickButton(node, "继续未完成项");
+    expect(ctx.start).toHaveBeenCalledTimes(1);
+    expect(ctx.start).toHaveBeenCalledWith(false);
+  });
+
+  it("hides resume actions when failed or cancelled has no remaining items", () => {
+    for (const status of ["failed", "cancelled"] as const) {
+      ctx.task = snap({
+        taskId: "ai-1",
+        status,
+        percent: 100,
+        processedItems: 20,
+        totalItems: 20,
+        completedBatches: 4,
+        totalBatches: 4,
+      });
+      const node = renderView();
+      expect(findButton(node, "重试未完成项"), status).toBeUndefined();
+      expect(findButton(node, "继续未完成项"), status).toBeUndefined();
+      expect(findButton(node, "前往 AI 分类"), status).toBeTruthy();
+      cleanup();
+    }
+  });
+
+  it("disables the resume button with an analyzing label while start is pending", async () => {
+    ctx.task = snap({
+      taskId: "ai-1",
+      status: "failed",
+      percent: 50,
+      processedItems: 1,
+      totalItems: 2,
+      error: "partial",
+    });
+    ctx.start.mockImplementation(() => new Promise<void>(() => {}));
+    const node = renderView();
+
+    await clickButton(node, "重试未完成项");
+    const pending = findButton(node, "AI 分析中…") as HTMLButtonElement | undefined;
+    expect(pending).toBeTruthy();
+    expect(pending!.disabled).toBe(true);
+    await clickButton(node, "AI 分析中…");
+    expect(ctx.start).toHaveBeenCalledTimes(1);
+
+    // A new failed snapshot (e.g. the resumed task fails immediately without
+    // an intermediate running render) releases the pending button again.
+    ctx.task = snap({
+      revision: 1,
+      taskId: "ai-2",
+      status: "failed",
+      percent: 0,
+      processedItems: 0,
+      totalItems: 2,
+      error: "provider unavailable",
+    });
+    const next = renderView();
+    const retryAgain = findButton(next, "重试未完成项") as HTMLButtonElement | undefined;
+    expect(retryAgain).toBeTruthy();
+    expect(retryAgain!.disabled).toBe(false);
   });
 
   it("shows the cancelled state and hint while keeping saved progress", () => {

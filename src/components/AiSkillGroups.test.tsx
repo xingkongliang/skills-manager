@@ -61,6 +61,8 @@ vi.mock("../lib/tauri", () => ({
 
 function idleSnapshot(overrides: Partial<AiTaskSnapshot> = {}): AiTaskSnapshot {
   return {
+    revision: 0,
+    force: false,
     taskId: null,
     status: "idle",
     cancelRequested: false,
@@ -558,6 +560,90 @@ describe("AiSkillGroups", () => {
     expect(button(node, "ai.reanalyze").disabled).toBe(false);
     expect(taskMock.start).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    {
+      label: "completed",
+      status: "completed",
+      analyzed: 2,
+      buttonLabel: "ai.reanalyze",
+      force: true,
+      task: idleSnapshot({
+        taskId: "task-old",
+        status: "completed",
+        totalItems: 2,
+        processedItems: 2,
+        percent: 100,
+        startedAt: 1_000,
+        finishedAt: 2_000,
+      }),
+    },
+    {
+      label: "failed",
+      status: "failed",
+      analyzed: 0,
+      buttonLabel: "ai.start",
+      force: false,
+      task: idleSnapshot({
+        taskId: "task-old",
+        status: "failed",
+        totalItems: 2,
+        processedItems: 0,
+        percent: 0,
+        startedAt: 1_000,
+        finishedAt: 2_000,
+        error: "provider timeout",
+      }),
+    },
+    {
+      label: "failed-resume",
+      status: "failed",
+      analyzed: 1,
+      buttonLabel: "ai.continue",
+      force: false,
+      task: idleSnapshot({
+        taskId: "task-old",
+        status: "failed",
+        totalItems: 2,
+        processedItems: 1,
+        percent: 50,
+        startedAt: 1_000,
+        finishedAt: 2_000,
+        error: "partial",
+      }),
+    },
+  ])(
+    "immediately shows analyzing and disables the button when starting from a $label snapshot",
+    async ({ analyzed, buttonLabel, force, task }) => {
+      taskMock.task = task;
+      taskMock.actionError = null;
+      vi.mocked(api.getAiOrganization).mockResolvedValue(
+        view({ totalSkills: 2, analyzedSkills: analyzed }),
+      );
+      let resolveStart!: () => void;
+      taskMock.start.mockImplementation(
+        () => new Promise<void>((resolve) => { resolveStart = resolve; }),
+      );
+
+      const node = await renderGroups([skill("a", "Alpha"), skill("b", "Beta")]);
+      await act(async () => {
+        button(node, buttonLabel).click();
+      });
+
+      expect(taskMock.start).toHaveBeenCalledTimes(1);
+      expect(taskMock.start).toHaveBeenCalledWith(force);
+      const pending = button(node, "ai.analyzing");
+      expect(pending.disabled).toBe(true);
+      act(() => pending.click());
+      expect(taskMock.start).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolveStart();
+        await Promise.resolve();
+      });
+      expect(button(node, "ai.analyzing").disabled).toBe(true);
+    },
+  );
 
   it("does_not_refetch_when_initial_hydration_resolves_to_a_terminal_task", async () => {
     vi.mocked(api.getAiOrganization).mockResolvedValue(

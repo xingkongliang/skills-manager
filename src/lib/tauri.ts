@@ -998,6 +998,8 @@ export const getAiOrganization = () => invoke<AiOrganizationView>("get_ai_organi
 export type AiTaskStatus = "idle" | "running" | "completed" | "failed" | "cancelled";
 
 export interface AiTaskSnapshot {
+  revision: number;
+  force: boolean;
   taskId: string | null;
   status: AiTaskStatus;
   cancelRequested: boolean;

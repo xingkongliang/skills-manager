@@ -54,6 +54,9 @@ export function AiTaskProvider({ children }: { children: ReactNode }) {
   const lastAppliedRequestRef = useRef(0);
   // Latest refresh id owns the loading flag; older refreshes cannot clear it.
   const refreshSeqRef = useRef(0);
+  // Highest backend snapshot revision applied, so labels/events arriving out
+  // of order cannot roll the UI back to a previous task state.
+  const currentRevisionRef = useRef(-1);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -68,7 +71,9 @@ export function AiTaskProvider({ children }: { children: ReactNode }) {
       if (!mountedRef.current) return false;
       if (eventVersionRef.current !== versionAtRequest) return false;
       if (seq <= lastAppliedRequestRef.current) return false;
+      if (snapshot.revision < currentRevisionRef.current) return false;
       lastAppliedRequestRef.current = seq;
+      currentRevisionRef.current = snapshot.revision;
       setTask(snapshot);
       setLoadError(null);
       return true;
@@ -103,9 +108,12 @@ export function AiTaskProvider({ children }: { children: ReactNode }) {
 
     const handleEvent = (event: { payload: AiTaskSnapshot }) => {
       if (disposed) return;
+      const payload = event.payload;
+      if (payload.revision < currentRevisionRef.current) return;
+      currentRevisionRef.current = payload.revision;
       eventVersionRef.current += 1;
       setLoadError(null);
-      setTask(event.payload);
+      setTask(payload);
     };
 
     void (async () => {
@@ -142,6 +150,9 @@ export function AiTaskProvider({ children }: { children: ReactNode }) {
         applySnapshot(seq, versionAtRequest, snapshot);
       } catch (error) {
         if (!mountedRef.current) return;
+        if (eventVersionRef.current !== versionAtRequest) return;
+        if (seq !== requestSeqRef.current) return;
+        if (seq < lastAppliedRequestRef.current) return;
         setActionError(errorMessage(error));
       }
     },
@@ -157,6 +168,9 @@ export function AiTaskProvider({ children }: { children: ReactNode }) {
       applySnapshot(seq, versionAtRequest, snapshot);
     } catch (error) {
       if (!mountedRef.current) return;
+      if (eventVersionRef.current !== versionAtRequest) return;
+      if (seq !== requestSeqRef.current) return;
+      if (seq < lastAppliedRequestRef.current) return;
       setActionError(errorMessage(error));
     }
   }, [applySnapshot]);

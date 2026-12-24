@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { AlertCircle, CheckCircle2, ListTodo, Loader2, Square } from "lucide-react";
@@ -22,8 +22,28 @@ function formatTime(ms: number): string {
 export function AiTasks() {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const { task, loading, loadError, subscribeError, actionError, retry, cancel } = useAiTask();
+  const { task, loading, loadError, subscribeError, actionError, retry, start, cancel } = useAiTask();
   const [pending, setPending] = useState(false);
+  const [resumePending, setResumePending] = useState(false);
+  const [resumeBaseline, setResumeBaseline] = useState<string | null>(null);
+  const resumePendingRef = useRef(false);
+  const canResume =
+    task != null &&
+    (task.status === "failed" || task.status === "cancelled") &&
+    task.processedItems < task.totalItems;
+  const taskKey = task
+    ? `${task.revision}:${task.taskId ?? ""}:${task.status}:${task.finishedAt ?? ""}`
+    : null;
+  const resumePendingVisible =
+    resumePending && canResume && !actionError && taskKey === resumeBaseline;
+
+  useEffect(() => {
+    if (!resumePending) return;
+    if (!actionError && taskKey === resumeBaseline) return;
+    resumePendingRef.current = false;
+    setResumePending(false);
+    setResumeBaseline(null);
+  }, [actionError, resumeBaseline, resumePending, taskKey]);
 
   const errorLines: string[] = [];
   if (loadError) errorLines.push(t("aiTasks.loadFailed", { message: loadError }));
@@ -107,6 +127,14 @@ export function AiTasks() {
     } finally {
       setPending(false);
     }
+  }
+
+  function handleResume() {
+    if (!canResume || resumePendingRef.current) return;
+    resumePendingRef.current = true;
+    setResumeBaseline(taskKey);
+    setResumePending(true);
+    void start(false);
   }
 
   return (
@@ -207,13 +235,30 @@ export function AiTasks() {
                 {t("aiTasks.stop")}
               </button>
             ) : (
-              <button
-                type="button"
-                onClick={() => navigate("/my-skills?group=ai")}
-                className="app-button-secondary"
-              >
-                {t("aiTasks.goToAi")}
-              </button>
+              <>
+                {canResume && (
+                  <button
+                    type="button"
+                    onClick={handleResume}
+                    disabled={resumePendingVisible || loading}
+                    className="app-button-primary"
+                  >
+                    {resumePendingVisible && <Loader2 className="h-4 w-4 animate-spin" />}
+                    {resumePendingVisible
+                      ? t("ai.analyzing")
+                      : task.status === "failed"
+                        ? t("aiTasks.retryIncomplete")
+                        : t("aiTasks.continueIncomplete")}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => navigate("/my-skills?group=ai")}
+                  className="app-button-secondary"
+                >
+                  {t("aiTasks.goToAi")}
+                </button>
+              </>
             )}
           </div>
         </section>

@@ -41,6 +41,7 @@ export function AiSkillGroups({
   const [loadDetail, setLoadDetail] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
   const [startPending, setStartPending] = useState(false);
+  const [startBaseline, setStartBaseline] = useState<string | null>(null);
   const { task, start, actionError } = useAiTask();
   const running = task?.status === "running";
   const baseId = useId();
@@ -55,7 +56,8 @@ export function AiSkillGroups({
   const handledTerminalRef = useRef<string | null>(terminalKey);
   // Keep the button pending from the click until the task state or an action
   // error is actually observed, so an early-resolving start() cannot re-enable it.
-  const startPendingVisible = startPending && !running && !terminalKey && !actionError;
+  const startPendingVisible =
+    startPending && !running && !actionError && terminalKey === startBaseline;
   const analyzing = running || startPendingVisible;
 
   useEffect(() => {
@@ -111,11 +113,12 @@ export function AiSkillGroups({
 
   useEffect(() => {
     if (!startPending) return;
-    if (!running && !terminalKey && !actionError) return;
+    if (!running && !actionError && terminalKey === startBaseline) return;
     startPendingRef.current = false;
     // eslint-disable-next-line react-hooks/set-state-in-effect
+    setStartBaseline(null);
     setStartPending(false);
-  }, [actionError, running, startPending, terminalKey]);
+  }, [actionError, running, startBaseline, startPending, terminalKey]);
 
   if (loading && !view) {
     return (
@@ -162,6 +165,7 @@ export function AiSkillGroups({
   function handleAnalyze(force: boolean) {
     if (!view || running || !mode || startPendingRef.current) return;
     startPendingRef.current = true;
+    setStartBaseline(terminalKey);
     setStartPending(true);
     void start(force);
   }
