@@ -34,6 +34,8 @@ pub struct AiSettings {
     pub api_key: String,
     pub cli_command: String,
     pub custom_prompt: String,
+    #[serde(default)]
+    pub has_api_key: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -100,6 +102,7 @@ pub fn load_ai_settings(store: &SkillStore) -> Result<AiSettings, AppError> {
     let base_url = setting_or_default(store, "ai_base_url", "")?;
     let model = setting_or_default(store, "ai_model", "")?;
     let api_key = setting_or_default(store, "ai_api_key", "")?;
+    let has_api_key = !api_key.is_empty();
     let cli_command = setting_or_default(store, "ai_cli_command", "")?;
 
     let stored_prompt = store.get_setting("ai_custom_prompt").map_err(AppError::db)?;
@@ -122,13 +125,22 @@ pub fn load_ai_settings(store: &SkillStore) -> Result<AiSettings, AppError> {
         api_key,
         cli_command,
         custom_prompt,
+        has_api_key,
     })
 }
 
-pub fn save_ai_settings(store: &SkillStore, settings: &AiSettings) -> Result<(), AppError> {
-    // Settings saves update `customPrompt` in the same organization file that
-    // organize runs write, so they must share the writer lock with them.
-    let _write_guard = lock_ai_organization_writes();
+/// Wire-only view of AI settings: never expose the stored API key.
+pub fn redacted_ai_settings(mut settings: AiSettings) -> AiSettings {
+    settings.has_api_key = !settings.api_key.is_empty();
+    settings.api_key.clear();
+    settings
+}
+
+/// Caller must already hold `lock_ai_organization_writes`.
+pub(crate) fn save_ai_settings_unlocked(
+    store: &SkillStore,
+    settings: &AiSettings,
+) -> Result<(), AppError> {
     let pairs = [
         ("ai_enabled", if settings.enabled { "true" } else { "false" }),
         ("ai_provider", settings.provider.as_str()),
@@ -148,6 +160,13 @@ pub fn save_ai_settings(store: &SkillStore, settings: &AiSettings) -> Result<(),
     file.custom_prompt = settings.custom_prompt.clone();
     file.updated_at = chrono::Utc::now().timestamp_millis();
     write_organization_file(&file)
+}
+
+pub fn save_ai_settings(store: &SkillStore, settings: &AiSettings) -> Result<(), AppError> {
+    // Settings saves update `customPrompt` in the same organization file that
+    // organize runs write, so they must share the writer lock with them.
+    let _write_guard = lock_ai_organization_writes();
+    save_ai_settings_unlocked(store, settings)
 }
 
 pub fn organization_file_path() -> PathBuf {
@@ -503,6 +522,7 @@ mod tests {
             api_key: secret.to_string(),
             cli_command: "dsh".to_string(),
             custom_prompt: "新的分类原则".to_string(),
+            has_api_key: true,
         };
         save_ai_settings(&repo.store, &settings).unwrap();
 
@@ -519,6 +539,7 @@ mod tests {
 
         let loaded = load_ai_settings(&repo.store).unwrap();
         assert_eq!(loaded, settings);
+        assert!(loaded.has_api_key);
 
         let file = load_organization_file().unwrap();
         assert_eq!(file.custom_prompt, "新的分类原则");
@@ -527,5 +548,78 @@ mod tests {
 
         let raw_file = std::fs::read_to_string(organization_file_path()).unwrap();
         assert!(!raw_file.contains(secret), "api key leaked into organization file");
+    }
+
+    #[test]
+    fn redacted_ai_settings_clears_key_and_reports_presence() {
+        let redacted = redacted_ai_settings(AiSettings {
+            enabled: true,
+            provider: "deepseek".to_string(),
+            base_url: "https://api.deepseek.com/v1".to_string(),
+            model: "deepseek-chat".to_string(),
+            api_key: "sk-secret-value".to_string(),
+            cli_command: String::new(),
+            custom_prompt: DEFAULT_AI_PROMPT.to_string(),
+            has_api_key: false,
+        });
+        assert_eq!(redacted.api_key, "");
+        assert!(redacted.has_api_key);
+        assert_eq!(redacted.provider, "deepseek");
+
+        let json = serde_json::to_value(&redacted).unwrap();
+        assert_eq!(json["apiKey"], "");
+        assert_eq!(json["hasApiKey"], true);
+        assert!(!json.to_string().contains("sk-secret-value"));
+
+        let redacted_empty = redacted_ai_settings(AiSettings {
+            api_key: String::new(),
+            has_api_key: true,
+            ..redacted
+        });
+        assert_eq!(redacted_empty.api_key, "");
+        assert!(!redacted_empty.has_api_key);
+    }
+
+    #[test]
+    fn ai_settings_serde_defaults_has_api_key_flag() {
+        let without_flag: AiSettings = serde_json::from_value(serde_json::json!({
+            "enabled": false,
+            "provider": "deepseek",
+            "baseUrl": "",
+            "model": "",
+            "apiKey": "",
+            "cliCommand": "",
+            "customPrompt": DEFAULT_AI_PROMPT
+        }))
+        .unwrap();
+        assert!(!without_flag.has_api_key);
+
+        let with_flag: AiSettings = serde_json::from_value(serde_json::json!({
+            "enabled": false,
+            "provider": "deepseek",
+            "baseUrl": "",
+            "model": "",
+            "apiKey": "",
+            "cliCommand": "",
+            "customPrompt": DEFAULT_AI_PROMPT,
+            "hasApiKey": true
+        }))
+        .unwrap();
+        assert!(with_flag.has_api_key);
+    }
+
+    #[test]
+    fn load_ai_settings_reports_api_key_presence() {
+        let repo = test_repo();
+        let empty = load_ai_settings(&repo.store).unwrap();
+        assert_eq!(empty.api_key, "");
+        assert!(!empty.has_api_key);
+
+        repo.store
+            .set_setting("ai_api_key", "sk-persisted")
+            .unwrap();
+        let loaded = load_ai_settings(&repo.store).unwrap();
+        assert_eq!(loaded.api_key, "sk-persisted");
+        assert!(loaded.has_api_key);
     }
 }

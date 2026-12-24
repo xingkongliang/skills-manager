@@ -737,6 +737,7 @@ mod tests {
             api_key: "sk-test-secret".to_string(),
             cli_command: String::new(),
             custom_prompt: DEFAULT_AI_PROMPT.to_string(),
+            has_api_key: true,
         }
     }
 
