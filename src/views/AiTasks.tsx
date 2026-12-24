@@ -22,18 +22,57 @@ function formatTime(ms: number): string {
 export function AiTasks() {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const { task, loading, actionError, cancel } = useAiTask();
+  const { task, loading, loadError, subscribeError, actionError, retry, cancel } = useAiTask();
   const [pending, setPending] = useState(false);
 
-  if (!task || loading) {
+  const errorLines: string[] = [];
+  if (loadError) errorLines.push(t("aiTasks.loadFailed", { message: loadError }));
+  if (subscribeError) errorLines.push(t("aiTasks.subscribeFailed", { message: subscribeError }));
+
+  const loadErrorAlert = errorLines.length > 0 && (
+    <div
+      role="alert"
+      className="app-panel flex items-start gap-2 border-danger/30 bg-danger-bg p-3 text-[13px] leading-5 text-danger"
+    >
+      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+      <div className="min-w-0 flex-1 space-y-1">
+        {errorLines.map((line) => (
+          <p key={line} className="break-words">
+            {line}
+          </p>
+        ))}
+        <button type="button" onClick={retry} className="app-button-secondary mt-1">
+          {t("aiTasks.retry")}
+        </button>
+      </div>
+    </div>
+  );
+
+  if (!task) {
     return (
       <div className="app-page app-page-narrow">
         <div className="app-page-header">
           <h1 className="app-page-title">{t("aiTasks.title")}</h1>
           <p className="app-page-subtitle">{t("aiTasks.subtitle")}</p>
         </div>
-        <div className="app-panel p-6 text-[13px] text-muted" role="status">
-          {t("ai.loading")}
+        <div className="space-y-4">
+          {loading ? (
+            <div className="app-panel p-6 text-[13px] text-muted" role="status">
+              {t("ai.loading")}
+            </div>
+          ) : errorLines.length > 0 ? (
+            loadErrorAlert
+          ) : (
+            <div
+              className="app-panel flex flex-wrap items-center justify-between gap-3 p-4 text-[13px] leading-5 text-muted"
+              role="status"
+            >
+              <span>{t("aiTasks.noSnapshot")}</span>
+              <button type="button" onClick={retry} className="app-button-secondary">
+                {t("aiTasks.retry")}
+              </button>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -81,6 +120,7 @@ export function AiTasks() {
       </div>
 
       <div className="space-y-4">
+        {loadErrorAlert}
         {actionError && (
           <div
             role="alert"

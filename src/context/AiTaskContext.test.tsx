@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   startAiOrganization: vi.fn(),
   cancelAiTask: vi.fn(),
   unlisten: vi.fn(),
+  listen: vi.fn(),
   handlers: new Map<string, (event: { payload: AiTaskSnapshot }) => void>(),
 }));
 
@@ -20,10 +21,8 @@ vi.mock("../lib/tauri", () => ({
 }));
 
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: async (event: string, handler: (event: { payload: AiTaskSnapshot }) => void) => {
-    mocks.handlers.set(event, handler);
-    return mocks.unlisten;
-  },
+  listen: (event: string, handler: (event: { payload: AiTaskSnapshot }) => void) =>
+    mocks.listen(event, handler),
 }));
 
 import { AiTaskProvider, useAiTask } from "./AiTaskContext";
@@ -63,13 +62,16 @@ async function flush() {
 }
 
 function Probe() {
-  const { task, loading, actionError, refresh, start, cancel } = useAiTask();
+  const { task, loading, loadError, subscribeError, actionError, refresh, retry, start, cancel } =
+    useAiTask();
   return (
     <div>
       <span data-testid="status">{task?.status ?? "none"}</span>
       <span data-testid="percent">{task ? String(task.percent) : "-"}</span>
       <span data-testid="cancel-requested">{task ? String(task.cancelRequested) : "-"}</span>
       <span data-testid="loading">{loading ? "loading" : "ready"}</span>
+      <span data-testid="load-error">{loadError ?? ""}</span>
+      <span data-testid="subscribe-error">{subscribeError ?? ""}</span>
       <span data-testid="error">{actionError ?? ""}</span>
       <button type="button" onClick={() => void start(true)}>
         start
@@ -79,6 +81,9 @@ function Probe() {
       </button>
       <button type="button" onClick={() => void refresh()}>
         refresh
+      </button>
+      <button type="button" onClick={() => retry()}>
+        retry
       </button>
     </div>
   );
@@ -111,7 +116,14 @@ beforeEach(() => {
   mocks.startAiOrganization.mockReset();
   mocks.cancelAiTask.mockReset();
   mocks.unlisten.mockReset();
+  mocks.listen.mockReset();
   mocks.handlers.clear();
+  mocks.listen.mockImplementation(
+    async (event: string, handler: (event: { payload: AiTaskSnapshot }) => void) => {
+      mocks.handlers.set(event, handler);
+      return mocks.unlisten;
+    }
+  );
 });
 
 afterEach(() => {
@@ -262,6 +274,100 @@ it("protects refresh responses with the same event version and toggles loading s
   await flush();
 
   expect(text(node, "percent")).toBe("70");
+  expect(text(node, "loading")).toBe("ready");
+});
+
+it("surfaces an initial getAiTask failure and recovers on retry", async () => {
+  mocks.getAiTask
+    .mockRejectedValueOnce(new Error("get_ai_task failed"))
+    .mockResolvedValueOnce(snap({ status: "running", percent: 30 }));
+  const node = mount(providerTree());
+  await flush();
+
+  expect(text(node, "loading")).toBe("ready");
+  expect(text(node, "status")).toBe("none");
+  expect(text(node, "load-error")).toBe("get_ai_task failed");
+
+  await clickButton(node, "retry");
+  await flush();
+
+  expect(text(node, "load-error")).toBe("");
+  expect(text(node, "loading")).toBe("ready");
+  expect(text(node, "status")).toBe("running");
+  expect(text(node, "percent")).toBe("30");
+  expect(mocks.getAiTask).toHaveBeenCalledTimes(2);
+});
+
+it("surfaces a listener failure and resubscribes on retry", async () => {
+  mocks.listen.mockRejectedValueOnce(new Error("event bridge unavailable"));
+  mocks.getAiTask.mockResolvedValueOnce(snap({ status: "idle", percent: 0 }));
+  const node = mount(providerTree());
+  await flush();
+
+  expect(text(node, "subscribe-error")).toBe("event bridge unavailable");
+  expect(text(node, "status")).toBe("idle");
+  expect(mocks.handlers.size).toBe(0);
+
+  mocks.getAiTask.mockResolvedValueOnce(snap({ status: "running", percent: 55 }));
+  await clickButton(node, "retry");
+  await flush();
+
+  expect(text(node, "subscribe-error")).toBe("");
+  expect(mocks.handlers.has("ai-task-updated")).toBe(true);
+  expect(mocks.getAiTask).toHaveBeenCalledTimes(2);
+  expect(text(node, "percent")).toBe("55");
+
+  act(() => {
+    mocks.handlers.get("ai-task-updated")!({
+      payload: snap({ status: "running", percent: 75 }),
+    });
+  });
+  expect(text(node, "percent")).toBe("75");
+});
+
+it("ignores an older concurrent refresh response that resolves after a newer one", async () => {
+  mocks.getAiTask.mockResolvedValueOnce(snap({ status: "idle", percent: 0 }));
+  const older = deferred<AiTaskSnapshot>();
+  const newer = deferred<AiTaskSnapshot>();
+  mocks.getAiTask.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+  const node = mount(providerTree());
+  await flush();
+
+  await clickButton(node, "refresh");
+  await clickButton(node, "refresh");
+  expect(mocks.getAiTask).toHaveBeenCalledTimes(3);
+  expect(text(node, "loading")).toBe("loading");
+
+  newer.resolve(snap({ status: "running", percent: 80 }));
+  await flush();
+  expect(text(node, "percent")).toBe("80");
+  expect(text(node, "loading")).toBe("ready");
+
+  older.resolve(snap({ status: "running", percent: 10 }));
+  await flush();
+  expect(text(node, "percent")).toBe("80");
+  expect(text(node, "loading")).toBe("ready");
+});
+
+it("keeps loading while the newer concurrent refresh is pending after the older resolves", async () => {
+  mocks.getAiTask.mockResolvedValueOnce(snap({ status: "idle", percent: 0 }));
+  const older = deferred<AiTaskSnapshot>();
+  const newer = deferred<AiTaskSnapshot>();
+  mocks.getAiTask.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+  const node = mount(providerTree());
+  await flush();
+
+  await clickButton(node, "refresh");
+  await clickButton(node, "refresh");
+
+  older.resolve(snap({ status: "running", percent: 30 }));
+  await flush();
+  expect(text(node, "percent")).toBe("30");
+  expect(text(node, "loading")).toBe("loading");
+
+  newer.resolve(snap({ status: "running", percent: 90 }));
+  await flush();
+  expect(text(node, "percent")).toBe("90");
   expect(text(node, "loading")).toBe("ready");
 });
 

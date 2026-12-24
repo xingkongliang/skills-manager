@@ -644,7 +644,7 @@
   },
   "aiTasks": {
     "title": "AI classification task",
-    "subtitle": "Classification runs in the background — feel free to switch pages.",
+    "subtitle": "AI organization can run in the background while you keep working.",
     "progressLabel": "Task progress",
     "status": {
       "idle": "Idle",
@@ -661,6 +661,10 @@
     "cancelling": "Stopping…",
     "stop": "Stop task",
     "goToAi": "Go to AI classification",
+    "retry": "Retry",
+    "loadFailed": "Unable to load task status: {{message}}",
+    "subscribeFailed": "Live task updates are unavailable: {{message}}",
+    "noSnapshot": "Task status is not available yet. Please try again.",
     "completedHint": "AI classification is complete. Results have been saved.",
     "cancelledHint": "The task was stopped. Saved results are kept; you can continue with the remaining skills.",
     "idleHint": "No AI analysis task yet. Start one from Library → AI classification.",

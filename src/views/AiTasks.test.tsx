@@ -8,18 +8,24 @@ import type { AiTaskSnapshot } from "../lib/tauri";
 const ctx = vi.hoisted(() => ({
   task: null as AiTaskSnapshot | null,
   loading: false,
+  loadError: null as string | null,
+  subscribeError: null as string | null,
   actionError: null as string | null,
   cancel: vi.fn(),
   start: vi.fn(),
   refresh: vi.fn(),
+  retry: vi.fn(),
 }));
 
 vi.mock("../context/AiTaskContext", () => ({
   useAiTask: () => ({
     task: ctx.task,
     loading: ctx.loading,
+    loadError: ctx.loadError,
+    subscribeError: ctx.subscribeError,
     actionError: ctx.actionError,
     refresh: ctx.refresh,
+    retry: ctx.retry,
     start: ctx.start,
     cancel: ctx.cancel,
   }),
@@ -102,10 +108,13 @@ async function clickButton(node: HTMLElement, label: string) {
 beforeEach(() => {
   ctx.task = null;
   ctx.loading = false;
+  ctx.loadError = null;
+  ctx.subscribeError = null;
   ctx.actionError = null;
   ctx.cancel.mockReset();
   ctx.start.mockReset();
   ctx.refresh.mockReset();
+  ctx.retry.mockReset();
   ctx.cancel.mockResolvedValue(undefined);
 });
 
@@ -254,23 +263,59 @@ describe("AiTasks", () => {
 
     expect(text).toContain("空闲");
     expect(text).toContain("0%");
+    expect(text).toContain("AI 分类可在后台运行，可自由切换页面");
+    expect(text).not.toContain("后台分类正在进行");
     expect(text).toContain("暂无 AI 分析任务，可在「技能库 → AI 分类」中开始。");
     expect(findButton(node, "停止任务")).toBeUndefined();
     expect(findButton(node, "前往 AI 分类")).toBeTruthy();
   });
 
-  it("shows a loading placeholder while the snapshot is unavailable", () => {
+  it("distinguishes the loading placeholder from the no-snapshot state", () => {
     ctx.task = null;
     ctx.loading = true;
     let node = renderView();
     expect(node.textContent).toContain("正在加载 AI 分类…");
     expect(findButton(node, "停止任务")).toBeUndefined();
     expect(node.querySelector('[role="progressbar"]')).toBeNull();
+    expect(findButton(node, "重试")).toBeUndefined();
 
     cleanup();
     ctx.loading = false;
     node = renderView();
-    expect(node.textContent).toContain("正在加载 AI 分类…");
+    expect(node.textContent).not.toContain("正在加载 AI 分类…");
+    expect(node.textContent).toContain("暂时无法获取任务状态，请重试。");
+    expect(findButton(node, "重试")).toBeTruthy();
+  });
+
+  it("shows a load error alert instead of an endless loading placeholder and retries on demand", async () => {
+    ctx.task = null;
+    ctx.loading = false;
+    ctx.loadError = "get_ai_task failed";
+    const node = renderView();
+
+    expect(node.textContent).not.toContain("正在加载 AI 分类…");
+    const alert = node.querySelector('[role="alert"]');
+    expect(alert).toBeTruthy();
+    expect(alert!.textContent).toContain("无法加载任务状态");
+    expect(alert!.textContent).toContain("get_ai_task failed");
+
+    await clickButton(node, "重试");
+    expect(ctx.retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a subscribe error alert with retry while keeping the last snapshot visible", async () => {
+    ctx.task = snap({ taskId: "ai-1", status: "running", percent: 40 });
+    ctx.subscribeError = "event bridge unavailable";
+    const node = renderView();
+
+    const alert = node.querySelector('[role="alert"]');
+    expect(alert).toBeTruthy();
+    expect(alert!.textContent).toContain("实时任务更新不可用");
+    expect(alert!.textContent).toContain("event bridge unavailable");
+    expect(node.querySelector('[role="progressbar"]')!.getAttribute("aria-valuenow")).toBe("40");
+
+    await clickButton(node, "重试");
+    expect(ctx.retry).toHaveBeenCalledTimes(1);
   });
 
   it("shows actionError in an alert region", () => {

@@ -644,7 +644,7 @@
   },
   "aiTasks": {
     "title": "AI 分类任务",
-    "subtitle": "后台分类正在进行，可自由切换页面",
+    "subtitle": "AI 分类可在后台运行，可自由切换页面",
     "progressLabel": "任务进度",
     "status": {
       "idle": "空闲",
@@ -661,6 +661,10 @@
     "cancelling": "正在停止…",
     "stop": "停止任务",
     "goToAi": "前往 AI 分类",
+    "retry": "重试",
+    "loadFailed": "无法加载任务状态：{{message}}",
+    "subscribeFailed": "实时任务更新不可用：{{message}}",
+    "noSnapshot": "暂时无法获取任务状态，请重试。",
     "completedHint": "AI 分类已完成，结果已保存。",
     "cancelledHint": "任务已停止，已保存的结果仍然有效，可继续完成剩余技能。",
     "idleHint": "暂无 AI 分析任务，可在「技能库 → AI 分类」中开始。",
