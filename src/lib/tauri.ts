@@ -938,7 +938,9 @@ export interface AiSettings {
   provider: AiProviderId;
   baseUrl: string;
   model: string;
+  /** Empty in responses: the backend never sends the stored key back to the UI. */
   apiKey: string;
+  hasApiKey: boolean;
   cliCommand: string;
   customPrompt: string;
 }

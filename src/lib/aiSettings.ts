@@ -77,7 +77,10 @@ function fillIfDefault(current: string, previousDefault: string, nextDefault: st
   return current;
 }
 
-/** Switches providers while keeping user-customized values intact. */
+/**
+ * Switches providers while keeping user-customized endpoint values intact.
+ * Any typed API key draft is dropped so it can never be sent for another provider.
+ */
 export function switchAiProvider(settings: AiSettings, next: AiProviderId): AiSettings {
   if (settings.provider === next) return settings;
   const previous = AI_PROVIDER_PRESETS[settings.provider] ?? AI_PROVIDER_PRESETS.openai;
@@ -85,8 +88,25 @@ export function switchAiProvider(settings: AiSettings, next: AiProviderId): AiSe
   return {
     ...settings,
     provider: next,
+    apiKey: "",
     baseUrl: fillIfDefault(settings.baseUrl, previous.defaultBaseUrl, preset.defaultBaseUrl),
     model: fillIfDefault(settings.model, previous.defaultModel, preset.defaultModel),
     cliCommand: fillIfDefault(settings.cliCommand, previous.defaultCliCommand, preset.defaultCliCommand),
   };
+}
+
+/**
+ * Whether the editable form values differ from the last persisted settings.
+ * `hasApiKey` is server metadata and never itself counts as an edit.
+ */
+export function isAiSettingsDirty(current: AiSettings, saved: AiSettings): boolean {
+  return (
+    current.enabled !== saved.enabled ||
+    current.provider !== saved.provider ||
+    current.baseUrl !== saved.baseUrl ||
+    current.model !== saved.model ||
+    current.apiKey !== saved.apiKey ||
+    current.cliCommand !== saved.cliCommand ||
+    current.customPrompt !== saved.customPrompt
+  );
 }
