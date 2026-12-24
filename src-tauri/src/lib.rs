@@ -1142,6 +1142,12 @@ pub fn run() {
             commands::projects::reorder_projects,
             commands::presets::get_preset_skill_order,
             commands::presets::reorder_preset_skills,
+            // AI skill organization
+            commands::ai_organization::get_ai_settings,
+            commands::ai_organization::save_ai_settings,
+            commands::ai_organization::test_ai_connection,
+            commands::ai_organization::get_ai_organization,
+            commands::ai_organization::organize_skills,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

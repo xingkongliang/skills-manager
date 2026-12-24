@@ -1,4 +1,5 @@
 pub mod agent_workspace;
+pub mod ai_organization;
 pub mod browse;
 pub mod git_backup;
 pub mod new_repo_skills;

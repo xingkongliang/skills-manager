@@ -1,0 +1,1357 @@
+//! AI provider HTTP/CLI adapters and organization orchestration.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use super::ai_organization::{
+    AiOrganizationFile, AiPromptSkill, AiSettings, build_analysis_prompt, load_ai_settings,
+    load_organization_file, merge_analysis, parse_analysis_response, write_organization_file,
+};
+use super::error::AppError;
+use super::skill_store::SkillStore;
+
+pub const HTTP_TIMEOUT_SECS: u64 = 90;
+pub const CLI_TIMEOUT_SECS: u64 = 180;
+pub const BATCH_SIZE: usize = 20;
+
+const MAX_ERROR_STDERR_CHARS: usize = 500;
+
+/// A prepared HTTP request. Deliberately does not derive `Debug` so headers
+/// and API keys can never be printed by accident.
+pub struct ProviderRequest {
+    pub method: &'static str,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiConnectionTest {
+    pub ok: bool,
+    pub message: String,
+    pub latency_ms: u64,
+    pub model: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiOrganizationView {
+    pub file: AiOrganizationFile,
+    pub total_skills: usize,
+    pub analyzed_skills: usize,
+    pub estimated_tokens: u64,
+    pub estimated_batches: usize,
+    pub enabled: bool,
+}
+
+fn is_cli_provider(provider: &str) -> bool {
+    matches!(provider, "bailian-cli" | "dsh-cli" | "custom-cli")
+}
+
+fn default_base_and_model(provider: &str) -> Option<(&'static str, &'static str)> {
+    match provider {
+        "openai" => Some(("https://api.openai.com/v1", "gpt-4.1-mini")),
+        "deepseek" => Some(("https://api.deepseek.com/v1", "deepseek-chat")),
+        "openrouter" => Some((
+            "https://openrouter.ai/api/v1",
+            "openai/gpt-4.1-mini",
+        )),
+        "ollama" => Some(("http://localhost:11434/v1", "qwen2.5:7b")),
+        "anthropic" => Some(("https://api.anthropic.com", "claude-3-5-haiku-latest")),
+        "gemini" => Some((
+            "https://generativelanguage.googleapis.com/v1beta",
+            "gemini-2.0-flash",
+        )),
+        _ => None,
+    }
+}
+
+/// The model actually used for a provider request: the user's explicit model
+/// when set, otherwise the provider default. CLI providers keep the explicit
+/// model if any, otherwise the provider id is a readable label.
+pub(crate) fn configured_model(settings: &AiSettings) -> String {
+    let provider = settings.provider.trim();
+    let explicit = settings.model.trim();
+    if !explicit.is_empty() {
+        return explicit.to_string();
+    }
+    if let Some((_, default_model)) = default_base_and_model(provider) {
+        return default_model.to_string();
+    }
+    if provider == "custom-openai" {
+        String::new()
+    } else {
+        provider.to_string()
+    }
+}
+
+pub fn provider_request(settings: &AiSettings, prompt: &str) -> Result<ProviderRequest, AppError> {
+    let provider = settings.provider.trim();
+    if is_cli_provider(provider) {
+        return Err(AppError::invalid_input(format!(
+            "{provider} 是 CLI 服务商，请通过 CLI 调用而不是 HTTP 请求"
+        )));
+    }
+
+    let base_input = settings.base_url.trim().trim_end_matches('/');
+    let key = settings.api_key.trim();
+
+    if matches!(
+        provider,
+        "openai" | "deepseek" | "openrouter" | "ollama" | "custom-openai"
+    ) {
+        let default_base = match provider {
+            "openai" => "https://api.openai.com/v1",
+            "deepseek" => "https://api.deepseek.com/v1",
+            "openrouter" => "https://openrouter.ai/api/v1",
+            "ollama" => "http://localhost:11434/v1",
+            _ => "",
+        };
+        let base = if base_input.is_empty() {
+            default_base
+        } else {
+            base_input
+        };
+        if base.is_empty() {
+            return Err(AppError::invalid_input(
+                "custom-openai 需要填写 Base URL（例如 https://your-endpoint/v1）",
+            ));
+        }
+        let model = configured_model(settings);
+        if model.is_empty() {
+            return Err(AppError::invalid_input("custom-openai 需要填写模型名称"));
+        }
+        if provider == "custom-openai" && key.is_empty() {
+            return Err(AppError::invalid_input("custom-openai 需要填写 API Key"));
+        }
+        if provider != "ollama" && key.is_empty() {
+            return Err(AppError::invalid_input(format!(
+                "{provider} 需要填写 API Key，请先在设置中配置"
+            )));
+        }
+
+        let mut headers = vec![(
+            "Content-Type".to_string(),
+            "application/json".to_string(),
+        )];
+        if !key.is_empty() {
+            headers.push((
+                "Authorization".to_string(),
+                format!("Bearer {key}"),
+            ));
+        }
+        let body = json!({
+            "model": model,
+            "messages": [{ "role": "user", "content": prompt }],
+        })
+        .to_string();
+        return Ok(ProviderRequest {
+            method: "POST",
+            url: format!("{base}/chat/completions"),
+            headers,
+            body,
+        });
+    }
+
+    match provider {
+        "anthropic" => {
+            if key.is_empty() {
+                return Err(AppError::invalid_input(
+                    "anthropic 需要填写 API Key，请先在设置中配置",
+                ));
+            }
+            let base = if base_input.is_empty() {
+                "https://api.anthropic.com"
+            } else {
+                base_input
+            };
+            let model = if settings.model.trim().is_empty() {
+                "claude-3-5-haiku-latest"
+            } else {
+                settings.model.trim()
+            };
+            let headers = vec![
+                (
+                    "Content-Type".to_string(),
+                    "application/json".to_string(),
+                ),
+                ("x-api-key".to_string(), key.to_string()),
+                (
+                    "anthropic-version".to_string(),
+                    "2023-06-01".to_string(),
+                ),
+            ];
+            let body = json!({
+                "model": model,
+                "max_tokens": 4096,
+                "messages": [{ "role": "user", "content": prompt }],
+            })
+            .to_string();
+            Ok(ProviderRequest {
+                method: "POST",
+                url: format!("{base}/v1/messages"),
+                headers,
+                body,
+            })
+        }
+        "gemini" => {
+            if key.is_empty() {
+                return Err(AppError::invalid_input(
+                    "gemini 需要填写 API Key，请先在设置中配置",
+                ));
+            }
+            let base = if base_input.is_empty() {
+                "https://generativelanguage.googleapis.com/v1beta"
+            } else {
+                base_input
+            };
+            let model = if settings.model.trim().is_empty() {
+                "gemini-2.0-flash"
+            } else {
+                settings.model.trim()
+            };
+            let headers = vec![(
+                "Content-Type".to_string(),
+                "application/json".to_string(),
+            )];
+            let body = json!({
+                "contents": [{ "parts": [{ "text": prompt }] }],
+            })
+            .to_string();
+            Ok(ProviderRequest {
+                method: "POST",
+                url: format!("{base}/models/{model}:generateContent?key={key}"),
+                headers,
+                body,
+            })
+        }
+        other => Err(AppError::invalid_input(format!(
+            "不支持的 AI 服务商：{other}"
+        ))),
+    }
+}
+
+fn non_empty_text(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+/// Returns the concatenated text blocks of a JSON array, or `None` when no
+/// non-empty text block exists. Messages carrying an error object are
+/// intentionally not echoed: they may contain provider-side request details.
+fn join_text_blocks(blocks: Option<&Value>, text_field: &str) -> Option<String> {
+    let blocks = blocks?.as_array()?;
+    let mut joined = String::new();
+    for block in blocks {
+        if let Some(text) = block
+            .get(text_field)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            joined.push_str(text);
+        }
+    }
+    if joined.is_empty() {
+        None
+    } else {
+        Some(joined)
+    }
+}
+
+pub fn parse_provider_response(provider: &str, raw_http_body: &str) -> Result<String, AppError> {
+    let provider = provider.trim();
+    if is_cli_provider(provider) {
+        return Err(AppError::invalid_input(format!(
+            "{provider} 是 CLI 服务商，不使用 HTTP 响应解析"
+        )));
+    }
+    let value: Value = serde_json::from_str(raw_http_body).map_err(|_| {
+        AppError::network("AI 服务返回的内容不是有效的 JSON，无法解析响应")
+    })?;
+
+    let text = match provider {
+        "openai" | "deepseek" | "openrouter" | "ollama" | "custom-openai" => {
+            non_empty_text(value.pointer("/choices/0/message/content"))
+        }
+        "anthropic" => join_text_blocks(value.get("content"), "text"),
+        "gemini" => join_text_blocks(
+            value
+                .pointer("/candidates/0/content/parts")
+                .or_else(|| value.get("parts")),
+            "text",
+        ),
+        other => {
+            return Err(AppError::invalid_input(format!(
+                "不支持的 AI 服务商：{other}"
+            )));
+        }
+    };
+
+    text.ok_or_else(|| {
+        AppError::network(format!(
+            "{provider} 的响应缺少文本内容，请检查模型名称与接口地址"
+        ))
+    })
+}
+
+pub fn cli_command_args(
+    provider: &str,
+    prompt: &str,
+    model: &str,
+) -> Result<Vec<String>, AppError> {
+    match provider.trim() {
+        "bailian-cli" => {
+            let mut args: Vec<String> = vec![
+                "text",
+                "chat",
+                "--message",
+                prompt,
+                "--output",
+                "json",
+                "--no-stream",
+                "--enable-search",
+                "false",
+            ]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+            let model = model.trim();
+            if !model.is_empty() {
+                args.push("--model".to_string());
+                args.push(model.to_string());
+            }
+            Ok(args)
+        }
+        "dsh-cli" => Ok(vec!["headless".to_string(), prompt.to_string()]),
+        "custom-cli" => Ok(vec![prompt.to_string()]),
+        other => Err(AppError::invalid_input(format!(
+            "不支持的 CLI 服务商：{other}"
+        ))),
+    }
+}
+
+fn find_content_or_text(value: &Value) -> Option<String> {
+    match value {
+        Value::Object(map) => {
+            for key in ["content", "text"] {
+                if let Some(text) = non_empty_text(map.get(key)) {
+                    return Some(text);
+                }
+            }
+            for child in map.values() {
+                if let Some(found) = find_content_or_text(child) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(items) => items.iter().find_map(find_content_or_text),
+        _ => None,
+    }
+}
+
+pub fn extract_cli_output(provider: &str, stdout: &str) -> Result<String, AppError> {
+    match provider.trim() {
+        "bailian-cli" => {
+            let value: Value = serde_json::from_str(stdout.trim()).map_err(|_| {
+                AppError::network("无法解析 bailian-cli 输出：返回内容不是有效的 JSON")
+            })?;
+            if let Some(text) = non_empty_text(value.get("content")) {
+                return Ok(text);
+            }
+            if let Some(text) = non_empty_text(value.pointer("/choices/0/message/content")) {
+                return Ok(text);
+            }
+            find_content_or_text(&value).ok_or_else(|| {
+                AppError::network("bailian-cli 输出中没有有效的文本内容")
+            })
+        }
+        "dsh-cli" | "custom-cli" => {
+            let text = stdout.trim();
+            if text.is_empty() {
+                Err(AppError::network("CLI 输出为空，未返回任何分析结果"))
+            } else {
+                Ok(text.to_string())
+            }
+        }
+        other => Err(AppError::invalid_input(format!(
+            "不支持的 CLI 服务商：{other}"
+        ))),
+    }
+}
+
+fn redact_secret(text: &str, secret: &str) -> String {
+    let secret = secret.trim();
+    if secret.is_empty() {
+        text.to_string()
+    } else {
+        text.replace(secret, "***")
+    }
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{prefix}…")
+    } else {
+        prefix
+    }
+}
+
+fn safe_stderr(stderr: &str, api_key: &str) -> String {
+    let redacted = redact_secret(stderr.trim(), api_key);
+    if redacted.is_empty() {
+        "（无错误输出）".to_string()
+    } else {
+        truncate_chars(&redacted, MAX_ERROR_STDERR_CHARS)
+    }
+}
+
+fn run_cli_command(
+    provider: &str,
+    program: &str,
+    args: &[String],
+    api_key: &str,
+) -> Result<String, AppError> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| {
+            AppError::invalid_input(format!("无法启动 CLI 命令「{program}」：{err}"))
+        })?;
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stdout_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stderr_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stderr_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(CLI_TIMEOUT_SECS);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_thread.join();
+                    let _ = stderr_thread.join();
+                    return Err(AppError::internal(format!(
+                        "CLI 命令执行超时（{CLI_TIMEOUT_SECS} 秒）"
+                    )));
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_thread.join();
+                let _ = stderr_thread.join();
+                return Err(AppError::internal(format!(
+                    "等待 CLI 命令结束失败：{err}"
+                )));
+            }
+        }
+    };
+
+    let stdout_bytes = stdout_thread
+        .join()
+        .map_err(|_| AppError::internal("读取 CLI 输出失败"))?;
+    let stderr_bytes = stderr_thread
+        .join()
+        .map_err(|_| AppError::internal("读取 CLI 错误输出失败"))?;
+    let stdout = String::from_utf8_lossy(&stdout_bytes);
+    let stderr = String::from_utf8_lossy(&stderr_bytes);
+
+    if !status.success() {
+        let code = status
+            .code()
+            .map(|code| code.to_string())
+            .unwrap_or_else(|| "未知".to_string());
+        return Err(AppError::internal(format!(
+            "CLI 命令执行失败（退出码 {code}）：{}",
+            safe_stderr(&stderr, api_key)
+        )));
+    }
+
+    extract_cli_output(provider, &stdout)
+}
+
+fn sanitized_http_error(err: reqwest::Error, api_key: &str) -> AppError {
+    // `without_url` drops the request URL from the error chain; Gemini puts
+    // the API key in the query string, so leaving it in would leak the key.
+    let message = redact_secret(&err.without_url().to_string(), api_key);
+    AppError::network(format!("AI 请求失败：{message}"))
+}
+
+pub fn call_provider_blocking(settings: &AiSettings, prompt: &str) -> Result<String, AppError> {
+    let provider = settings.provider.trim();
+    if is_cli_provider(provider) {
+        let program = settings.cli_command.trim();
+        if program.is_empty() {
+            return Err(AppError::invalid_input(format!(
+                "请先在设置中填写 {provider} 的 CLI 命令"
+            )));
+        }
+        let args = cli_command_args(provider, prompt, &settings.model)?;
+        return run_cli_command(provider, program, &args, settings.api_key.trim());
+    }
+
+    let request = provider_request(settings, prompt)?;
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+        .build()
+        .map_err(|err| {
+            AppError::network(format!(
+                "无法初始化 HTTP 客户端：{}",
+                redact_secret(&err.without_url().to_string(), settings.api_key.trim())
+            ))
+        })?;
+
+    let method = reqwest::Method::from_bytes(request.method.as_bytes())
+        .map_err(|_| AppError::invalid_input("AI 请求方法无效"))?;
+    let mut builder = client.request(method, &request.url);
+    for (name, value) in &request.headers {
+        let header_name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| AppError::invalid_input("AI 请求头名称无效"))?;
+        let header_value = reqwest::header::HeaderValue::from_str(value).map_err(|_| {
+            AppError::invalid_input(
+                "AI 请求头内容无效，请检查 API Key 等配置是否包含非法字符",
+            )
+        })?;
+        builder = builder.header(header_name, header_value);
+    }
+
+    let response = builder
+        .body(request.body)
+        .send()
+        .map_err(|err| sanitized_http_error(err, settings.api_key.trim()))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(AppError::network(format!(
+            "{provider} 返回错误状态：HTTP {}",
+            status.as_u16()
+        )));
+    }
+    let raw = response
+        .text()
+        .map_err(|err| sanitized_http_error(err, settings.api_key.trim()))?;
+    parse_provider_response(provider, &raw)
+}
+
+pub fn organization_view(store: &SkillStore) -> Result<AiOrganizationView, AppError> {
+    let settings = load_ai_settings(store)?;
+    let file = load_organization_file()?;
+    let skills = store.get_all_skills().map_err(AppError::db)?;
+
+    let total_skills = skills.len();
+    let current_ids: HashSet<&str> = skills.iter().map(|skill| skill.id.as_str()).collect();
+    let analyzed_skills = file
+        .skills
+        .keys()
+        .filter(|id| current_ids.contains(id.as_str()))
+        .count();
+    let total_chars: usize = skills
+        .iter()
+        .map(|skill| {
+            skill.name.chars().count()
+                + skill
+                    .description
+                    .as_deref()
+                    .unwrap_or("")
+                    .chars()
+                    .count()
+        })
+        .sum();
+    let estimated_tokens = if total_skills == 0 {
+        0
+    } else {
+        ((total_chars + 3) / 4).max(1) as u64
+    };
+    let estimated_batches = (total_skills + BATCH_SIZE - 1) / BATCH_SIZE;
+
+    Ok(AiOrganizationView {
+        file,
+        total_skills,
+        analyzed_skills,
+        estimated_tokens,
+        estimated_batches,
+        enabled: settings.enabled,
+    })
+}
+
+pub fn organize_with<F>(
+    store: &SkillStore,
+    force: bool,
+    mut call: F,
+) -> Result<AiOrganizationView, AppError>
+where
+    F: FnMut(&AiSettings, &str) -> Result<String, AppError>,
+{
+    let settings = load_ai_settings(store)?;
+    if !settings.enabled {
+        return Err(AppError::invalid_input(
+            "AI 技能整理未启用，请先在设置中启用 AI 技能整理并配置模型",
+        ));
+    }
+    let skills = store.get_all_skills().map_err(AppError::db)?;
+    let mut file = load_organization_file()?;
+    let model = configured_model(&settings);
+
+    let todo: Vec<_> = skills
+        .into_iter()
+        .filter(|skill| force || !file.skills.contains_key(&skill.id))
+        .collect();
+
+    for batch in todo.chunks(BATCH_SIZE) {
+        let prompt_skills: Vec<AiPromptSkill> = batch
+            .iter()
+            .map(|skill| AiPromptSkill {
+                id: skill.id.clone(),
+                name: skill.name.clone(),
+                description: skill.description.clone().unwrap_or_default(),
+            })
+            .collect();
+        let prompt = build_analysis_prompt(&settings.custom_prompt, &prompt_skills);
+        let raw = call(&settings, &prompt)?;
+        let valid_ids: Vec<String> = batch.iter().map(|skill| skill.id.clone()).collect();
+        let items = parse_analysis_response(&raw, &valid_ids)?;
+        let now = chrono::Utc::now().timestamp_millis();
+        merge_analysis(&mut file, &items, &model, now);
+        write_organization_file(&file)?;
+    }
+
+    organization_view(store)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::ai_organization::{
+        AiSettings, DEFAULT_AI_PROMPT, load_organization_file, write_organization_file,
+    };
+    use crate::core::{central_repo, skill_store::SkillStore};
+    use serde_json::{Value, json};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::MutexGuard;
+    use tempfile::{TempDir, tempdir};
+
+    fn settings_for(provider: &str) -> AiSettings {
+        AiSettings {
+            enabled: true,
+            provider: provider.to_string(),
+            base_url: String::new(),
+            model: String::new(),
+            api_key: "sk-test-secret".to_string(),
+            cli_command: String::new(),
+            custom_prompt: DEFAULT_AI_PROMPT.to_string(),
+        }
+    }
+
+    #[test]
+    fn provider_request_builds_openai_compatible_body_and_auth_header() {
+        let settings = settings_for("deepseek");
+        let req = provider_request(&settings, "请整理这些技能").unwrap();
+
+        assert_eq!(req.method, "POST");
+        assert_eq!(req.url, "https://api.deepseek.com/v1/chat/completions");
+        assert!(
+            req.headers.iter().any(|(name, value)| {
+                name.eq_ignore_ascii_case("authorization")
+                    && value == "Bearer sk-test-secret"
+            }),
+            "missing Authorization header: {:?}",
+            req.headers
+        );
+        let body: Value = serde_json::from_str(&req.body).unwrap();
+        assert_eq!(body["model"], "deepseek-chat");
+        assert_eq!(body["messages"][0]["role"], "user");
+        assert_eq!(body["messages"][0]["content"], "请整理这些技能");
+    }
+
+    #[test]
+    fn provider_request_trims_trailing_slash_and_uses_custom_config() {
+        let mut settings = settings_for("custom-openai");
+        settings.base_url = " https://example.com/v1/ ".to_string();
+        settings.model = " my-model ".to_string();
+        settings.api_key = " custom-key ".to_string();
+
+        let req = provider_request(&settings, "hello").unwrap();
+        assert_eq!(req.url, "https://example.com/v1/chat/completions");
+        let body: Value = serde_json::from_str(&req.body).unwrap();
+        assert_eq!(body["model"], "my-model");
+        assert!(req
+            .headers
+            .iter()
+            .any(|(name, value)| name.eq_ignore_ascii_case("authorization")
+                && value == "Bearer custom-key"));
+    }
+
+    #[test]
+    fn provider_request_builds_anthropic_and_gemini_shapes() {
+        let anthropic = settings_for("anthropic");
+        let req = provider_request(&anthropic, "hello anthropic").unwrap();
+        assert_eq!(req.method, "POST");
+        assert_eq!(req.url, "https://api.anthropic.com/v1/messages");
+        assert!(req
+            .headers
+            .iter()
+            .any(|(name, value)| name.eq_ignore_ascii_case("x-api-key")
+                && value == "sk-test-secret"));
+        assert!(req.headers.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("anthropic-version") && value == "2023-06-01"
+        }));
+        let body: Value = serde_json::from_str(&req.body).unwrap();
+        assert_eq!(body["model"], "claude-3-5-haiku-latest");
+        assert_eq!(body["max_tokens"], 4096);
+        assert_eq!(body["messages"][0]["role"], "user");
+        assert_eq!(body["messages"][0]["content"], "hello anthropic");
+
+        let gemini = settings_for("gemini");
+        let req = provider_request(&gemini, "hello gemini").unwrap();
+        assert_eq!(req.method, "POST");
+        assert_eq!(
+            req.url,
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=sk-test-secret"
+        );
+        let body: Value = serde_json::from_str(&req.body).unwrap();
+        assert_eq!(body["contents"][0]["parts"][0]["text"], "hello gemini");
+    }
+
+    #[test]
+    fn provider_request_rejects_missing_required_config() {
+        let mut custom = settings_for("custom-openai");
+        custom.model = "m".to_string();
+        assert!(provider_request(&custom, "hi").is_err());
+
+        let mut custom_no_model = settings_for("custom-openai");
+        custom_no_model.base_url = "https://example.com/v1".to_string();
+        assert!(provider_request(&custom_no_model, "hi").is_err());
+
+        let mut openai = settings_for("openai");
+        openai.api_key = "   ".to_string();
+        assert!(provider_request(&openai, "hi").is_err());
+
+        let mut anthropic = settings_for("anthropic");
+        anthropic.api_key = String::new();
+        assert!(provider_request(&anthropic, "hi").is_err());
+
+        let mut gemini = settings_for("gemini");
+        gemini.api_key = String::new();
+        assert!(provider_request(&gemini, "hi").is_err());
+
+        let mut ollama = settings_for("ollama");
+        ollama.api_key = String::new();
+        let req = provider_request(&ollama, "hi").unwrap();
+        assert_eq!(req.url, "http://localhost:11434/v1/chat/completions");
+        assert!(
+            !req.headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("authorization")),
+            "ollama without key must not send Authorization"
+        );
+        let body: Value = serde_json::from_str(&req.body).unwrap();
+        assert_eq!(body["model"], "qwen2.5:7b");
+
+        for provider in ["bailian-cli", "dsh-cli", "custom-cli", "unknown-provider"] {
+            let settings = settings_for(provider);
+            let err = match provider_request(&settings, "hi") {
+                Ok(_) => panic!("{provider} should not build an HTTP request"),
+                Err(err) => err,
+            };
+            assert!(
+                !err.message.contains("sk-test-secret"),
+                "error leaked api key: {}",
+                err.message
+            );
+        }
+    }
+
+    #[test]
+    fn parse_provider_response_reads_each_wire_format() {
+        let openai = r#"{"choices":[{"message":{"role":"assistant","content":"OK-one"}}]}"#;
+        assert_eq!(parse_provider_response("openai", openai).unwrap(), "OK-one");
+        assert_eq!(parse_provider_response("deepseek", openai).unwrap(), "OK-one");
+        assert_eq!(parse_provider_response("custom-openai", openai).unwrap(), "OK-one");
+
+        let anthropic = r#"{"content":[{"type":"text","text":"part1"},{"type":"tool_use","id":"x"},{"type":"text","text":"part2"}]}"#;
+        assert_eq!(
+            parse_provider_response("anthropic", anthropic).unwrap(),
+            "part1part2"
+        );
+
+        let gemini = r#"{"candidates":[{"content":{"parts":[{"text":"g1"},{"text":"g2"}]}}]}"#;
+        assert_eq!(parse_provider_response("gemini", gemini).unwrap(), "g1g2");
+
+        assert!(parse_provider_response("openai", "{}").is_err());
+        assert!(parse_provider_response("openai", r#"{"choices":[]}"#).is_err());
+        assert!(parse_provider_response("openai", r#"{"choices":[{"message":{"content":null}}]}"#).is_err());
+        assert!(parse_provider_response("anthropic", r#"{"content":[]}"#).is_err());
+        assert!(parse_provider_response(
+            "anthropic",
+            r#"{"content":[{"type":"tool_use","id":"x"}]}"#
+        )
+        .is_err());
+        assert!(parse_provider_response(
+            "gemini",
+            r#"{"candidates":[{"content":{"parts":[]}}]}"#
+        )
+        .is_err());
+        assert!(parse_provider_response("gemini", "not json").is_err());
+        assert!(parse_provider_response("dsh-cli", openai).is_err());
+    }
+
+    #[test]
+    fn cli_command_args_match_supported_cli_contracts() {
+        let bailian = cli_command_args("bailian-cli", "hi", "qwen-plus").unwrap();
+        assert_eq!(
+            bailian,
+            vec![
+                "text",
+                "chat",
+                "--message",
+                "hi",
+                "--output",
+                "json",
+                "--no-stream",
+                "--enable-search",
+                "false",
+                "--model",
+                "qwen-plus"
+            ]
+        );
+
+        let bailian_no_model = cli_command_args("bailian-cli", "hi", "  ").unwrap();
+        assert_eq!(
+            bailian_no_model,
+            vec![
+                "text",
+                "chat",
+                "--message",
+                "hi",
+                "--output",
+                "json",
+                "--no-stream",
+                "--enable-search",
+                "false"
+            ]
+        );
+
+        assert_eq!(
+            cli_command_args("dsh-cli", "hi", "ignored-model").unwrap(),
+            vec!["headless", "hi"]
+        );
+        assert_eq!(
+            cli_command_args("custom-cli", "hi", "whatever").unwrap(),
+            vec!["hi"]
+        );
+        assert!(cli_command_args("openai", "hi", "").is_err());
+        assert!(cli_command_args("unknown", "hi", "").is_err());
+    }
+
+    #[test]
+    fn extract_cli_output_parses_bailian_json_and_rejects_empty() {
+        assert_eq!(
+            extract_cli_output("bailian-cli", r#"{"content":"OK"}"#).unwrap(),
+            "OK"
+        );
+        assert_eq!(
+            extract_cli_output(
+                "bailian-cli",
+                r#"{"choices":[{"message":{"content":"FROM-CHOICES"}}]}"#
+            )
+            .unwrap(),
+            "FROM-CHOICES"
+        );
+        assert_eq!(
+            extract_cli_output(
+                "bailian-cli",
+                r#"{"result":{"nested":[{"type":"text","text":"DEEP"}]}}"#
+            )
+            .unwrap(),
+            "DEEP"
+        );
+        assert_eq!(extract_cli_output("dsh-cli", "  hello \n").unwrap(), "hello");
+        assert_eq!(extract_cli_output("custom-cli", "out").unwrap(), "out");
+        assert!(extract_cli_output("bailian-cli", "").is_err());
+        assert!(extract_cli_output("bailian-cli", r#"{"content":""}"#).is_err());
+        assert!(extract_cli_output("bailian-cli", "not json").is_err());
+        assert!(extract_cli_output("dsh-cli", "   ").is_err());
+        assert!(extract_cli_output("unknown", "x").is_err());
+    }
+
+    fn serve_once(
+        status: &'static str,
+        body: &'static str,
+    ) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 2048];
+            loop {
+                match stream.read(&mut tmp) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        buf.extend_from_slice(&tmp[..n]);
+                        let text = String::from_utf8_lossy(&buf);
+                        if let Some(pos) = text.find("\r\n\r\n") {
+                            let content_length = text[..pos]
+                                .lines()
+                                .find_map(|line| {
+                                    let lower = line.to_ascii_lowercase();
+                                    lower
+                                        .strip_prefix("content-length:")
+                                        .and_then(|v| v.trim().parse::<usize>().ok())
+                                })
+                                .unwrap_or(0);
+                            if buf.len() >= pos + 4 + content_length {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            String::from_utf8_lossy(&buf).to_string()
+        });
+        (url, handle)
+    }
+
+    #[test]
+    fn call_provider_blocking_sends_request_and_parses_http_response() {
+        let (url, handle) = serve_once(
+            "200 OK",
+            r#"{"choices":[{"message":{"content":"来自假服务的回复"}}]}"#,
+        );
+        let mut settings = settings_for("openai");
+        settings.base_url = url;
+        settings.api_key = "sk-local-secret".to_string();
+
+        let text = call_provider_blocking(&settings, "测试提示词").unwrap();
+        assert_eq!(text, "来自假服务的回复");
+
+        let request = handle.join().unwrap();
+        assert!(
+            request.contains("POST /v1/chat/completions"),
+            "unexpected request line: {request}"
+        );
+        assert!(
+            request.contains("authorization: Bearer sk-local-secret")
+                || request.contains("Authorization: Bearer sk-local-secret"),
+            "missing auth header: {request}"
+        );
+        assert!(request.contains("测试提示词"), "missing prompt: {request}");
+    }
+
+    #[test]
+    fn call_provider_blocking_http_errors_do_not_leak_secret_or_headers() {
+        let (url, _handle) = serve_once("500 Internal Server Error", "{}");
+        let mut settings = settings_for("openai");
+        settings.base_url = url;
+        settings.api_key = "sk-should-never-leak".to_string();
+
+        let err = call_provider_blocking(&settings, "hi").unwrap_err();
+        assert!(err.message.contains("500"), "unexpected error: {}", err.message);
+        assert!(!err.message.contains("sk-should-never-leak"), "leaked key: {}", err.message);
+        assert!(!err.message.to_ascii_lowercase().contains("authorization"));
+        assert!(!err.message.to_ascii_lowercase().contains("bearer"));
+
+        let mut gemini = settings_for("gemini");
+        gemini.base_url = "http://127.0.0.1:1/v1beta".to_string();
+        gemini.api_key = "sk-gemini-secret-value".to_string();
+        let err = call_provider_blocking(&gemini, "hi").unwrap_err();
+        assert!(!err.message.contains("sk-gemini-secret-value"), "leaked key: {}", err.message);
+    }
+
+    #[test]
+    fn call_provider_blocking_rejects_invalid_header_without_leaking_key() {
+        let mut settings = settings_for("openai");
+        settings.api_key = "sk-invalid\nX-Injected: leaked-secret".to_string();
+        let err = call_provider_blocking(&settings, "hi").unwrap_err();
+        assert!(
+            !err.message.contains("sk-invalid") && !err.message.contains("leaked-secret"),
+            "error leaked api key: {}",
+            err.message
+        );
+        assert!(!err.message.to_ascii_lowercase().contains("x-injected"));
+    }
+
+    #[test]
+    fn call_provider_blocking_reports_missing_cli_command() {
+        let mut settings = settings_for("custom-cli");
+        settings.cli_command = "   ".to_string();
+        let err = call_provider_blocking(&settings, "hi").unwrap_err();
+        assert!(err.message.contains("CLI"), "unexpected error: {}", err.message);
+
+        settings.cli_command = "definitely-not-a-real-cli-command-skills-manager".to_string();
+        let err = call_provider_blocking(&settings, "hi").unwrap_err();
+        assert!(err.message.contains("CLI"), "unexpected error: {}", err.message);
+        assert!(!err.message.contains("sk-test-secret"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn call_provider_blocking_cli_redacts_and_truncates_stderr() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let script = dir.path().join("fake-cli.sh");
+        let long_noise = "x".repeat(3000);
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\necho 'sk-cli-secret-value {long_noise}' >&2\nexit 7\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut settings = settings_for("custom-cli");
+        settings.cli_command = script.to_string_lossy().to_string();
+        settings.api_key = "sk-cli-secret-value".to_string();
+
+        let err = call_provider_blocking(&settings, "hi").unwrap_err();
+        assert!(err.message.contains('7'), "unexpected error: {}", err.message);
+        assert!(!err.message.contains("sk-cli-secret-value"), "leaked key: {}", err.message);
+        assert!(err.message.contains("***"), "expected redaction marker: {}", err.message);
+        assert!(
+            err.message.chars().count() < 800,
+            "stderr was not truncated: {} chars",
+            err.message.chars().count()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn call_provider_blocking_returns_cli_stdout_for_custom_cli() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let script = dir.path().join("echo-cli.sh");
+        std::fs::write(&script, "#!/bin/sh\nprintf '  CLI-OK  '\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut settings = settings_for("custom-cli");
+        settings.cli_command = script.to_string_lossy().to_string();
+        assert_eq!(call_provider_blocking(&settings, "hi").unwrap(), "CLI-OK");
+    }
+
+    struct TestRepo {
+        _lock: MutexGuard<'static, ()>,
+        _tmp: TempDir,
+        store: SkillStore,
+    }
+
+    impl Drop for TestRepo {
+        fn drop(&mut self) {
+            central_repo::set_test_base_dir_override(None);
+        }
+    }
+
+    fn test_repo() -> TestRepo {
+        let lock = central_repo::test_base_dir_lock();
+        let tmp = tempdir().unwrap();
+        let base = tmp.path().join("repo");
+        central_repo::set_test_base_dir_override(Some(base.clone()));
+        std::fs::create_dir_all(central_repo::skills_dir()).unwrap();
+        let db_path = base.join("test.db");
+        let store = SkillStore::new(&db_path).unwrap();
+        TestRepo {
+            _lock: lock,
+            _tmp: tmp,
+            store,
+        }
+    }
+
+    fn seed_skills(store: &SkillStore, count: usize) {
+        use crate::core::skill_store::SkillRecord;
+        for i in 1..=count {
+            let skill = SkillRecord {
+                id: format!("skill-{i:02}"),
+                name: format!("技能 {i:02}"),
+                description: Some(format!("用于测试的 AI 技能描述 {i}")),
+                source_type: "import".to_string(),
+                source_ref: None,
+                source_ref_resolved: None,
+                source_subpath: None,
+                source_branch: None,
+                source_revision: None,
+                remote_revision: None,
+                central_path: format!("/tmp/skill-{i:02}"),
+                content_hash: None,
+                enabled: true,
+                created_at: 1,
+                updated_at: 1,
+                status: "ok".to_string(),
+                update_status: "local_only".to_string(),
+                last_checked_at: None,
+                last_check_error: None,
+            };
+            store.insert_skill(&skill).unwrap();
+        }
+    }
+
+    fn enable_deepseek(store: &SkillStore) {
+        store.set_setting("ai_enabled", "true").unwrap();
+        store.set_setting("ai_provider", "deepseek").unwrap();
+        store.set_setting("ai_api_key", "sk-fake-key").unwrap();
+    }
+
+    fn fake_provider_response(prompt: &str) -> String {
+        let items: Vec<Value> = prompt
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("- id: "))
+            .enumerate()
+            .map(|(index, id)| {
+                json!({
+                    "id": id,
+                    "category": "文档处理",
+                    "score": 80 + (index % 10),
+                    "summary": "用于处理文档的技能摘要",
+                    "reason": "通用性强，适用场景明确"
+                })
+            })
+            .collect();
+        json!({ "items": items }).to_string()
+    }
+
+    #[test]
+    fn organize_with_persists_each_batch_and_skips_existing_when_not_forced() {
+        let repo = test_repo();
+        seed_skills(&repo.store, 21);
+        enable_deepseek(&repo.store);
+
+        let first_calls = Rc::new(RefCell::new(Vec::<usize>::new()));
+        let first_seen = Rc::new(RefCell::new(Vec::<usize>::new()));
+        let calls = first_calls.clone();
+        let seen = first_seen.clone();
+        let view = organize_with(&repo.store, false, move |_settings, prompt| {
+            let ids: Vec<&str> = prompt
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix("- id: "))
+                .collect();
+            calls.borrow_mut().push(ids.len());
+            seen.borrow_mut()
+                .push(load_organization_file().unwrap().skills.len());
+            Ok(fake_provider_response(prompt))
+        })
+        .unwrap();
+
+        assert_eq!(*first_calls.borrow(), vec![20, 1]);
+        assert_eq!(
+            *first_seen.borrow(),
+            vec![0, 20],
+            "previous batch must be persisted before the next call"
+        );
+        assert_eq!(view.total_skills, 21);
+        assert_eq!(view.analyzed_skills, 21);
+        assert!(view.enabled);
+        assert_eq!(view.estimated_batches, 2);
+
+        let file = load_organization_file().unwrap();
+        assert_eq!(file.skills.len(), 21);
+        assert!(file.updated_at > 0);
+        for i in 1..=21 {
+            let analysis = file
+                .skills
+                .get(&format!("skill-{i:02}"))
+                .expect("every skill must be persisted");
+            assert_eq!(analysis.model, "deepseek-chat");
+            assert!(analysis.analyzed_at > 0);
+            assert_eq!(analysis.category, "文档处理");
+        }
+
+        let second_calls = Rc::new(RefCell::new(Vec::<usize>::new()));
+        let calls = second_calls.clone();
+        let view = organize_with(&repo.store, false, move |_settings, prompt| {
+            calls.borrow_mut().push(1);
+            Ok(fake_provider_response(prompt))
+        })
+        .unwrap();
+        assert!(*second_calls.borrow() == Vec::<usize>::new(), "no batch expected when complete");
+        assert_eq!(view.analyzed_skills, 21);
+
+        let forced_calls = Rc::new(RefCell::new(Vec::<usize>::new()));
+        let calls = forced_calls.clone();
+        organize_with(&repo.store, true, move |_settings, prompt| {
+            let ids: Vec<&str> = prompt
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix("- id: "))
+                .collect();
+            calls.borrow_mut().push(ids.len());
+            Ok(fake_provider_response(prompt))
+        })
+        .unwrap();
+        assert_eq!(*forced_calls.borrow(), vec![20, 1]);
+    }
+
+    #[test]
+    fn organize_with_stops_on_bad_batch_after_saving_previous_batch() {
+        let repo = test_repo();
+        seed_skills(&repo.store, 21);
+        enable_deepseek(&repo.store);
+
+        let call_count = Rc::new(RefCell::new(0usize));
+        let counter = call_count.clone();
+        let result = organize_with(&repo.store, false, move |_settings, prompt| {
+            let mut n = counter.borrow_mut();
+            *n += 1;
+            if *n > 1 {
+                return Ok("this is not valid json".to_string());
+            }
+            Ok(fake_provider_response(prompt))
+        });
+
+        assert!(result.is_err(), "bad second batch must fail the run");
+        assert_eq!(*call_count.borrow(), 2);
+        let file = load_organization_file().unwrap();
+        assert_eq!(
+            file.skills.len(),
+            20,
+            "first batch must remain persisted after the second batch fails"
+        );
+        for i in 1..=20 {
+            assert!(file.skills.contains_key(&format!("skill-{i:02}")));
+        }
+    }
+
+    #[test]
+    fn organize_with_refuses_disabled_settings_without_calling_provider() {
+        let repo = test_repo();
+        seed_skills(&repo.store, 2);
+
+        let calls = Rc::new(RefCell::new(0usize));
+        let counter = calls.clone();
+        let err = organize_with(&repo.store, false, move |_settings, _prompt| {
+            *counter.borrow_mut() += 1;
+            Ok(String::new())
+        })
+        .unwrap_err();
+
+        assert_eq!(*calls.borrow(), 0);
+        assert!(
+            err.message.contains("启用") || err.message.contains("禁用"),
+            "unexpected error: {}",
+            err.message
+        );
+        assert!(load_organization_file().unwrap().skills.is_empty());
+    }
+
+    #[test]
+    fn organization_view_counts_current_skills_and_estimates_work() {
+        let repo = test_repo();
+        seed_skills(&repo.store, 21);
+
+        let empty = organization_view(&repo.store).unwrap();
+        assert_eq!(empty.total_skills, 21);
+        assert_eq!(empty.analyzed_skills, 0);
+        assert_eq!(empty.estimated_batches, 2);
+        assert!(!empty.enabled);
+        assert!(empty.estimated_tokens > 0);
+
+        let expected_chars: usize = (1..=21)
+            .map(|i| format!("技能 {i:02}").chars().count() + format!("用于测试的 AI 技能描述 {i}").chars().count())
+            .sum();
+        assert_eq!(empty.estimated_tokens as usize, (expected_chars + 3) / 4);
+
+        enable_deepseek(&repo.store);
+        let mut file = load_organization_file().unwrap();
+        for i in 1..=21 {
+            file.skills.insert(
+                format!("skill-{i:02}"),
+                crate::core::ai_organization::AiSkillAnalysis {
+                    category: "文档处理".to_string(),
+                    score: 88,
+                    summary: "摘要".to_string(),
+                    reason: "理由".to_string(),
+                    model: "deepseek-chat".to_string(),
+                    analyzed_at: 123,
+                },
+            );
+        }
+        file.skills.insert(
+            "deleted-skill".to_string(),
+            crate::core::ai_organization::AiSkillAnalysis {
+                category: "旧分类".to_string(),
+                score: 50,
+                summary: "已删除技能的摘要".to_string(),
+                reason: "已删除技能的理由".to_string(),
+                model: "deepseek-chat".to_string(),
+                analyzed_at: 1,
+            },
+        );
+        write_organization_file(&file).unwrap();
+
+        let view = organization_view(&repo.store).unwrap();
+        assert!(view.enabled);
+        assert_eq!(view.total_skills, 21);
+        assert_eq!(
+            view.analyzed_skills, 21,
+            "stale ids no longer in the store must not be counted as analyzed"
+        );
+
+        let json = serde_json::to_value(&view).unwrap();
+        for key in [
+            "file",
+            "totalSkills",
+            "analyzedSkills",
+            "estimatedTokens",
+            "estimatedBatches",
+            "enabled",
+        ] {
+            assert!(json.get(key).is_some(), "missing camelCase field {key}: {json}");
+        }
+    }
+
+    #[test]
+    fn organization_view_handles_empty_library() {
+        let repo = test_repo();
+        let view = organization_view(&repo.store).unwrap();
+        assert_eq!(view.total_skills, 0);
+        assert_eq!(view.analyzed_skills, 0);
+        assert_eq!(view.estimated_tokens, 0);
+        assert_eq!(view.estimated_batches, 0);
+        let file: crate::core::ai_organization::AiOrganizationFile = view.file;
+        assert_eq!(file.schema_version, 1);
+    }
+
+    #[test]
+    fn provider_request_does_not_include_secret_in_non_secret_fields() {
+        let mut settings = settings_for("gemini");
+        settings.api_key = "sk-gemini-key-777".to_string();
+        let req = provider_request(&settings, "hi").unwrap();
+        assert!(req.url.contains("key=sk-gemini-key-777"));
+        let anthropic = settings_for("anthropic");
+        let req = provider_request(&anthropic, "hi").unwrap();
+        assert!(!req.body.contains("sk-test-secret"));
+    }
+}
