@@ -788,6 +788,10 @@ struct SkillSummary {
     preset_ids: Vec<String>,
     presets: Vec<String>,
     deployed_to: Vec<String>,
+    /// 整体套件：目录内还嵌着的子技能（如 ckw-design、patent-disclosure-skill）。
+    /// 这些子技能属于套件本身，不单独作为条目出现。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    children: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1446,6 +1450,7 @@ fn list_skills(store: &SkillStore) -> anyhow::Result<Vec<SkillSummary>> {
             .collect();
         deployed_to.sort();
         deployed_to.dedup();
+        let children = bundle_children(Path::new(&skill.central_path));
         items.push(SkillSummary {
             id: skill.id.clone(),
             name: skill.name.clone(),
@@ -1458,6 +1463,7 @@ fn list_skills(store: &SkillStore) -> anyhow::Result<Vec<SkillSummary>> {
             preset_ids,
             presets: preset_names,
             deployed_to,
+            children,
         });
     }
     Ok(items)
@@ -1508,6 +1514,10 @@ fn list_skills_filtered(
                         .unwrap_or_default()
                         .to_lowercase()
                         .contains(needle)
+                    || skill
+                        .children
+                        .iter()
+                        .any(|child| child.to_lowercase().contains(needle))
             })
         })
         .filter(|skill| wanted_tags.iter().all(|tag| skill.tags.contains(tag)))
@@ -2104,6 +2114,71 @@ fn collect_files(root: &Path) -> anyhow::Result<Vec<String>> {
     collect_files_inner(root, root, &mut out)?;
     out.sort();
     Ok(out)
+}
+
+/// `name:` from a SKILL.md frontmatter (first 20 lines are enough); `None` when absent.
+fn skill_md_frontmatter_name(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut lines = text.lines();
+    if lines.next()?.trim() != "---" {
+        return None;
+    }
+    for line in lines.take(40) {
+        let trimmed = line.trim();
+        if trimmed == "---" {
+            break;
+        }
+        if let Some(rest) = trimmed.strip_prefix("name:") {
+            let value = rest.trim().trim_matches('"').trim_matches('\'').trim();
+            if !value.is_empty() {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Sub-skills bundled inside a skill folder: nested `SKILL.md` files at any depth
+/// below the skill's own root. Returned sorted & deduped; empty for normal skills.
+fn bundle_children(root: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    collect_nested_skills(root, root, &mut out);
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn collect_nested_skills(root: &Path, current: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(current) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    paths.sort();
+    for path in paths {
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() {
+            collect_nested_skills(root, &path, out);
+        } else if meta.is_file() {
+            let fname = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            if fname.eq_ignore_ascii_case("SKILL.md") && path.parent() != Some(root) {
+                let name = skill_md_frontmatter_name(&path)
+                    .or_else(|| {
+                        path.parent()
+                            .and_then(|p| p.file_name())
+                            .map(|n| n.to_string_lossy().into_owned())
+                    })
+                    .unwrap_or_default();
+                if !name.is_empty() {
+                    out.push(name);
+                }
+            }
+        }
+    }
 }
 
 fn collect_files_inner(root: &Path, current: &Path, out: &mut Vec<String>) -> anyhow::Result<()> {
@@ -6873,5 +6948,31 @@ mod project_tests {
         let again = deploy_to_project(&fx.store, &repo, &["demo".into()], None, &["test_agent".into()], false).unwrap();
         assert_eq!(again.targets[0].result, "already_deployed");
         assert_eq!(again.changed_pairs, 0);
+    }
+
+    #[test]
+    fn bundle_children_lists_nested_skills_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("ckw-design");
+        fs::create_dir_all(root.join("design-system")).unwrap();
+        fs::create_dir_all(root.join("nested/deep")).unwrap();
+        fs::write(root.join("SKILL.md"), "---\nname: ckw-design\ndescription: entry\n---\n# entry\n")
+            .unwrap();
+        fs::write(
+            root.join("design-system/SKILL.md"),
+            "---\nname: design-system\ndescription: sys\n---\n",
+        )
+        .unwrap();
+        fs::write(root.join("nested/deep/skill.md"), "no frontmatter here").unwrap();
+        fs::write(root.join("README.md"), "not a skill").unwrap();
+
+        let children = bundle_children(&root);
+        assert_eq!(children, vec!["deep".to_string(), "design-system".to_string()]);
+
+        // A plain single skill folder has no children.
+        let plain = dir.path().join("plain");
+        fs::create_dir_all(&plain).unwrap();
+        fs::write(plain.join("SKILL.md"), "---\nname: plain\n---\n").unwrap();
+        assert!(bundle_children(&plain).is_empty());
     }
 }
