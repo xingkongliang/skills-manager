@@ -9,7 +9,7 @@ use app_lib::commands::{
 };
 use app_lib::core::{
     app_state, audit_log::AuditDraft, central_repo, error::AppError, git_backup, git_fetcher,
-    installer, merge, path_guard, repo_lock::RepoLock, scenario_service, skill_metadata,
+    installer, mcp as mcp_core, merge, path_guard, repo_lock::RepoLock, scenario_service, skill_metadata,
     skill_store::SkillStore, skillssh_api, sync_engine, sync_metadata, tool_adapters, tool_service,
     well_known,
 };
@@ -49,6 +49,9 @@ struct Cli {
     /// Use another library folder instead of the configured one
     #[arg(long, global = true)]
     skills_root: Option<PathBuf>,
+    /// MCP catalog JSON (default: `<library>/mcp.servers.json`)
+    #[arg(long, global = true)]
+    mcp_catalog: Option<PathBuf>,
     #[command(subcommand)]
     command: Commands,
 }
@@ -78,6 +81,8 @@ enum Commands {
     /// --skills-root. When the project's folder is gone (`path_exists: false`)
     /// `deploy`, `undeploy` and `import` are refused; `remove` still works.
     Projects(ProjectsArgs),
+    /// MCP servers: unified catalog and per-agent MCP configs
+    Mcp(McpArgs),
 }
 
 #[derive(Args, Debug)]
@@ -133,6 +138,47 @@ enum ToolsCommand {
         /// Project-relative skills folder, e.g. `.hermes/skills`
         #[arg(long)]
         project_path: Option<String>,
+    },
+}
+
+#[derive(Args, Debug)]
+struct McpArgs {
+    #[command(subcommand)]
+    command: McpCommand,
+}
+
+#[derive(Subcommand, Debug)]
+enum McpCommand {
+    /// List catalog servers: transport, summary, description, enabled agents
+    List,
+    /// Show one catalog server (env values and url secrets masked unless --reveal)
+    Show {
+        name: String,
+        #[arg(long)]
+        reveal: bool,
+    },
+    /// Per-agent MCP config status: path, servers present, servers enabled
+    Status {
+        #[arg(long)]
+        agent: Option<String>,
+    },
+    /// Write catalog servers into agent MCP configs (idempotent, backs up first)
+    Apply {
+        #[arg(long = "agent", required = true)]
+        agents: Vec<String>,
+        #[arg(required = true)]
+        names: Vec<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Remove servers from agent MCP configs (Codex native entries get enabled=false)
+    Remove {
+        #[arg(long = "agent", required = true)]
+        agents: Vec<String>,
+        #[arg(required = true)]
+        names: Vec<String>,
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -1146,10 +1192,73 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Commands::Presets(args) => run_presets(args, &store, cli.json),
         Commands::Git(args) => run_git(args, &store, cli.skills_root.is_some(), cli.json),
         Commands::Projects(args) => run_projects(args, &store, cli.json),
+        Commands::Mcp(args) => run_mcp(args, cli.json, cli.mcp_catalog.as_deref()),
     }
 }
 
 // ── repo ──────────────────────────────────────────────────────────────────
+
+fn run_mcp(args: McpArgs, json: bool, catalog_override: Option<&Path>) -> anyhow::Result<()> {
+    let base_dir = central_repo::base_dir();
+    let catalog_path = mcp_core::catalog_path(&base_dir, catalog_override);
+    match args.command {
+        McpCommand::List => {
+            let catalog = mcp_core::load_catalog(&catalog_path)?;
+            print_json(&mcp_core::list_payload(&catalog), json);
+        }
+        McpCommand::Show { name, reveal } => {
+            let catalog = mcp_core::load_catalog(&catalog_path)?;
+            print_json(&mcp_core::show_payload(&catalog, &name, reveal)?, json);
+        }
+        McpCommand::Status { agent } => {
+            let catalog = mcp_core::load_catalog(&catalog_path).unwrap_or_default();
+            print_json(&mcp_core::status_payload(&catalog, agent.as_deref())?, json);
+        }
+        McpCommand::Apply {
+            agents,
+            names,
+            dry_run,
+        } => {
+            let catalog = mcp_core::load_catalog(&catalog_path)?;
+            let mut results = Vec::new();
+            for agent in &agents {
+                results.push(mcp_core::apply(&base_dir, &catalog, agent, &names, dry_run)?);
+            }
+            print_json(
+                &serde_json::json!({
+                    "ok": true,
+                    "action": "apply",
+                    "dry_run": dry_run,
+                    "agents": agents,
+                    "results": results,
+                }),
+                json,
+            );
+        }
+        McpCommand::Remove {
+            agents,
+            names,
+            dry_run,
+        } => {
+            let catalog = mcp_core::load_catalog(&catalog_path).unwrap_or_default();
+            let mut results = Vec::new();
+            for agent in &agents {
+                results.push(mcp_core::remove(&base_dir, &catalog, agent, &names, dry_run)?);
+            }
+            print_json(
+                &serde_json::json!({
+                    "ok": true,
+                    "action": "remove",
+                    "dry_run": dry_run,
+                    "agents": agents,
+                    "results": results,
+                }),
+                json,
+            );
+        }
+    }
+    Ok(())
+}
 
 fn run_repo(args: RepoArgs, store: &SkillStore, json: bool) -> anyhow::Result<()> {
     match args.command {
