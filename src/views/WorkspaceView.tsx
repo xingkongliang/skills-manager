@@ -280,7 +280,7 @@ export function WorkspaceView() {
   const localSkills = useMemo(() => scannedSkills.filter((s) => !s.shared_from), [scannedSkills]);
   const sharedSkills = useMemo(() => scannedSkills.filter((s) => !!s.shared_from), [scannedSkills]);
   /** "all", "own", or one of the folders the agent also reads. */
-  const [sourceFilter, setSourceFilter] = useState("all");
+  const [pickedSource, setSourceFilter] = useState("all");
   const [localSkillsLoading, setLocalSkillsLoading] = useState(false);
   const [localActionKey, setLocalActionKey] = useState<string | null>(null);
   const [localDetailSkill, setLocalDetailSkill] = useState<ProjectSkill | null>(null);
@@ -443,23 +443,27 @@ export function WorkspaceView() {
 
   const allLocalTags = useMemo(() => {
     const tags = new Set<string>();
-    for (const skill of localSkills) {
+    for (const skill of scannedSkills) {
       for (const tag of skill.tags) {
         if (tag.trim()) tags.add(tag);
       }
     }
     return Array.from(tags).sort((a, b) => a.localeCompare(b));
-  }, [localSkills]);
+  }, [scannedSkills]);
 
   // Prune tag filters whose pill disappeared (e.g. its last skill was deleted),
   // otherwise a stale filter silently hides everything. An empty list is also
   // what a failed load and the overview leave behind (`setScannedSkills([])`), and
   // that says nothing about which tags are valid — wait for a real list.
   useEffect(() => {
-    if (localSkills.length === 0) return;
-    const hasUntagged = localSkills.some((skill) => skill.tags.length === 0);
+    if (scannedSkills.length === 0) return;
+    const hasUntagged = scannedSkills.some((skill) => skill.tags.length === 0);
     setTagFilters((prev) => pruneStaleTagFilters(prev, allLocalTags, hasUntagged));
-  }, [allLocalTags, localSkills]);
+  }, [allLocalTags, scannedSkills]);
+
+  // A folder the agent no longer reads has no pill left to switch it off.
+  const sourceFilter =
+    pickedSource === "own" || currentTool?.also_reads.includes(pickedSource) ? pickedSource : "all";
 
   const [visibleLocalSkills, visibleSharedSkills] = useMemo(() => {
     const q = normalizeSkillSearch(search);
@@ -492,7 +496,9 @@ export function WorkspaceView() {
           a.name.localeCompare(b.name)
         );
       });
-    return [visible(localSkills), visible(sharedSkills)];
+    // The read-only cards do not show a sync status, so they go by name alone.
+    const shared = visible(sharedSkills).sort((a, b) => a.name.localeCompare(b.name));
+    return [visible(localSkills), shared];
   }, [localSkills, sharedSkills, search, sourceFilter, tagFilters]);
 
   // Several agents can own one folder (Cline, Warp and a custom agent all use
@@ -543,7 +549,7 @@ export function WorkspaceView() {
     filtered: visibleLocalSkills,
     getKey: localSkillKey,
     isItemActive: () => true,
-    filterSignal: JSON.stringify([search, [...tagFilters].sort()]),
+    filterSignal: JSON.stringify([search, [...tagFilters].sort(), sourceFilter]),
     scopeSignal: agentKey ?? "",
     escapeEnabled: !batchUnsyncConfirm && !batchDeleteConfirm,
   });
@@ -981,7 +987,8 @@ export function WorkspaceView() {
                     key={dir}
                     type="button"
                     onClick={() => openOwner(dir)}
-                    className="ml-1.5 inline-flex items-center gap-1 rounded-full bg-surface-hover px-2 py-0.5 align-middle text-[12px] text-muted hover:text-secondary"
+                    disabled={!owner}
+                    className="ml-1.5 inline-flex items-center gap-1 rounded-full bg-surface-hover px-2 py-0.5 align-middle text-[12px] text-muted enabled:hover:text-secondary"
                     title={owner
                       ? t("globalWorkspace.localSkills.externalDirOwnerTooltip", { agent: currentTool.display_name, owner: owner.display_name })
                       : t("globalWorkspace.localSkills.externalDirTooltip", { agent: currentTool.display_name })}
@@ -1083,7 +1090,7 @@ export function WorkspaceView() {
             >
               {t("mySkills.tags.allTags")}
             </button>
-            {localSkills.some((s) => s.tags.length === 0) && (() => {
+            {scannedSkills.some((s) => s.tags.length === 0) && (() => {
               const isActive = tagFilters.has(UNTAGGED_FILTER);
               return (
                 <button
@@ -1190,7 +1197,7 @@ export function WorkspaceView() {
         <div className="flex min-h-[260px] flex-col items-center justify-center px-4 text-center">
           <Globe className="mb-4 h-12 w-12 text-faint" />
           <h3 className="mb-1.5 text-[14px] font-semibold text-tertiary">
-            {localSkills.length === 0
+            {scannedSkills.length === 0
               ? t("globalWorkspace.localSkills.empty")
               : t("mySkills.noMatch")}
           </h3>
@@ -1292,7 +1299,7 @@ export function WorkspaceView() {
                     icon: <Link2 className="h-3 w-3" />,
                   },
                 ]}
-                className="border-dashed"
+                className={cn("border-dashed", !owner && "cursor-default")}
                 status={{
                   label: owner
                     ? t("globalWorkspace.localSkills.readOnlyOpen", { owner: owner.display_name })

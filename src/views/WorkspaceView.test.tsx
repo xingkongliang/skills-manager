@@ -14,10 +14,11 @@ const mocks = vi.hoisted(() => ({
     i18n: { language: "en" },
   },
   navigate: () => {},
+  params: {} as { agentKey?: string },
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("react-i18next", () => ({ useTranslation: () => mocks.i18n }));
-vi.mock("react-router-dom", () => ({ useParams: () => ({}), useNavigate: () => mocks.navigate }));
+vi.mock("react-router-dom", () => ({ useParams: () => mocks.params, useNavigate: () => mocks.navigate }));
 vi.mock("../context/AppContext", () => ({ useApp: () => app, useOptionalApp: () => app }));
 
 const app = {
@@ -34,7 +35,7 @@ const skill = (name: string, shared_from?: string) => ({
   tags: [], in_center: false, sync_status: "project_only", center_skill_id: null, shared_from,
 }) as unknown as ProjectSkill;
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); mocks.params = {}; app.tools[0].also_reads = ["/shared"]; });
 
 it("counts only an agent's own skills on the overview", async () => {
   const scanned = [skill("own"), ...["a", "b", "c"].map((name) => skill(name, "/shared"))];
@@ -46,4 +47,49 @@ it("counts only an agent's own skills on the overview", async () => {
   const node = mount(<WorkspaceView />);
   await act(async () => {});
   expect(node.textContent).toContain("globalWorkspace.skillCount:1");
+});
+
+async function openAgent(scanned: ProjectSkill[]) {
+  mocks.params = { agentKey: "codex" };
+  mocks.invoke.mockImplementation(async (cmd: string) =>
+    cmd === "get_global_local_skills" ? scanned : []
+  );
+  const node = mount(<WorkspaceView />);
+  await act(async () => {});
+  const click = (text: string) => act(async () => {
+    [...node.querySelectorAll("button")].find((b) => b.textContent!.trim().startsWith(text))!.click();
+  });
+  const cards = () => [...node.querySelectorAll("h3")].map((h) => h.textContent);
+  return { node, click, cards };
+}
+
+it("offers the tags of skills in the folders an agent also reads", async () => {
+  const { click, cards } = await openAgent([skill("own"), { ...skill("shared", "/shared"), tags: ["writing"] }]);
+  await click("writing");
+  expect(cards()).toEqual(["shared"]);
+});
+
+it("says nothing matched, not that the agent has no skills, when a search hides the shared ones", async () => {
+  const { node, click } = await openAgent([skill("shared", "/shared")]);
+  await click("globalWorkspace.localSkills.sourceOwn");
+  expect(node.textContent).toContain("mySkills.noMatch");
+  expect(node.textContent).not.toContain("globalWorkspace.localSkills.empty");
+});
+
+it("drops the selection of skills that a source filter hides", async () => {
+  const { node, click } = await openAgent([skill("own"), skill("shared", "/shared")]);
+  await click("globalWorkspace.selectMode");
+  await click("globalWorkspace.selectAll");
+  expect(node.textContent).toContain("globalWorkspace.selectedCount:1");
+  await click("/shared 1");
+  expect(node.textContent).not.toContain("globalWorkspace.selectedCount:1");
+});
+
+it("shows everything again when the picked folder is no longer read", async () => {
+  const { click, cards } = await openAgent([skill("own"), skill("shared", "/shared")]);
+  await click("/shared 1");
+  expect(cards()).toEqual(["shared"]);
+  app.tools[0].also_reads = [];
+  await click("globalWorkspace.selectMode");
+  expect(cards()).toContain("own");
 });
