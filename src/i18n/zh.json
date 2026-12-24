@@ -635,6 +635,8 @@
     "reanalyze": "重新分析",
     "analyzing": "AI 分析中…",
     "analyzeFailed": "分析失败",
+    "taskRunningHint": "AI 正在后台分析，已完成 {{percent}}%，切换页面不会中断。",
+    "openTask": "查看任务",
     "unclassified": "未分类",
     "unscored": "未评分",
     "pending": "待分析",

@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Loader2, Sparkles } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { Link } from "react-router-dom";
+import { useAiTask } from "../context/AiTaskContext";
 import { getErrorMessage } from "../lib/error";
 import { groupSkillsByAi, UNCLASSIFIED_KEY, usableScore } from "../lib/aiOrganization";
 import * as api from "../lib/tauri";
@@ -38,14 +40,17 @@ export function AiSkillGroups({
   const [loadFailed, setLoadFailed] = useState(false);
   const [loadDetail, setLoadDetail] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
-  const [analyzing, setAnalyzing] = useState(false);
-  const [analyzeFailed, setAnalyzeFailed] = useState(false);
-  const [analyzeDetail, setAnalyzeDetail] = useState("");
+  const { task, start, actionError } = useAiTask();
+  const running = task?.status === "running";
   const baseId = useId();
   const loadSeq = useRef(0);
-  const analyzeSeq = useRef(0);
   const mountedRef = useRef(false);
-  const analyzingRef = useRef(false);
+  const startPendingRef = useRef(false);
+  const terminalKey =
+    task && task.status !== "running" && task.finishedAt != null
+      ? `${task.taskId ?? ""}:${task.finishedAt}`
+      : null;
+  const handledTerminalRef = useRef<string | null>(terminalKey);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -85,28 +90,14 @@ export function AiSkillGroups({
     setReloadKey((key) => key + 1);
   }
 
-  async function handleAnalyze(force: boolean) {
-    if (analyzingRef.current || !mountedRef.current) return;
-    analyzingRef.current = true;
-    const seq = ++analyzeSeq.current;
-    setAnalyzing(true);
-    setAnalyzeFailed(false);
-    setAnalyzeDetail("");
-    try {
-      const result = await api.organizeSkills(force);
-      if (!mountedRef.current || seq !== analyzeSeq.current) return;
-      setView(result);
-    } catch (error: unknown) {
-      if (!mountedRef.current || seq !== analyzeSeq.current) return;
-      setAnalyzeFailed(true);
-      setAnalyzeDetail(getErrorMessage(error, ""));
-    } finally {
-      if (seq === analyzeSeq.current) {
-        analyzingRef.current = false;
-        if (mountedRef.current) setAnalyzing(false);
-      }
-    }
-  }
+  useEffect(() => {
+    if (!terminalKey || handledTerminalRef.current === terminalKey) return;
+    handledTerminalRef.current = terminalKey;
+    // A task reaching a terminal state is an external signal to re-read the
+    // analysis file; this runs once per terminal snapshot.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setReloadKey((k) => k + 1);
+  }, [terminalKey]);
 
   if (loading && !view) {
     return (
@@ -149,7 +140,14 @@ export function AiSkillGroups({
   const mode = analyzeModeFor(view);
   const analyzeLabel =
     mode === "start" ? t("ai.start") : mode === "continue" ? t("ai.continue") : t("ai.reanalyze");
-  const analyzeFailedLabel = t("ai.analyzeFailed");
+  const errorText = actionError ?? (task?.status === "failed" ? task.error : null);
+  function handleAnalyze(force: boolean) {
+    if (!view || running || !mode || startPendingRef.current) return;
+    startPendingRef.current = true;
+    void start(force).finally(() => {
+      startPendingRef.current = false;
+    });
+  }
 
   return (
     <div className="flex flex-col gap-4 pb-8">
@@ -166,21 +164,31 @@ export function AiSkillGroups({
         {mode && (
           <button
             type="button"
-            onClick={() => {
-              void handleAnalyze(mode === "reanalyze");
-            }}
-            disabled={analyzing}
+            onClick={() => handleAnalyze(mode === "reanalyze")}
+            disabled={running}
             className="app-button-primary"
           >
-            {analyzing ? (
+            {running ? (
               <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
               <Sparkles className="h-4 w-4" />
             )}
-            {analyzing ? t("ai.analyzing") : analyzeLabel}
+            {running ? t("ai.analyzing") : analyzeLabel}
           </button>
         )}
       </div>
+
+      {running && task && (
+        <div className="flex flex-wrap items-center gap-2 text-[12px] text-muted">
+          <span>{t("ai.taskRunningHint", { percent: task.percent })}</span>
+          <Link
+            to="/tasks"
+            className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
+          >
+            {t("ai.openTask")}
+          </Link>
+        </div>
+      )}
 
       {!view.enabled && (
         <div className="app-panel px-4 py-3 text-[13px] text-muted">{t("ai.disabledHint")}</div>
@@ -190,10 +198,9 @@ export function AiSkillGroups({
         <div className="app-panel px-4 py-3 text-[13px] text-muted">{t("ai.empty")}</div>
       )}
 
-      {analyzeFailed && (
+      {errorText && (
         <div role="alert" className={alertClass}>
-          {analyzeFailedLabel}
-          {analyzeDetail && analyzeDetail !== analyzeFailedLabel ? `：${analyzeDetail}` : ""}
+          {errorText}
         </div>
       )}
 

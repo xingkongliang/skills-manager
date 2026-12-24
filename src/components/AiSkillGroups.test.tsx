@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, mount } from "../test-utils/mount";
 import * as api from "../lib/tauri";
@@ -7,9 +7,16 @@ import type {
   AiOrganizationFile,
   AiOrganizationView,
   AiSkillAnalysis,
+  AiTaskSnapshot,
   ManagedSkill,
 } from "../lib/tauri";
 import { AiSkillGroups } from "./AiSkillGroups";
+
+const taskMock = vi.hoisted(() => ({
+  task: null as AiTaskSnapshot | null,
+  actionError: null as string | null,
+  start: vi.fn(),
+}));
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -20,6 +27,7 @@ vi.mock("react-i18next", () => ({
         "ai.analyzed": "已分析 {{count}}",
         "ai.tokens": "估算 {{count}} tokens",
         "ai.batches": "{{count}} 个批次",
+        "ai.taskRunningHint": "后台运行中 {{percent}}%",
       };
       const template = formats[key] ?? key;
       if (!opts) return template;
@@ -28,10 +36,47 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 
+vi.mock("react-router-dom", () => ({
+  Link: ({ to, children, ...rest }: { to: string; children?: ReactNode }) => (
+    <a href={to} {...rest}>
+      {children}
+    </a>
+  ),
+}));
+
+vi.mock("../context/AiTaskContext", () => ({
+  useAiTask: () => ({
+    task: taskMock.task,
+    actionError: taskMock.actionError,
+    start: taskMock.start,
+    cancel: vi.fn(),
+    refresh: vi.fn(),
+    loading: false,
+  }),
+}));
+
 vi.mock("../lib/tauri", () => ({
   getAiOrganization: vi.fn(),
-  organizeSkills: vi.fn(),
 }));
+
+function idleSnapshot(overrides: Partial<AiTaskSnapshot> = {}): AiTaskSnapshot {
+  return {
+    taskId: null,
+    status: "idle",
+    cancelRequested: false,
+    totalSkills: 0,
+    analyzedSkills: 0,
+    totalItems: 0,
+    processedItems: 0,
+    totalBatches: 0,
+    completedBatches: 0,
+    percent: 0,
+    startedAt: null,
+    finishedAt: null,
+    error: null,
+    ...overrides,
+  };
+}
 
 function skill(id: string, name = id): ManagedSkill {
   return {
@@ -124,6 +169,9 @@ async function renderGroups(skills: ManagedSkill[], onOpenSkill = vi.fn()) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  taskMock.task = idleSnapshot();
+  taskMock.actionError = null;
+  taskMock.start.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -132,7 +180,7 @@ afterEach(() => {
 });
 
 describe("AiSkillGroups", () => {
-  it("starts_analysis_and_renders_groups_after_organize", async () => {
+  it("starts_analysis_and_renders_groups_after_terminal_task", async () => {
     const initial = view({ totalSkills: 2, analyzedSkills: 0, estimatedTokens: 240, estimatedBatches: 1 });
     const organized = view({
       file: organizationFile({
@@ -145,7 +193,6 @@ describe("AiSkillGroups", () => {
       estimatedBatches: 1,
     });
     vi.mocked(api.getAiOrganization).mockResolvedValue(initial);
-    vi.mocked(api.organizeSkills).mockResolvedValue(organized);
 
     const node = await renderGroups([skill("a", "Alpha"), skill("b", "Beta")]);
 
@@ -160,9 +207,27 @@ describe("AiSkillGroups", () => {
     await act(async () => {
       button(node, "ai.start").click();
     });
+    expect(taskMock.start).toHaveBeenCalledTimes(1);
+    expect(taskMock.start).toHaveBeenCalledWith(false);
 
-    expect(api.organizeSkills).toHaveBeenCalledTimes(1);
-    expect(api.organizeSkills).toHaveBeenCalledWith(false);
+    // The task runs in the background and then completes; its terminal
+    // snapshot makes the page re-read the newly saved analysis.
+    vi.mocked(api.getAiOrganization).mockResolvedValue(organized);
+    taskMock.task = idleSnapshot({
+      taskId: "task-1",
+      status: "completed",
+      totalItems: 2,
+      processedItems: 2,
+      percent: 100,
+      finishedAt: 2_000,
+    });
+    await act(async () => {
+      mount(<AiSkillGroups skills={[skill("a", "Alpha"), skill("b", "Beta")]} onOpenSkill={vi.fn()} />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(api.getAiOrganization).toHaveBeenCalledTimes(2);
     expect(node.textContent).toContain("Writing");
     expect(node.textContent).toContain("Alpha");
     expect(node.textContent).toContain("Beta");
@@ -185,12 +250,12 @@ describe("AiSkillGroups", () => {
     expect(hasButton(node, "ai.start")).toBe(false);
     expect(hasButton(node, "ai.continue")).toBe(false);
     expect(hasButton(node, "ai.reanalyze")).toBe(false);
-    expect(api.organizeSkills).not.toHaveBeenCalled();
+    expect(taskMock.start).not.toHaveBeenCalled();
     expect(node.textContent).toContain("ai.unclassified");
     expect(node.textContent).toContain("ai.pending");
   });
 
-  it("keeps_old_view_and_shows_error_when_analysis_fails", async () => {
+  it("keeps_old_view_and_shows_action_error_when_start_fails", async () => {
     vi.mocked(api.getAiOrganization).mockResolvedValue(
       view({
         file: organizationFile({ a: analysis("Writing", 90, "旧摘要", "旧理由") }),
@@ -198,7 +263,7 @@ describe("AiSkillGroups", () => {
         analyzedSkills: 1,
       }),
     );
-    vi.mocked(api.organizeSkills).mockRejectedValue(new Error("network down"));
+    taskMock.actionError = "已有 AI 分析任务正在运行";
 
     const node = await renderGroups([skill("a", "Alpha"), skill("b", "Beta")]);
     expect(node.textContent).toContain("旧摘要");
@@ -207,9 +272,10 @@ describe("AiSkillGroups", () => {
       button(node, "ai.continue").click();
     });
 
-    expect(api.organizeSkills).toHaveBeenCalledWith(false);
-    expect(node.textContent).toContain("ai.analyzeFailed");
-    expect(node.textContent).toContain("network down");
+    expect(taskMock.start).toHaveBeenCalledWith(false);
+    expect(node.querySelectorAll('[role="alert"]')).toHaveLength(1);
+    expect(node.textContent).toContain("已有 AI 分析任务正在运行");
+    expect(node.textContent).not.toContain("ai.analyzeFailed");
     expect(node.textContent).toContain("Writing");
     expect(node.textContent).toContain("旧摘要");
     expect(node.textContent).toContain("旧理由");
@@ -217,34 +283,77 @@ describe("AiSkillGroups", () => {
     expect(button(node, "ai.continue").disabled).toBe(false);
   });
 
-  it("clears_the_analysis_error_after_a_successful_retry", async () => {
+  it("shows_failed_task_error_and_prefers_action_error", async () => {
+    vi.mocked(api.getAiOrganization).mockResolvedValue(view({ totalSkills: 2, analyzedSkills: 0 }));
+    taskMock.task = idleSnapshot({
+      taskId: "task-failed",
+      status: "failed",
+      totalItems: 2,
+      processedItems: 0,
+      percent: 0,
+      finishedAt: 2_000,
+      error: "provider timeout",
+    });
+
+    const node = await renderGroups([skill("a", "Alpha"), skill("b", "Beta")]);
+    expect(node.querySelectorAll('[role="alert"]')).toHaveLength(1);
+    expect(node.textContent).toContain("provider timeout");
+
+    taskMock.actionError = "已有 AI 分析任务正在运行";
+    mount(<AiSkillGroups skills={[skill("a", "Alpha"), skill("b", "Beta")]} onOpenSkill={vi.fn()} />);
+    expect(node.querySelectorAll('[role="alert"]')).toHaveLength(1);
+    expect(node.textContent).toContain("已有 AI 分析任务正在运行");
+    expect(node.textContent).not.toContain("provider timeout");
+
+    expect(button(node, "ai.start").disabled).toBe(false);
+    await act(async () => {
+      button(node, "ai.start").click();
+    });
+    expect(taskMock.start).toHaveBeenCalledWith(false);
+  });
+
+  it("clears_the_action_error_after_a_successful_retry", async () => {
     vi.mocked(api.getAiOrganization).mockResolvedValue(
       view({ totalSkills: 2, analyzedSkills: 0 }),
     );
-    vi.mocked(api.organizeSkills)
-      .mockRejectedValueOnce(new Error("timeout"))
-      .mockResolvedValueOnce(
-        view({
-          file: organizationFile({ a: analysis("Writing", 90, "新摘要", "新理由") }),
-          totalSkills: 2,
-          analyzedSkills: 2,
-        }),
-      );
+    taskMock.actionError = "timeout";
 
     const node = await renderGroups([skill("a", "Alpha"), skill("b", "Beta")]);
     await act(async () => {
       button(node, "ai.start").click();
     });
-    expect(node.textContent).toContain("ai.analyzeFailed");
     expect(node.textContent).toContain("timeout");
 
+    taskMock.actionError = null;
+    taskMock.task = idleSnapshot({
+      taskId: "task-1",
+      status: "failed",
+      totalItems: 2,
+      processedItems: 1,
+      percent: 50,
+      finishedAt: 2_000,
+      error: "partial",
+    });
+    vi.mocked(api.getAiOrganization).mockResolvedValue(
+      view({
+        file: organizationFile({ a: analysis("Writing", 90, "新摘要", "新理由") }),
+        totalSkills: 2,
+        analyzedSkills: 1,
+      }),
+    );
     await act(async () => {
-      button(node, "ai.start").click();
+      mount(<AiSkillGroups skills={[skill("a", "Alpha"), skill("b", "Beta")]} onOpenSkill={vi.fn()} />);
+      await Promise.resolve();
+      await Promise.resolve();
     });
 
-    expect(api.organizeSkills).toHaveBeenCalledTimes(2);
-    expect(node.textContent).not.toContain("ai.analyzeFailed");
+    expect(taskMock.start).toHaveBeenCalledTimes(1);
     expect(node.textContent).not.toContain("timeout");
+    await act(async () => {
+      button(node, "ai.continue").click();
+    });
+    expect(taskMock.start).toHaveBeenCalledTimes(2);
+    expect(taskMock.start).toHaveBeenLastCalledWith(false);
     expect(node.textContent).toContain("新摘要");
   });
 
@@ -276,16 +385,13 @@ describe("AiSkillGroups", () => {
     vi.mocked(api.getAiOrganization).mockResolvedValue(
       view({ totalSkills: total, analyzedSkills: analyzed }),
     );
-    vi.mocked(api.organizeSkills).mockResolvedValue(
-      view({ totalSkills: total, analyzedSkills: total }),
-    );
 
     const node = await renderGroups([skill("a", "Alpha"), skill("b", "Beta")]);
     await act(async () => {
       button(node, label).click();
     });
 
-    expect(api.organizeSkills).toHaveBeenCalledWith(force);
+    expect(taskMock.start).toHaveBeenCalledWith(force);
   });
 
   it("shows_empty_hint_without_analyze_button_when_no_skills", async () => {
@@ -299,47 +405,63 @@ describe("AiSkillGroups", () => {
     expect(hasButton(node, "ai.reanalyze")).toBe(false);
   });
 
-  it("disables_the_button_and_shows_analyzing_while_running", async () => {
+  it("disables_the_button_and_shows_progress_with_task_link_while_running", async () => {
     vi.mocked(api.getAiOrganization).mockResolvedValue(
       view({ totalSkills: 1, analyzedSkills: 0 }),
     );
-    let resolve!: (value: AiOrganizationView) => void;
-    vi.mocked(api.organizeSkills).mockImplementation(
-      () => new Promise<AiOrganizationView>((res) => { resolve = res; }),
-    );
+    taskMock.task = idleSnapshot({
+      taskId: "task-1",
+      status: "running",
+      totalItems: 1,
+      processedItems: 0,
+      percent: 40,
+      startedAt: 1_000,
+    });
 
     const node = await renderGroups([skill("a", "Alpha")]);
-    act(() => {
-      button(node, "ai.start").click();
-    });
 
     const running = button(node, "ai.analyzing");
     expect(running.disabled).toBe(true);
+    expect(node.textContent).toContain("后台运行中 40%");
+    const link = node.querySelector<HTMLAnchorElement>('a[href="/tasks"]');
+    expect(link).toBeTruthy();
+    expect(link?.textContent).toBe("ai.openTask");
 
     await act(async () => {
-      resolve(
-        view({
-          file: organizationFile({ a: analysis("Writing", 91, "摘要内容", "理由内容") }),
-          totalSkills: 1,
-          analyzedSkills: 1,
-        }),
-      );
+      running.click();
     });
+    expect(taskMock.start).not.toHaveBeenCalled();
 
-    expect(button(node, "ai.reanalyze").disabled).toBe(false);
-    expect(node.textContent).toContain("Writing");
-  });
-
-  it("ignores_a_second_start_click_before_the_button_rerenders_as_disabled", async () => {
+    taskMock.task = idleSnapshot({
+      taskId: "task-1",
+      status: "completed",
+      totalItems: 1,
+      processedItems: 1,
+      percent: 100,
+      startedAt: 1_000,
+      finishedAt: 2_000,
+    });
     vi.mocked(api.getAiOrganization).mockResolvedValue(
-      view({ totalSkills: 1, analyzedSkills: 0 }),
-    );
-    vi.mocked(api.organizeSkills).mockResolvedValue(
       view({
         file: organizationFile({ a: analysis("Writing", 91, "摘要内容", "理由内容") }),
         totalSkills: 1,
         analyzedSkills: 1,
       }),
+    );
+    await act(async () => {
+      mount(<AiSkillGroups skills={[skill("a", "Alpha")]} onOpenSkill={vi.fn()} />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(button(node, "ai.reanalyze").disabled).toBe(false);
+    expect(node.textContent).toContain("Writing");
+    expect(node.textContent).toContain("摘要内容");
+  });
+
+  it("ignores_a_second_start_click_before_the_button_rerenders_as_disabled", async () => {
+    vi.mocked(api.getAiOrganization).mockResolvedValue(
+      view({ totalSkills: 1, analyzedSkills: 0 }),
     );
 
     const node = await renderGroups([skill("a", "Alpha")]);
@@ -349,65 +471,73 @@ describe("AiSkillGroups", () => {
       start.click();
     });
 
-    expect(api.organizeSkills).toHaveBeenCalledTimes(1);
-    await act(async () => {});
+    expect(taskMock.start).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes_analysis_when_a_running_task_fails", async () => {
+    vi.mocked(api.getAiOrganization).mockResolvedValue(view({ totalSkills: 2, analyzedSkills: 0 }));
+    taskMock.task = idleSnapshot({
+      taskId: "task-1",
+      status: "running",
+      totalItems: 2,
+      processedItems: 0,
+      percent: 0,
+      startedAt: 1_000,
+    });
+
+    const node = await renderGroups([skill("a", "Alpha"), skill("b", "Beta")]);
+    expect(api.getAiOrganization).toHaveBeenCalledTimes(1);
+
+    taskMock.task = idleSnapshot({
+      taskId: "task-1",
+      status: "failed",
+      totalItems: 2,
+      processedItems: 1,
+      percent: 50,
+      startedAt: 1_000,
+      finishedAt: 2_000,
+      error: "provider timeout",
+    });
+    vi.mocked(api.getAiOrganization).mockResolvedValue(
+      view({
+        file: organizationFile({ a: analysis("Writing", 90, "部分摘要", "部分理由") }),
+        totalSkills: 2,
+        analyzedSkills: 1,
+      }),
+    );
+    await act(async () => {
+      mount(<AiSkillGroups skills={[skill("a", "Alpha"), skill("b", "Beta")]} onOpenSkill={vi.fn()} />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(api.getAiOrganization).toHaveBeenCalledTimes(2);
+    expect(node.textContent).toContain("部分摘要");
+    expect(node.textContent).toContain("provider timeout");
+    expect(button(node, "ai.continue").disabled).toBe(false);
+  });
+
+  it("does_not_refetch_when_mounted_with_an_already_terminal_task", async () => {
+    vi.mocked(api.getAiOrganization).mockResolvedValue(
+      view({ totalSkills: 1, analyzedSkills: 1, file: organizationFile({ a: analysis("Writing", 90) }) }),
+    );
+    taskMock.task = idleSnapshot({
+      taskId: "task-old",
+      status: "completed",
+      totalItems: 1,
+      processedItems: 1,
+      percent: 100,
+      startedAt: 1_000,
+      finishedAt: 2_000,
+    });
+
+    const node = await renderGroups([skill("a", "Alpha")]);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(api.getAiOrganization).toHaveBeenCalledTimes(1);
     expect(node.textContent).toContain("Writing");
-  });
-
-  it("ignores_a_pending_analysis_that_resolves_after_unmount", async () => {
-    vi.mocked(api.getAiOrganization).mockResolvedValue(
-      view({ totalSkills: 1, analyzedSkills: 0 }),
-    );
-    let resolve!: (value: AiOrganizationView) => void;
-    vi.mocked(api.organizeSkills).mockImplementation(
-      () => new Promise<AiOrganizationView>((res) => { resolve = res; }),
-    );
-
-    const node = await renderGroups([skill("a", "Alpha")]);
-    act(() => {
-      button(node, "ai.start").click();
-    });
-    expect(node.textContent).toContain("ai.analyzing");
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    cleanup();
-
-    await act(async () => {
-      resolve(
-        view({
-          file: organizationFile({ a: analysis("Writing", 91, "迟到摘要", "迟到理由") }),
-          totalSkills: 1,
-          analyzedSkills: 1,
-        }),
-      );
-    });
-
-    expect(node.textContent).not.toContain("迟到摘要");
-    expect(errorSpy).not.toHaveBeenCalled();
-  });
-
-  it("ignores_a_pending_analysis_that_rejects_after_unmount", async () => {
-    vi.mocked(api.getAiOrganization).mockResolvedValue(
-      view({ totalSkills: 1, analyzedSkills: 0 }),
-    );
-    let reject!: (reason: unknown) => void;
-    vi.mocked(api.organizeSkills).mockImplementation(
-      () => new Promise<AiOrganizationView>((_res, rej) => { reject = rej; }),
-    );
-
-    const node = await renderGroups([skill("a", "Alpha")]);
-    act(() => {
-      button(node, "ai.start").click();
-    });
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    cleanup();
-
-    await act(async () => {
-      reject(new Error("late failure"));
-    });
-
-    expect(node.textContent).not.toContain("ai.analyzeFailed");
-    expect(node.textContent).not.toContain("late failure");
-    expect(errorSpy).not.toHaveBeenCalled();
   });
 
   it("ignores_a_pending_load_that_resolves_after_unmount", async () => {

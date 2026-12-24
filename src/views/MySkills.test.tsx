@@ -2,15 +2,36 @@
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mount, cleanup } from "../test-utils/mount";
-import type { AiOrganizationView, ManagedSkill, Preset } from "../lib/tauri";
+import type { AiOrganizationView, AiTaskSnapshot, ManagedSkill, Preset } from "../lib/tauri";
 import { MySkills } from "./MySkills";
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn(), openDetail: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  openDetail: vi.fn(),
+  location: { pathname: "/my-skills", search: "" },
+  start: vi.fn(),
+  task: null as AiTaskSnapshot | null,
+}));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock("react-router-dom", () => ({ useNavigate: () => vi.fn() }));
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+vi.mock("react-router-dom", () => ({
+  useNavigate: () => vi.fn(),
+  useLocation: () => mocks.location,
+}));
 vi.mock("../components/SkillDetailPanel", () => ({ SkillDetailPanel: () => null }));
 vi.mock("../context/AppContext", () => ({ useApp: () => app }));
+vi.mock("../context/AiTaskContext", () => ({
+  useAiTask: () => ({
+    task: mocks.task,
+    actionError: null,
+    start: mocks.start,
+    cancel: vi.fn(),
+    refresh: vi.fn(),
+    loading: false,
+  }),
+}));
 
 const skills: ManagedSkill[] = ["alpha", "beta"].map((id) => ({
   id, name: id, description: id, source_type: "git", source_ref: "https://example.com/skills",
@@ -30,6 +51,10 @@ const app = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.location.pathname = "/my-skills";
+  mocks.location.search = "";
+  mocks.task = null;
+  mocks.start.mockResolvedValue(undefined);
   mocks.invoke.mockImplementation(async (cmd: string) => {
     if (cmd === "get_settings" || cmd === "git_backup_status") return null;
     return [];
@@ -238,7 +263,7 @@ describe("AI grouping", () => {
   function mockAiView() {
     mocks.invoke.mockImplementation(async (cmd: string) => {
       if (cmd === "get_settings" || cmd === "git_backup_status") return null;
-      if (cmd === "get_ai_organization" || cmd === "organize_skills") return aiView;
+      if (cmd === "get_ai_organization") return aiView;
       return [];
     });
   }
@@ -331,5 +356,54 @@ describe("AI grouping", () => {
     expect(node.textContent).toContain("beta");
     expect(node.textContent).not.toContain("alpha");
     expect(node.textContent).not.toContain("Writing");
+  });
+
+  it("does_not_show_ai_groups_without_the_query", async () => {
+    mockAiView();
+    const node = await render("grid", <MySkills />);
+    expect(aiGroupingButton(node)?.getAttribute("aria-pressed")).toBe("false");
+    expect(node.textContent).not.toContain("Writing");
+    expect(mocks.invoke).not.toHaveBeenCalledWith("get_ai_organization");
+  });
+
+  it("opens_ai_groups_directly_from_the_group_ai_query", async () => {
+    mockAiView();
+    mocks.location.search = "?group=ai";
+    const node = await render("grid", <MySkills />);
+
+    expect(mocks.invoke).toHaveBeenCalledWith("get_ai_organization");
+    expect(aiGroupingButton(node)?.getAttribute("aria-pressed")).toBe("true");
+    expect(node.querySelector('[aria-label="mySkills.groupBySource"]')?.getAttribute("aria-pressed"))
+      .toBe("false");
+    expect(node.textContent).toContain("Writing");
+    expect(node.textContent).toContain("摘要");
+  });
+
+  it("reacts_to_the_group_ai_query_changing_after_render", async () => {
+    mockAiView();
+    const node = await render("grid", <MySkills />);
+    expect(node.textContent).not.toContain("Writing");
+
+    mocks.location.search = "?group=ai";
+    await act(async () => {
+      mount(<MySkills />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(aiGroupingButton(node)?.getAttribute("aria-pressed")).toBe("true");
+    expect(node.textContent).toContain("Writing");
+
+    await act(async () => {
+      aiGroupingButton(node)?.click();
+    });
+    expect(aiGroupingButton(node)?.getAttribute("aria-pressed")).toBe("false");
+    expect(node.textContent).not.toContain("Writing");
+
+    await act(async () => {
+      aiGroupingButton(node)?.click();
+    });
+    expect(aiGroupingButton(node)?.getAttribute("aria-pressed")).toBe("true");
+    expect(node.textContent).toContain("Writing");
   });
 });

@@ -995,9 +995,6 @@ export const testAiConnection = (settings: AiSettings) =>
 
 export const getAiOrganization = () => invoke<AiOrganizationView>("get_ai_organization");
 
-export const organizeSkills = (force?: boolean) =>
-  invoke<AiOrganizationView>("organize_skills", { force: force ?? false });
-
 export type AiTaskStatus = "idle" | "running" | "completed" | "failed" | "cancelled";
 
 export interface AiTaskSnapshot {

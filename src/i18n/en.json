@@ -635,6 +635,8 @@
     "reanalyze": "Re-analyze",
     "analyzing": "Analyzing…",
     "analyzeFailed": "Analysis failed",
+    "taskRunningHint": "AI is analyzing in the background ({{percent}}% complete). You can switch pages without interrupting it.",
+    "openTask": "View task",
     "unclassified": "Uncategorized",
     "unscored": "Unscored",
     "pending": "Pending analysis",

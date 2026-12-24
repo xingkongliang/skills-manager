@@ -30,7 +30,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { open as dialogOpen } from "@tauri-apps/plugin-dialog";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { cn } from "../utils";
@@ -164,6 +164,8 @@ function centralDirName(skill: ManagedSkill) {
 export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | null }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const location = useLocation();
+  const locationGroup = new URLSearchParams(location.search).get("group") === "ai";
   const {
     presets,
     tools,
@@ -178,7 +180,14 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
     refreshProjects,
   } = useApp();
   const [viewMode, setViewMode, groupBySource, setGroupBySource] = useSkillViewMode();
-  const [aiGrouping, setAiGrouping] = useState(false);
+  const [aiGrouping, setAiGrouping] = useState(locationGroup);
+
+  useEffect(() => {
+    if (locationGroup) {
+      setGroupBySource(false);
+      setAiGrouping(true);
+    }
+  }, [locationGroup, setGroupBySource]);
   // Grouping is a view preference, so it persists; which groups are open is
   // session state, because a group the user expanded once is not a statement
   // about the next launch.
