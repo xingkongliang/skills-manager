@@ -790,6 +790,26 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             project_relative_skills_dir: None,
         },
         ToolAdapter {
+            // 豆包工作 (Doubao Work) desktop app on Windows. The app ships 125
+            // built-in skills under `.../agent_mode/workspace/.skills` (managed
+            // by the app, never touch) and keeps user-installed skills in the
+            // sibling `.user_skills` folder. No MCP config or project-level
+            // skills directory is known on disk.
+            key: "doubao_work".into(),
+            display_name: "Doubao Work".into(),
+            relative_skills_dir:
+                "AppData/Local/DoubaoWork/User Data/Default/.doubaowork/agent_mode/workspace/.user_skills"
+                    .into(),
+            relative_detect_dir: "AppData/Local/DoubaoWork".into(),
+            additional_detect_dirs: vec!["AppData/Roaming/DoubaoWork".into()],
+            additional_scan_dirs: vec![],
+            override_skills_dir: None,
+            category: ToolCategory::Coding,
+            is_custom: false,
+            recursive_scan: false,
+            project_relative_skills_dir: None,
+        },
+        ToolAdapter {
             key: "adal".into(),
             display_name: "AdaL".into(),
             relative_skills_dir: ".adal/skills".into(),
@@ -1433,5 +1453,23 @@ mod tests {
         assert!(!adapter.is_custom);
         assert!(!adapter.recursive_scan);
         assert!(adapter.additional_scan_dirs.is_empty());
+    }
+
+    #[test]
+    fn doubao_work_uses_user_skills_dir() {
+        let adapter = default_tool_adapters()
+            .into_iter()
+            .find(|adapter| adapter.key == "doubao_work")
+            .expect("doubao_work adapter should exist");
+
+        assert_eq!(adapter.display_name, "Doubao Work");
+        assert_eq!(
+            adapter.relative_skills_dir,
+            "AppData/Local/DoubaoWork/User Data/Default/.doubaowork/agent_mode/workspace/.user_skills"
+        );
+        assert_eq!(adapter.relative_detect_dir, "AppData/Local/DoubaoWork");
+        assert!(adapter.additional_scan_dirs.is_empty());
+        assert!(!adapter.recursive_scan);
+        assert!(!adapter.is_custom);
     }
 }
