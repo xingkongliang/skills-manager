@@ -129,6 +129,14 @@ It is also an ordinary published skill, so it can be installed without the app:
 npx skills add xingkongliang/skills-manager
 ```
 
+## What belongs in Skills Manager
+
+A feature has to help with one of two things: letting you see and manage your skills in the app without reading a manual, or letting your agents manage them reliably through the CLI. Advanced, bulk or rare operations may be CLI-only.
+
+That is why some requests are turned down even when the code is ready: managing MCP servers, managing skills on remote machines, WebDAV, and running it as a web service would each be a second product. New interface languages are on hold too, because nobody on the project can review them.
+
+If you are planning a large pull request, please open an issue first.
+
 ## Backup & Multi-Device Sync
 
 The **Backup** page keeps your skill library versioned in a Git repository. One device gets versioned backup with restorable snapshots; several devices connected to the same repository stay in sync with each other automatically. The remote stays a plain Git repository — you can `git clone` it anywhere, no lock-in.
