@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.48.0] - 2026-12-23
+
+### Release Overview
+- Installing more skills from a repository you already use takes one click, a project can use its presets for only the agents you pick, and checking for app updates works behind a shared proxy.
+
+### User-facing
+- **Your repositories on the Git Install tab** — The tab lists the repositories you have installed from. Click one to open its import dialog: skills you don't have yet come first and are ticked, and the ones you have are marked as installed (#786, #611, #694).
+- **Search and a grid in the Git import dialog** — Find a skill by name or description, and see how many are selected. Select All and Deselect All only affect the skills your search shows. Thanks to @Number2099 (#712).
+- **Choose which agents a project's presets are used for** — A project's page has a new row, **Use presets for**: all agents by default, or only the ones you pick. It goes back to all agents the next time you open the project (#783, #700).
+- **Cards stay where they are** — On a preset's page, using a skill's switch no longer moves its card (#782, #702).
+- **Notes in the list view** — A skill with your own note shows the note in place of its description, and searching the Library also finds notes (#782, #754).
+- **Full names in the sidebar** — Point at an agent, project or preset to see a name that is too long to fit (#782, #697).
+- **Fixed: checking for app updates failed behind a shared proxy** — The check used a GitHub service that limits requests per network address. It now reads the release file first and uses that service only as a fallback. Thanks to @zhirogo (#760).
+- **Fixed: a manual backup could be missing from the history** — If an automatic backup had already uploaded your changes, backing up by hand added no version. Now it does. Thanks to @SanzarRehman (#758, #757).
+- **Fixed: OpenCode was not named when it would lose a skill** — OpenCode also reads `~/.agents/skills`, and `.agents/skills` in a project. Removing a skill from there now names OpenCode too. Thanks to @Isshin-O (#785, #698).
+- **Fixed: broken image for skills published by a website** — They now show a globe (#777).
+- What's new has a line at the bottom for giving the project a star on GitHub (#781).
+
+### Developer & Governance
+- **CLI changes** (the CLI is the agents' interface):
+  - Every command has a description, and its `--help` explains the result fields and when it refuses (#779).
+  - Refusals that `--force` or `--shared` can lift say to ask the user first. Codes, `details` and `reason` are unchanged. Without `--json`, a refusal also prints the paths its message leaves out (#779).
+  - An unknown agent error lists the installed agents (#779).
+  - `skills update` and `skills check` take several skills (#779).
+  - `skills check` gains `--offline`: local skills are checked, remote ones are reported as `skipped` with their stored status. It cannot be combined with `--force`. Thanks to @bsbofmusic (#706, #705).
+  - `skills undeploy` from the shared folder refuses without `--shared` when OpenCode is installed (#785).
+  - `skills enable`, `skills disable`, `skills sync`, `presets apply` and `presets deactivate` are hidden from `--help` and still work (#779).
+- The bundled `manage-skills` skill says which CLI version it describes (#778).
+- Review guide: recorded how #765 got through, and to read a contributor's diff before running it (#776, #784).
+
 ## [1.47.0] - 2026-12-22
 
 ### Release Overview
