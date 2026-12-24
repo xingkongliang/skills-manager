@@ -997,3 +997,30 @@ export const getAiOrganization = () => invoke<AiOrganizationView>("get_ai_organi
 
 export const organizeSkills = (force?: boolean) =>
   invoke<AiOrganizationView>("organize_skills", { force: force ?? false });
+
+export type AiTaskStatus = "idle" | "running" | "completed" | "failed" | "cancelled";
+
+export interface AiTaskSnapshot {
+  taskId: string | null;
+  status: AiTaskStatus;
+  cancelRequested: boolean;
+  totalSkills: number;
+  analyzedSkills: number;
+  totalItems: number;
+  processedItems: number;
+  totalBatches: number;
+  completedBatches: number;
+  percent: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+  error: string | null;
+}
+
+export const AI_TASK_UPDATED_EVENT = "ai-task-updated";
+
+export const getAiTask = () => invoke<AiTaskSnapshot>("get_ai_task");
+
+export const startAiOrganization = (force: boolean) =>
+  invoke<AiTaskSnapshot>("start_ai_organization", { force });
+
+export const cancelAiTask = () => invoke<AiTaskSnapshot>("cancel_ai_task");

@@ -24,6 +24,7 @@ import { RenamePresetDialog } from "./RenamePresetDialog";
 import { AddProjectDialog } from "./AddProjectDialog";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { AgentIcon } from "./AgentIcon";
+import { AiTaskLink } from "./AiTaskLink";
 import * as api from "../lib/tauri";
 import type { SyncHealth } from "../lib/tauri";
 import { getPresetIconOption } from "../lib/presetIcons";
@@ -615,8 +616,9 @@ export function Sidebar() {
           )}
         </div>
 
-        {/* Settings */}
-        <div className="p-2.5 border-t border-border-subtle shrink-0">
+        {/* AI task entry and Settings */}
+        <div className="p-2.5 border-t border-border-subtle shrink-0 space-y-1">
+          <AiTaskLink />
           <Link
             to="/settings"
             className={cn(
