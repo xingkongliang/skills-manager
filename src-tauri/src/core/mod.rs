@@ -1,5 +1,6 @@
 pub mod ai_organization;
 pub mod ai_provider;
+pub mod ai_task;
 pub mod app_state;
 pub mod audit_log;
 pub mod auto_backup;

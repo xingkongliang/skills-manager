@@ -800,11 +800,13 @@ pub fn run() {
     let store_for_setup = store.clone();
 
     let cancel_registry = Arc::new(core::install_cancel::InstallCancelRegistry::new());
+    let ai_task_manager = Arc::new(core::ai_task::AiTaskManager::new());
 
     let builder_start = Instant::now();
     tauri::Builder::default()
         .manage(store)
         .manage(cancel_registry)
+        .manage(ai_task_manager)
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             restore_main_window(app);
         }))
@@ -1147,7 +1149,9 @@ pub fn run() {
             commands::ai_organization::save_ai_settings,
             commands::ai_organization::test_ai_connection,
             commands::ai_organization::get_ai_organization,
-            commands::ai_organization::organize_skills,
+            commands::ai_organization::start_ai_organization,
+            commands::ai_organization::get_ai_task,
+            commands::ai_organization::cancel_ai_task,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

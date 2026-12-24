@@ -12,10 +12,8 @@ pub const DEFAULT_AI_PROMPT: &str = "按技能的核心用途归类；优先使�
 pub const AI_ORGANIZATION_FILE: &str = "ai-organization.json";
 pub const AI_ORGANIZATION_SCHEMA_VERSION: u32 = 1;
 
-/// Serializes writers of `ai-organization.json` (organization runs and
-/// settings saves). Read-only helpers intentionally do not take this lock, so
-/// a caller holding it (for example `organize_with` finishing through
-/// `organization_view`) cannot deadlock on itself.
+/// Serializes writers of `ai-organization.json` (background task batches and
+/// settings saves). Read-only helpers intentionally do not take this lock.
 pub(crate) static AI_ORGANIZATION_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 pub(crate) fn lock_ai_organization_writes() -> MutexGuard<'static, ()> {

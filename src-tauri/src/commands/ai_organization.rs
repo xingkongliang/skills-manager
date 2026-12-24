@@ -2,11 +2,12 @@
 
 use std::sync::Arc;
 use std::time::Instant;
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 
 use crate::core::ai_organization as ai_org;
 use crate::core::ai_organization::AiSettings;
 use crate::core::ai_provider::{self, AiConnectionTest, AiOrganizationView};
+use crate::core::ai_task::{AI_TASK_UPDATED_EVENT, AiTaskManager, AiTaskSnapshot};
 use crate::core::error::AppError;
 use crate::core::skill_store::SkillStore;
 
@@ -156,21 +157,35 @@ pub fn get_ai_organization(
 }
 
 #[tauri::command]
-pub async fn organize_skills(
+pub async fn start_ai_organization(
+    app: AppHandle,
     force: bool,
     store: State<'_, Arc<SkillStore>>,
-) -> Result<AiOrganizationView, AppError> {
-    let store = store.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let settings = ai_org::load_ai_settings(store.as_ref())?;
-        if !settings.enabled {
-            return Err(AppError::invalid_input(
-                "AI 技能整理未启用，请先在设置中启用并配置模型",
-            ));
-        }
-        ai_provider::organize_with(store.as_ref(), force, ai_provider::call_provider_blocking)
-    })
-    .await?
+    manager: State<'_, Arc<AiTaskManager>>,
+) -> Result<AiTaskSnapshot, AppError> {
+    let store = Arc::clone(store.inner());
+    let manager = Arc::clone(manager.inner());
+    let app_for_events = app.clone();
+    manager.start(
+        store,
+        force,
+        |settings, prompt, cancel| {
+            crate::core::ai_provider::call_provider_blocking_cancellable(settings, prompt, cancel)
+        },
+        move |snapshot| {
+            let _ = app_for_events.emit(AI_TASK_UPDATED_EVENT, snapshot);
+        },
+    )
+}
+
+#[tauri::command]
+pub fn get_ai_task(manager: State<'_, Arc<AiTaskManager>>) -> AiTaskSnapshot {
+    manager.snapshot()
+}
+
+#[tauri::command]
+pub fn cancel_ai_task(manager: State<'_, Arc<AiTaskManager>>) -> AiTaskSnapshot {
+    manager.cancel()
 }
 
 #[cfg(test)]
