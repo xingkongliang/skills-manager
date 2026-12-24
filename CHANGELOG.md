@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.49.0] - 2026-12-24
+
+### Release Overview
+- Updating a skill from Git asks before it overwrites files you edited, a batch update shows every skill it left alone, and an agent's page shows the skills it reads from shared folders.
+
+### User-facing
+- **Your edits in the library are kept until you decide** — Updating a skill from Git used to overwrite files you had edited in the library. Such an update now waits and lists those files, so you can choose. If the installed version can no longer be downloaded, edits still cannot be detected. Thanks to @keros68 (#506, #256).
+- **See every skill a batch update left alone** — When an update would delete or overwrite files, a window lists all of those skills, and you decide one by one. After an automatic update at launch, the notice has a **View** button (#802, #787).
+- **Show only skills with an update** — The Library and the preset pages have a filter for it, and when you select several skills, Update is next to the selection instead of in a menu (#802, #678, #603).
+- **Shared folders an agent also reads** — Some agents read more than one folder, such as `~/.agents/skills`. An agent's card and page name them, and the page lists their skills, read-only, with a filter by folder. Thanks to @Isshin-O (#698).
+- **Fixed: links and folders did not open from the Linux AppImage on some desktops** — Thanks to @MagnanGG (#750, #708).
+- **Fixed: double-clicking the title bar on macOS** — It zooms the window again. Thanks to @northsea4 and @GoodScholar (#800).
+- **Fixed: wide gaps between Russian letters on macOS** — Thanks to @Joynik (#739).
+- **Fixed: names and descriptions cut short** — A `---` inside a value in `SKILL.md` ended the header early, and files that start with a byte order mark showed no name. Thanks to @kolinabir (#791).
+
+### Developer & Governance
+- **CLI change** (the CLI is the agents' interface): `skills update` also holds back an update that would overwrite edited library files. New `held_back_changes` lists each path with its `kind`, `removed` or `overwritten`. `held_back_removals` keeps its format and now includes both (#506).
+- The installed revision of a Git skill is stored in the sync metadata, so edits are still recognized after a restart and on another device (#506).
+- `manage-skills` points agents to the CLI's own `--help` instead of repeating it (#780).
+- The README says which features belong in Skills Manager (#801).
+
 ## [1.48.0] - 2026-12-23
 
 ### Release Overview
