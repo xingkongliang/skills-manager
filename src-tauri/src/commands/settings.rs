@@ -189,7 +189,7 @@ pub async fn open_central_repo_folder() -> Result<(), AppError> {
 /// `LD_LIBRARY_PATH`, which breaks the host's `gio` and `kde-open` (#708).
 #[tauri::command]
 pub async fn open_external_url(url: String) -> Result<(), AppError> {
-    host_process::validate_external_url(&url).map_err(AppError::invalid_input)?;
+    let url = host_process::parse_external_url(&url).map_err(AppError::invalid_input)?;
     tauri::async_runtime::spawn_blocking(move || {
         host_process::open_url(&url).map_err(|e| AppError::io(format!("Failed to open link: {e}")))
     })

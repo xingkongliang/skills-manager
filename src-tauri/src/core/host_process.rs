@@ -36,10 +36,14 @@ fn use_host_libraries_if(cmd: &mut Command, in_appimage: bool) {
 const EXTERNAL_SCHEMES: [&str; 3] = ["http", "https", "mailto"];
 
 /// Check that `url` is an absolute URL the desktop should open.
-pub fn validate_external_url(url: &str) -> Result<(), String> {
+///
+/// Launchers get the parsed form, not the text that came in: the parser skips
+/// leading spaces and drops line breaks, while a launcher that sees them no
+/// longer recognizes a URL and takes the text for a file path.
+pub fn parse_external_url(url: &str) -> Result<tauri::Url, String> {
     let parsed = tauri::Url::parse(url).map_err(|e| format!("Invalid URL {url:?}: {e}"))?;
     if EXTERNAL_SCHEMES.contains(&parsed.scheme()) {
-        Ok(())
+        Ok(parsed)
     } else {
         Err(format!(
             "Refusing to open {url:?}: scheme {:?} is not allowed",
@@ -54,12 +58,12 @@ pub fn validate_external_url(url: &str) -> Result<(), String> {
 /// then `gio open`, …, in the `open` crate's order) without the bundled
 /// library path. Everywhere else it is the opener plugin's own `open_url`,
 /// unchanged.
-pub fn open_url(url: &str) -> io::Result<()> {
+pub fn open_url(url: &tauri::Url) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     if in_appimage() {
-        return spawn_first(open::commands(url), true);
+        return spawn_first(open::commands(url.as_str()), true);
     }
-    tauri_plugin_opener::open_url(url, None::<&str>).map_err(io::Error::other)
+    tauri_plugin_opener::open_url(url.as_str(), None::<&str>).map_err(io::Error::other)
 }
 
 /// Start the first launcher that can be spawned, as `open::that_detached`
@@ -120,7 +124,18 @@ mod tests {
             "http://example.com/a?b=c#d",
             "mailto:someone@example.com",
         ] {
-            assert_eq!(validate_external_url(url), Ok(()), "{url}");
+            assert_eq!(parse_external_url(url).unwrap().as_str(), url);
+        }
+    }
+
+    #[test]
+    fn a_launcher_never_gets_text_it_could_take_for_a_path() {
+        for (url, opened) in [
+            (" https://example.com/a", "https://example.com/a"),
+            ("h\nttps://example.com/a", "https://example.com/a"),
+            ("http:/etc/passwd", "http://etc/passwd"),
+        ] {
+            assert_eq!(parse_external_url(url).unwrap().as_str(), opened);
         }
     }
 
@@ -134,7 +149,7 @@ mod tests {
             "github.com/no-scheme",
             "",
         ] {
-            assert!(validate_external_url(url).is_err(), "{url}");
+            assert!(parse_external_url(url).is_err(), "{url}");
         }
     }
 
