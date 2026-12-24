@@ -3,7 +3,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
 use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -453,6 +455,79 @@ fn format_timeout(timeout: Duration) -> String {
     }
 }
 
+/// GUI apps on macOS inherit a minimal PATH (`/usr/bin:/bin:/usr/sbin:/sbin`),
+/// so tools installed through NVM, Bun, Cargo, Homebrew or `~/.local/bin`
+/// cannot be spawned by bare name. Build a PATH that keeps the caller's
+/// entries first and adds the usual per-user tool locations as fallbacks.
+fn cli_search_path(home: Option<&Path>, current_path: Option<&OsStr>) -> OsString {
+    let mut dirs: Vec<PathBuf> = current_path
+        .map(std::env::split_paths)
+        .into_iter()
+        .flatten()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .collect();
+    let mut extra = Vec::new();
+    if let Some(home) = home {
+        let versions_dir = home.join(".nvm/versions/node");
+        if let Ok(entries) = std::fs::read_dir(&versions_dir) {
+            let mut version_bins: Vec<PathBuf> = entries
+                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                .filter(|version| version.join("bin").is_dir())
+                .collect();
+            version_bins.sort_by(|left, right| {
+                let left = left.file_name().and_then(OsStr::to_str).unwrap_or("");
+                let right = right.file_name().and_then(OsStr::to_str).unwrap_or("");
+                right.cmp(left)
+            });
+            extra.extend(version_bins.into_iter().map(|version| version.join("bin")));
+        }
+        extra.push(home.join(".local/bin"));
+        extra.push(home.join(".bun/bin"));
+        extra.push(home.join(".volta/bin"));
+        extra.push(home.join(".fnm/aliases/default/bin"));
+        extra.push(home.join(".asdf/shims"));
+        extra.push(home.join(".local/share/mise/shims"));
+        extra.push(home.join(".cargo/bin"));
+    }
+    extra.push(PathBuf::from("/opt/homebrew/bin"));
+    extra.push(PathBuf::from("/usr/local/bin"));
+    extra.push(PathBuf::from("/opt/local/bin"));
+    for dir in extra {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    std::env::join_paths(dirs).unwrap_or_else(|_| current_path.unwrap_or_default().to_os_string())
+}
+
+#[cfg(unix)]
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+/// Resolve a bare command name against the augmented PATH before spawning.
+/// The child also receives this PATH so `#!/usr/bin/env node` launchers can
+/// find the matching Node runtime from the same directory.
+fn resolve_cli_program(program: &str, search_path: &OsStr) -> PathBuf {
+    let path = Path::new(program);
+    if program.contains('/') || program.contains('\\') {
+        return path.to_path_buf();
+    }
+    #[cfg(unix)]
+    {
+        for dir in std::env::split_paths(search_path) {
+            let candidate = dir.join(program);
+            if is_executable_file(&candidate) {
+                return candidate;
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
 fn run_cli_with_timeout(
     provider: &str,
     program: &str,
@@ -460,8 +535,24 @@ fn run_cli_with_timeout(
     api_key: &str,
     timeout: Duration,
 ) -> Result<String, AppError> {
-    let mut command = Command::new(program);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let current_path = std::env::var_os("PATH");
+    let search_path = cli_search_path(home.as_deref(), current_path.as_deref());
+    run_cli_with_timeout_in(provider, program, args, api_key, timeout, &search_path)
+}
+
+fn run_cli_with_timeout_in(
+    provider: &str,
+    program: &str,
+    args: &[String],
+    api_key: &str,
+    timeout: Duration,
+    search_path: &OsStr,
+) -> Result<String, AppError> {
+    let executable = resolve_cli_program(program, search_path);
+    let mut command = Command::new(executable);
     command
+        .env("PATH", search_path)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1088,6 +1179,39 @@ mod tests {
         let err = call_provider_blocking(&settings, "hi").unwrap_err();
         assert!(err.message.contains("CLI"), "unexpected error: {}", err.message);
         assert!(!err.message.contains("sk-test-secret"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_command_resolves_nvm_binary_when_gui_path_is_minimal() {
+        use std::ffi::OsStr;
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempdir().unwrap();
+        let nvm_bin = home.path().join(".nvm/versions/node/v22.22.3/bin");
+        std::fs::create_dir_all(&nvm_bin).unwrap();
+        let node = nvm_bin.join("node");
+        std::fs::write(&node, "#!/bin/sh\nprintf '{\"content\":\"CLI-OK\"}'\n").unwrap();
+        let bl = nvm_bin.join("bl");
+        std::fs::write(&bl, "#!/usr/bin/env node\n").unwrap();
+        for binary in [&node, &bl] {
+            std::fs::set_permissions(binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let search_path =
+            cli_search_path(Some(home.path()), Some(OsStr::new("/usr/bin:/bin")));
+        let args =
+            cli_command_args("bailian-cli", "hi", "deepseek-v4.1-flash-1214").unwrap();
+        let answer = run_cli_with_timeout_in(
+            "bailian-cli",
+            "bl",
+            &args,
+            "",
+            Duration::from_secs(5),
+            &search_path,
+        )
+        .unwrap();
+        assert_eq!(answer, "CLI-OK");
     }
 
     #[cfg(unix)]
