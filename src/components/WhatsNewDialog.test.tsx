@@ -57,6 +57,11 @@ describe("WhatsNewDialog", () => {
     expect(click.defaultPrevented).toBe(true);
     expect(opener.openUrl).toHaveBeenCalledWith("https://example.com/docs");
 
+    const star = [...container.querySelectorAll("button")].find((b) => b.textContent === "whatsNew.star")!;
+    await act(async () => star.click());
+    expect(opener.openUrl).toHaveBeenLastCalledWith("https://github.com/xingkongliang/skills-manager");
+    expect(onClose).not.toHaveBeenCalled();
+
     const gotIt = [...container.querySelectorAll("button")].find((b) => b.textContent === "whatsNew.gotIt")!;
     await act(async () => gotIt.click());
     expect(onClose).toHaveBeenCalledTimes(1);

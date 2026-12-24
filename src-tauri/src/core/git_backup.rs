@@ -802,6 +802,11 @@ pub(crate) fn create_snapshot_tag_unlocked(skills_dir: &Path) -> Result<String> 
     Ok(tag)
 }
 
+/// Delete a local snapshot tag, such as one whose push failed.
+pub(crate) fn delete_snapshot_tag_unlocked(skills_dir: &Path, tag: &str) -> Result<()> {
+    run_git_checked(skills_dir, &["tag", "-d", tag])
+}
+
 /// List snapshot versions, newest first.
 pub fn list_snapshot_versions(
     skills_dir: &Path,

@@ -39,6 +39,7 @@ import { SegmentedTabs } from "../components/SegmentedTabs";
 import { DetailEmptyPaper, DetailPaper } from "../components/DetailPaper";
 import { ToggleSwitch } from "../components/ToggleSwitch";
 import { ProjectAgentDots } from "../components/ProjectAgentDots";
+import { PresetAgentPicker } from "../components/PresetAgentPicker";
 import { PresetBar } from "../components/PresetBar";
 import { SkillMarkdown } from "../components/SkillMarkdown";
 import { DocumentDiffViewer } from "../components/DocumentDiffViewer";
@@ -420,15 +421,28 @@ export function ProjectDetail() {
     return selectedExportAgents.filter((k) => availableKeys.has(k));
   }, [exportTargets, lastUsedExportAgents, selectedExportAgents]);
 
-  const presetBarAgentKeys = useMemo(() => {
+  // Agents picked for the preset bar, kept with the project they were picked in.
+  const [presetAgentPick, setPresetAgentPick] = useState<{ projectId?: string; keys: string[] }>({ keys: [] });
+  const presetAgentOptions = useMemo(() => {
     // The real targets load asynchronously; until they arrive `exportTargets`
     // stands in with a claude_code-only singleton. Applying a preset off that
     // stand-in would deploy to Claude Code alone — the exact failure #400
     // reported — so keep the bar out of the DOM until the targets are real.
     if (projectAgentTargets.length === 0) return [];
-    const availableKeys = new Set(enabledInstalledAgentKeys(exportTargets));
-    return selectedExportAgents.filter((key) => availableKeys.has(key));
+    return selectedExportAgents.flatMap((key) => exportTargets.find((target) => target.key === key) ?? []);
   }, [exportTargets, projectAgentTargets, selectedExportAgents]);
+  const pickedPresetAgents = useMemo(
+    () => presetAgentPick.projectId === id ? presetAgentPick.keys : [],
+    [id, presetAgentPick]
+  );
+  // An agent that was picked and then turned off leaves nothing to act on,
+  // never all the others.
+  const presetBarAgentKeys = useMemo(
+    () => presetAgentOptions
+      .map((agent) => agent.key)
+      .filter((key) => pickedPresetAgents.length === 0 || pickedPresetAgents.includes(key)),
+    [pickedPresetAgents, presetAgentOptions]
+  );
 
   const enabledCount = groupedSkills.filter((s) => s.enabledCount > 0).length;
   const allTags = useMemo(() => {
@@ -921,12 +935,12 @@ export function ProjectDetail() {
     [findProjectPresetVariant]
   );
 
-  const handleAddPresetSkillToProject = useCallback(
-    async (skill: ManagedSkill, agentKey: string) => {
-      if (!id) return;
-      await api.exportSkillToProject(skill.id, id, [agentKey]);
+  const handleAddPresetToProject = useCallback(
+    async (preset: api.Preset) => {
+      if (id) await api.addPresetToProject(preset.id, id, presetBarAgentKeys);
+      return [];
     },
-    [id]
+    [id, presetBarAgentKeys]
   );
 
   const handleRemovePresetSkillFromProject = useCallback(
@@ -1143,6 +1157,13 @@ export function ProjectDetail() {
         )}
 
         {/* Preset bar */}
+        {presets.some((preset) => preset.skill_count > 0) && (presetAgentOptions.length > 1 || pickedPresetAgents.length > 0) && (
+          <PresetAgentPicker
+            agents={presetAgentOptions}
+            selected={pickedPresetAgents}
+            onChange={(keys) => setPresetAgentPick({ projectId: id, keys })}
+          />
+        )}
         {presets.length > 0 && presetBarAgentKeys.length > 0 && (
           <PresetBar
             presets={presets}
@@ -1150,7 +1171,7 @@ export function ProjectDetail() {
             agentKeys={presetBarAgentKeys}
             statusMode="logical-skill"
             existsInWorkspace={presetSkillExistsInProject}
-            onAddSkill={handleAddPresetSkillToProject}
+            onAddPreset={handleAddPresetToProject}
             onRemoveSkill={handleRemovePresetSkillFromProject}
             onComplete={handlePresetActionComplete}
             confirmRemove={confirmPresetRemoval}
@@ -1708,8 +1729,7 @@ function ProjectSkillDetailPanel({
     return {
       key: target.key,
       displayName: target.display_name,
-      enabled: Boolean(variant),
-      // A project variant is a folder on disk, so enabled already is the fact.
+      // A project variant is a folder on disk.
       deployed: Boolean(variant),
       isAvailable: target.installed && target.enabled,
       disabled: (!variant && (!target.installed || !target.enabled)),
@@ -1749,7 +1769,6 @@ function ProjectSkillDetailPanel({
         items={toggleItems}
         togglingKey={togglingAgent}
         onToggle={onToggleAgent}
-        showPendingSync={false}
       />
     </section>
   );

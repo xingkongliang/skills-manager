@@ -2,6 +2,7 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
 use super::{
+    scenario_service,
     error::AppError,
     skill_store::SkillStore,
     tool_adapters::{self, CustomToolDef, ToolCategory},
@@ -22,6 +23,8 @@ pub struct ToolInfo {
     /// Icon key for custom agents (see `CustomToolDef::icon`). `None` for
     /// built-in tools, which are keyed by `key` instead.
     pub icon: Option<String>,
+    /// Other installed agents, disabled ones included, that read `skills_dir`.
+    pub read_by: Vec<String>,
 }
 
 pub fn get_disabled_tools(store: &SkillStore) -> Vec<String> {
@@ -266,6 +269,20 @@ pub fn normalize_project_relative_skills_dir_input(path: &str) -> Result<Option<
     Ok(Some(trimmed.trim_matches('/').to_string()))
 }
 
+/// What to say about an agent key that does not exist. Names the keys that
+/// would work: people and agents guess `claude` for `claude_code`.
+pub fn unknown_agent(store: &SkillStore, key: &str) -> String {
+    let installed: Vec<String> = list_tool_info(store)
+        .into_iter()
+        .filter(|info| info.installed)
+        .map(|info| info.key)
+        .collect();
+    if installed.is_empty() {
+        return format!("unknown agent: {key}");
+    }
+    format!("unknown agent: {key}. Installed agents: {}", installed.join(", "))
+}
+
 pub fn list_tool_info(store: &SkillStore) -> Vec<ToolInfo> {
     let disabled = disabled_tools_set(store);
     let project_overrides = get_custom_tool_project_paths(store);
@@ -273,9 +290,12 @@ pub fn list_tool_info(store: &SkillStore) -> Vec<ToolInfo> {
         .into_iter()
         .map(|ct| (ct.key, ct.icon))
         .collect();
-    let infos: Vec<ToolInfo> = tool_adapters::all_tool_adapters(store)
+    let adapters = tool_adapters::all_tool_adapters(store);
+    let installed: Vec<_> = adapters.iter().filter(|a| a.is_installed()).cloned().collect();
+    let infos: Vec<ToolInfo> = adapters
         .into_iter()
         .map(|adapter| ToolInfo {
+            read_by: scenario_service::read_by(&installed, &adapter),
             key: adapter.key.clone(),
             display_name: adapter.display_name.clone(),
             installed: adapter.is_installed(),

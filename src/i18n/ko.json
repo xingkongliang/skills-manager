@@ -3,10 +3,8 @@
     "name": "Skills Manager"
   },
   "sidebar": {
-    "dashboard": "대시보드",
     "mySkills": "라이브러리",
     "globalWorkspace": "전역 워크스페이스",
-    "lobsterAgents": "Lobster 에이전트",
     "installSkills": "스킬 설치",
     "backup": "백업",
     "presets": "프리셋",
@@ -26,7 +24,7 @@
       },
       "presets": {
         "title": "프리셋",
-        "description": "스킬을 이름 붙인 프리셋으로 묶습니다. 어느 워크스페이스에서든 프리셋 버튼을 누르면 현재 에이전트 범위에서 그 프리셋의 스킬이 한 번에 켜지거나 꺼집니다. 활성 프리셋에는 ✓가, 일부만 설치된 프리셋에는 개수가 표시됩니다. 프리셋 적용은 그 시점의 복사이며 계속 이어지는 동기화가 아닙니다."
+        "description": "스킬을 이름 붙인 프리셋으로 묶습니다. 어느 워크스페이스에서든 프리셋 버튼을 누르면 현재 에이전트 범위에 없는 스킬이 추가되고, 옆의 ×를 누르면 제거됩니다. 활성 프리셋에는 ✓가, 일부만 설치된 프리셋에는 개수가 표시됩니다. 프리셋 적용은 그 시점의 복사이며 계속 이어지는 동기화가 아닙니다."
       },
       "install": {
         "title": "스킬 설치",
@@ -67,18 +65,6 @@
       "open": "열기",
       "toggle": "전환"
     }
-  },
-  "dashboard": {
-    "greeting": "안녕하세요!",
-    "summary": "라이브러리 스킬 {{skills}}개, 연결된 에이전트 {{agents}}개, 프로젝트 {{projects}}개",
-    "librarySkills": "라이브러리 스킬",
-    "syncCoverage": "동기화 범위",
-    "connectedAgents": "연결된 에이전트",
-    "synced": "동기화됨",
-    "notSynced": "동기화 안 됨",
-    "scanImport": "로컬 스킬 검사해서 가져오기",
-    "installNew": "새 스킬 설치",
-    "recentActivity": "최근 활동"
   },
   "agentControl": {
     "title": "에이전트가 스킬을 관리하도록 하기",
@@ -231,7 +217,7 @@
     "restore": "연결하고 복원",
     "restoring": "복원 중…",
     "restoreSuccess": "백업을 복원했습니다. 스킬을 바로 쓸 수 있습니다.",
-    "hint": "사이드바의 백업 페이지에서 언제든 백업을 연결하거나 복원할 수 있습니다."
+    "hint": "설정의 백업 페이지에서 언제든 백업을 연결하거나 복원할 수 있습니다."
   },
   "mySkills": {
     "title": "라이브러리",
@@ -267,10 +253,11 @@
     "viewDoc": "문서 보기",
     "noSkills": "표시할 스킬이 없습니다",
     "addFirst": "\"스킬 설치\"를 눌러 중앙 라이브러리에 스킬을 추가하세요",
+    "scanImport": "로컬 스킬 검사해서 가져오기",
+    "installNew": "새 스킬 설치",
     "noMatch": "현재 검색이나 필터에 맞는 스킬이 없습니다",
     "clearFilters": "필터 지우기",
     "noPreset": "지금 쓸 수 있는 프리셋이 없습니다",
-    "currentPresetFallback": "현재 프리셋",
     "presetCount": "프리셋 {{count}}개",
     "syncCoverage": "동기화 범위",
     "syncSummary": "{{total}}개 중 {{synced}}개 동기화",
@@ -353,8 +340,6 @@
     "agentCount": "에이전트 {{count}}개",
     "ready": "준비됨",
     "standby": "대기",
-    "agentToggleEnabled": "{{agent}} 사용",
-    "agentToggleDisabled": "{{agent}} 사용 안 함",
     "agentToggleNotInstalled": "설치 안 됨",
     "agentToggleDisabledGlobally": "설정에서 꺼 둠",
     "agentUnavailableCount": "{{count}}개 사용 불가",
@@ -533,6 +518,9 @@
       "selectAll": "전체 선택",
       "deselectAll": "전체 해제",
       "namePlaceholder": "스킬 이름",
+      "searchPlaceholder": "스킬 이름 또는 설명으로 검색...",
+      "noMatch": "일치하는 스킬이 없습니다",
+      "selected": "{{count}}개 선택됨",
       "confirm": "선택한 항목 가져오기",
       "empty": "가져올 스킬이 없습니다"
     },
@@ -585,7 +573,6 @@
     "customAgent": "사용자 지정",
     "addCustomAgent": "새 에이전트",
     "removeCustomAgent": "사용자 지정 에이전트 제거",
-    "removeCustomAgentConfirm": "\"{{name}}\" 사용자 지정 에이전트를 제거할까요? 동기화된 스킬의 연결이 끊어집니다.",
     "agentName": "에이전트 이름",
     "agentKey": "에이전트 키",
     "skillsPath": "스킬 경로",
@@ -1048,12 +1035,6 @@
     "shiftClickHint": "{{name}}, Shift+클릭으로 전환",
     "skillCount": "스킬 {{count}}개",
     "deactivateConfirm": "\"{{name}}\"에 설치된 스킬 {{count}}개를 모두 제거할까요?"
-  },
-  "lobsterWorkspace": {
-    "title": "Lobster 에이전트",
-    "allAgents": "모든 Lobster 에이전트",
-    "noAgents": "설치된 Lobster 에이전트가 없습니다",
-    "noAgentsHint": "OpenClaw, Hermes Agent 등 lobster 계열 개인 비서를 설치하면 여기에 나타납니다."
   },
   "globalWorkspace": {
     "title": "전역 워크스페이스",
