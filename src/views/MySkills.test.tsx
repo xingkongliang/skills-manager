@@ -249,33 +249,67 @@ describe("AI grouping", () => {
     );
   }
 
-  it("switches_to_ai_grouping_and_back_when_group_by_source_is_clicked", async () => {
+  it("keeps_ai_and_source_grouping_mutually_exclusive_when_switched", async () => {
     mockAiView();
     const node = await render("grid", <MySkills />);
-    const aiButton = aiGroupingButton(node);
-    expect(aiButton).toBeTruthy();
-    expect(aiButton?.getAttribute("aria-pressed")).toBe("false");
+    const aiButton = () => aiGroupingButton(node);
+    const sourceButton = () =>
+      node.querySelector<HTMLButtonElement>('[aria-label="mySkills.groupBySource"]');
+    expect(aiButton()).toBeTruthy();
+    expect(sourceButton()).toBeTruthy();
+    expect(aiButton()?.getAttribute("aria-pressed")).toBe("false");
+    expect(sourceButton()?.getAttribute("aria-pressed")).toBe("false");
 
     await act(async () => {
-      aiButton?.click();
+      aiButton()?.click();
     });
     expect(mocks.invoke).toHaveBeenCalledWith("get_ai_organization");
-    expect(aiButton?.getAttribute("aria-pressed")).toBe("true");
+    expect(aiButton()?.getAttribute("aria-pressed")).toBe("true");
+    expect(sourceButton()?.getAttribute("aria-pressed")).toBe("false");
     expect(node.textContent).toContain("Writing");
     expect(node.textContent).toContain("摘要");
     expect(node.textContent).toContain("ai.pending");
     expect(node.querySelectorAll('[aria-label="mySkills.moreActions"]')).toHaveLength(0);
 
-    click(node.querySelector<HTMLElement>('[aria-label="mySkills.groupBySource"]')!);
-    await act(async () => {});
-    expect(aiButton?.getAttribute("aria-pressed")).toBe("false");
+    await act(async () => {
+      aiButton()?.click();
+    });
+    expect(aiButton()?.getAttribute("aria-pressed")).toBe("false");
+    expect(sourceButton()?.getAttribute("aria-pressed")).toBe("false");
+    expect(node.textContent).not.toContain("Writing");
+    expect(node.querySelectorAll('[aria-label="mySkills.moreActions"]')).toHaveLength(2);
+
+    await act(async () => {
+      sourceButton()?.click();
+    });
+    expect(aiButton()?.getAttribute("aria-pressed")).toBe("false");
+    expect(sourceButton()?.getAttribute("aria-pressed")).toBe("true");
     expect(node.textContent).not.toContain("Writing");
     expect(node.textContent).not.toContain("ai.pending");
     expect(node.textContent).not.toContain("ai.analyzing");
     expect(node.textContent).toContain("example.com/skills");
 
-    click(node.querySelector<HTMLElement>('[aria-label="mySkills.groupBySource"]')!);
-    await act(async () => {});
+    await act(async () => {
+      aiButton()?.click();
+    });
+    expect(aiButton()?.getAttribute("aria-pressed")).toBe("true");
+    expect(sourceButton()?.getAttribute("aria-pressed")).toBe("false");
+    expect(node.textContent).toContain("Writing");
+    expect(node.textContent).toContain("摘要");
+    expect(node.textContent).not.toContain("example.com/skills");
+
+    await act(async () => {
+      sourceButton()?.click();
+    });
+    expect(aiButton()?.getAttribute("aria-pressed")).toBe("false");
+    expect(sourceButton()?.getAttribute("aria-pressed")).toBe("true");
+    expect(node.textContent).not.toContain("Writing");
+
+    await act(async () => {
+      sourceButton()?.click();
+    });
+    expect(aiButton()?.getAttribute("aria-pressed")).toBe("false");
+    expect(sourceButton()?.getAttribute("aria-pressed")).toBe("false");
     expect(node.querySelectorAll('[aria-label="mySkills.moreActions"]')).toHaveLength(2);
   });
 

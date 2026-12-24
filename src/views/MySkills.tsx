@@ -1372,10 +1372,10 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
             </button>
             <button
               onClick={() => {
-                setGroupBySource(!groupBySource);
                 setAiGrouping(false);
+                setGroupBySource(aiGrouping ? true : !groupBySource);
               }}
-              aria-pressed={groupBySource}
+              aria-pressed={groupBySource && !aiGrouping}
               className={cn(
                 "rounded-md p-2 transition-colors outline-none",
                 groupBySource ? "bg-surface-active text-secondary" : "text-muted hover:text-tertiary"
@@ -1387,7 +1387,14 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
             </button>
             <button
               type="button"
-              onClick={() => setAiGrouping((active) => !active)}
+              onClick={() => {
+                if (aiGrouping) {
+                  setAiGrouping(false);
+                } else {
+                  setGroupBySource(false);
+                  setAiGrouping(true);
+                }
+              }}
               aria-pressed={aiGrouping}
               className={cn(
                 "app-segmented-button inline-flex items-center gap-1.5",

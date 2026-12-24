@@ -106,6 +106,16 @@ function hasButton(node: HTMLElement, text: string): boolean {
   return buttons(node).some((candidate) => candidate.textContent === text);
 }
 
+function skillButton(node: HTMLElement, name: string): HTMLButtonElement {
+  const found = buttons(node).find((candidate) => {
+    const labelledBy = candidate.getAttribute("aria-labelledby");
+    if (!labelledBy) return false;
+    return node.querySelector(`[id="${labelledBy}"]`)?.textContent === name;
+  });
+  if (!found) throw new Error(`skill button not found: ${name}`);
+  return found;
+}
+
 async function renderGroups(skills: ManagedSkill[], onOpenSkill = vi.fn()) {
   const node = mount(<AiSkillGroups skills={skills} onOpenSkill={onOpenSkill} />);
   await act(async () => {});
@@ -320,6 +330,149 @@ describe("AiSkillGroups", () => {
     expect(node.textContent).toContain("Writing");
   });
 
+  it("ignores_a_second_start_click_before_the_button_rerenders_as_disabled", async () => {
+    vi.mocked(api.getAiOrganization).mockResolvedValue(
+      view({ totalSkills: 1, analyzedSkills: 0 }),
+    );
+    vi.mocked(api.organizeSkills).mockResolvedValue(
+      view({
+        file: organizationFile({ a: analysis("Writing", 91, "摘要内容", "理由内容") }),
+        totalSkills: 1,
+        analyzedSkills: 1,
+      }),
+    );
+
+    const node = await renderGroups([skill("a", "Alpha")]);
+    act(() => {
+      const start = button(node, "ai.start");
+      start.click();
+      start.click();
+    });
+
+    expect(api.organizeSkills).toHaveBeenCalledTimes(1);
+    await act(async () => {});
+    expect(node.textContent).toContain("Writing");
+  });
+
+  it("ignores_a_pending_analysis_that_resolves_after_unmount", async () => {
+    vi.mocked(api.getAiOrganization).mockResolvedValue(
+      view({ totalSkills: 1, analyzedSkills: 0 }),
+    );
+    let resolve!: (value: AiOrganizationView) => void;
+    vi.mocked(api.organizeSkills).mockImplementation(
+      () => new Promise<AiOrganizationView>((res) => { resolve = res; }),
+    );
+
+    const node = await renderGroups([skill("a", "Alpha")]);
+    act(() => {
+      button(node, "ai.start").click();
+    });
+    expect(node.textContent).toContain("ai.analyzing");
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    cleanup();
+
+    await act(async () => {
+      resolve(
+        view({
+          file: organizationFile({ a: analysis("Writing", 91, "迟到摘要", "迟到理由") }),
+          totalSkills: 1,
+          analyzedSkills: 1,
+        }),
+      );
+    });
+
+    expect(node.textContent).not.toContain("迟到摘要");
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+
+  it("ignores_a_pending_analysis_that_rejects_after_unmount", async () => {
+    vi.mocked(api.getAiOrganization).mockResolvedValue(
+      view({ totalSkills: 1, analyzedSkills: 0 }),
+    );
+    let reject!: (reason: unknown) => void;
+    vi.mocked(api.organizeSkills).mockImplementation(
+      () => new Promise<AiOrganizationView>((_res, rej) => { reject = rej; }),
+    );
+
+    const node = await renderGroups([skill("a", "Alpha")]);
+    act(() => {
+      button(node, "ai.start").click();
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    cleanup();
+
+    await act(async () => {
+      reject(new Error("late failure"));
+    });
+
+    expect(node.textContent).not.toContain("ai.analyzeFailed");
+    expect(node.textContent).not.toContain("late failure");
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+
+  it("ignores_a_pending_load_that_resolves_after_unmount", async () => {
+    let resolveLoad!: (value: AiOrganizationView) => void;
+    vi.mocked(api.getAiOrganization).mockImplementation(
+      () => new Promise<AiOrganizationView>((res) => { resolveLoad = res; }),
+    );
+
+    const node = mount(<AiSkillGroups skills={[skill("a", "Alpha")]} onOpenSkill={vi.fn()} />);
+    await act(async () => {});
+    expect(node.textContent).toContain("ai.loading");
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    cleanup();
+    expect(node.isConnected).toBe(false);
+
+    await act(async () => {
+      resolveLoad(view({ totalSkills: 1, analyzedSkills: 0 }));
+    });
+
+    expect(api.getAiOrganization).toHaveBeenCalledTimes(1);
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+
+  it("renders_each_card_as_a_semantic_container_with_an_overlay_action_button", async () => {
+    vi.mocked(api.getAiOrganization).mockResolvedValue(
+      view({
+        file: organizationFile({ a: analysis("Writing", 87, "摘要一", "理由一") }),
+        totalSkills: 2,
+        analyzedSkills: 1,
+      }),
+    );
+
+    const node = await renderGroups([skill("a", "Alpha"), skill("b", "Beta")]);
+    const cases = [
+      { action: skillButton(node, "Alpha"), name: "Alpha", visible: ["87 分", "摘要一", "理由一"] },
+      { action: skillButton(node, "Beta"), name: "Beta", visible: ["ai.pending"] },
+    ];
+
+    for (const { action, name, visible } of cases) {
+      expect(action.tagName).toBe("BUTTON");
+      expect(action.getAttribute("type")).toBe("button");
+      expect(action.querySelector("div, h3, p, button")).toBeNull();
+      expect(action.textContent).toBe("");
+
+      const labelId = action.getAttribute("aria-labelledby");
+      expect(labelId).toBeTruthy();
+      const heading = node.querySelector(`[id="${labelId}"]`);
+      expect(heading).toBeTruthy();
+      expect(heading?.tagName).toBe("H3");
+      expect(heading?.textContent).toBe(name);
+
+      const card = action.closest("article");
+      expect(card).toBeTruthy();
+      expect(card?.contains(heading!)).toBe(true);
+      expect(card?.querySelectorAll("button")).toHaveLength(1);
+      for (const text of visible) expect(card?.textContent).toContain(text);
+
+      expect(action.className).toContain("absolute inset-0");
+      expect(action.className).toContain("focus-visible:ring-2");
+      expect(action.className).toContain("focus-visible:ring-accent");
+      action.focus();
+      expect(document.activeElement).toBe(action);
+    }
+  });
+
   it("opens_a_skill_when_its_card_is_clicked_and_marks_unanalyzed_skills_pending", async () => {
     vi.mocked(api.getAiOrganization).mockResolvedValue(
       view({
@@ -339,13 +492,11 @@ describe("AiSkillGroups", () => {
     expect(node.textContent).toContain("摘要一");
     expect(node.textContent).toContain("理由一");
 
-    const alphaCard = buttons(node).find((candidate) => candidate.textContent?.includes("Alpha"));
-    const betaCard = buttons(node).find((candidate) => candidate.textContent?.includes("Beta"));
-    expect(alphaCard).toBeTruthy();
-    expect(betaCard).toBeTruthy();
-    act(() => alphaCard!.click());
+    const alphaCard = skillButton(node, "Alpha");
+    const betaCard = skillButton(node, "Beta");
+    act(() => alphaCard.click());
     expect(onOpenSkill).toHaveBeenCalledWith("a");
-    act(() => betaCard!.click());
+    act(() => betaCard.click());
     expect(onOpenSkill).toHaveBeenLastCalledWith("b");
   });
 });

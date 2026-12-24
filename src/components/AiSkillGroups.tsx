@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Loader2, Sparkles } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { getErrorMessage } from "../lib/error";
@@ -41,21 +41,32 @@ export function AiSkillGroups({
   const [analyzing, setAnalyzing] = useState(false);
   const [analyzeFailed, setAnalyzeFailed] = useState(false);
   const [analyzeDetail, setAnalyzeDetail] = useState("");
+  const baseId = useId();
   const loadSeq = useRef(0);
+  const analyzeSeq = useRef(0);
+  const mountedRef = useRef(false);
+  const analyzingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
     const seq = ++loadSeq.current;
     api.getAiOrganization().then(
       (result) => {
-        if (cancelled || seq !== loadSeq.current) return;
+        if (cancelled || !mountedRef.current || seq !== loadSeq.current) return;
         setView(result);
         setLoadFailed(false);
         setLoadDetail("");
         setLoading(false);
       },
       (error: unknown) => {
-        if (cancelled || seq !== loadSeq.current) return;
+        if (cancelled || !mountedRef.current || seq !== loadSeq.current) return;
         setLoadFailed(true);
         setLoadDetail(getErrorMessage(error, ""));
         setLoading(false);
@@ -67,7 +78,7 @@ export function AiSkillGroups({
   }, [reloadKey]);
 
   function retryLoad() {
-    if (loading) return;
+    if (loading || !mountedRef.current) return;
     setLoading(true);
     setLoadFailed(false);
     setLoadDetail("");
@@ -75,18 +86,25 @@ export function AiSkillGroups({
   }
 
   async function handleAnalyze(force: boolean) {
-    if (analyzing) return;
+    if (analyzingRef.current || !mountedRef.current) return;
+    analyzingRef.current = true;
+    const seq = ++analyzeSeq.current;
     setAnalyzing(true);
     setAnalyzeFailed(false);
     setAnalyzeDetail("");
     try {
       const result = await api.organizeSkills(force);
+      if (!mountedRef.current || seq !== analyzeSeq.current) return;
       setView(result);
     } catch (error: unknown) {
+      if (!mountedRef.current || seq !== analyzeSeq.current) return;
       setAnalyzeFailed(true);
       setAnalyzeDetail(getErrorMessage(error, ""));
     } finally {
-      setAnalyzing(false);
+      if (seq === analyzeSeq.current) {
+        analyzingRef.current = false;
+        if (mountedRef.current) setAnalyzing(false);
+      }
     }
   }
 
@@ -179,7 +197,7 @@ export function AiSkillGroups({
         </div>
       )}
 
-      {groups.map((group) => {
+      {groups.map((group, groupIndex) => {
         const label = group.key === UNCLASSIFIED_KEY ? t("ai.unclassified") : group.label;
         return (
           <section key={group.key} aria-label={label} className="flex flex-col gap-2">
@@ -193,18 +211,20 @@ export function AiSkillGroups({
               </span>
             </div>
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-              {group.skills.map((skill) => {
+              {group.skills.map((skill, skillIndex) => {
                 const analysis = analyses[skill.id];
                 const analyzedAt = analysis ? formatAnalyzedAt(analysis.analyzedAt) : null;
+                const nameId = `${baseId}-skill-${groupIndex}-${skillIndex}`;
                 return (
-                  <button
+                  <article
                     key={skill.id}
-                    type="button"
-                    onClick={() => onOpenSkill(skill.id)}
-                    className="app-panel flex h-full flex-col gap-2 p-4 text-left transition-colors hover:bg-surface-hover"
+                    className="app-panel relative flex h-full flex-col gap-2 p-4 transition-colors hover:bg-surface-hover"
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <h3 className="truncate text-[14px] font-semibold text-secondary">
+                      <h3
+                        id={nameId}
+                        className="truncate text-[14px] font-semibold text-secondary"
+                      >
                         {skill.name}
                       </h3>
                       {analysis && (
@@ -228,7 +248,13 @@ export function AiSkillGroups({
                     ) : (
                       <p className="text-[12px] text-muted">{t("ai.pending")}</p>
                     )}
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenSkill(skill.id)}
+                      aria-labelledby={nameId}
+                      className="absolute inset-0 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    />
+                  </article>
                 );
               })}
             </div>
