@@ -1,5 +1,6 @@
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { openUrl } from "../lib/openUrl";
 import { cn } from "../utils";
 import { relativeLinkPath } from "../lib/relativeLink";
 
@@ -83,14 +84,16 @@ export function SkillMarkdown({ content, className, onRelativeLink }: SkillMarkd
                 target="_blank"
                 rel="noreferrer"
                 {...props}
-                {...(relativePath !== null && onRelativeLink
-                  ? {
-                      onClick: (e: React.MouseEvent<HTMLAnchorElement>) => {
-                        e.preventDefault();
-                        onRelativeLink(relativePath);
-                      },
-                    }
-                  : {})}
+                onClick={(e) => {
+                  if (relativePath !== null && onRelativeLink) {
+                    e.preventDefault();
+                    onRelativeLink(relativePath);
+                  } else if (safeHref && /^(https?|mailto):/i.test(safeHref)) {
+                    // Left alone, the opener plugin opens it, without what openUrl is for.
+                    e.preventDefault();
+                    openUrl(safeHref).catch(() => {});
+                  }
+                }}
               />
             );
           },

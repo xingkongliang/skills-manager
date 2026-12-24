@@ -60,3 +60,8 @@ clap = { version = "4.5", features = ["derive"] }
 
 [target.'cfg(windows)'.dependencies]
 junction = "2"
+
+# Already in the tree through tauri-plugin-opener. Used directly for its launcher
+# list, so links can be opened without the AppImage's LD_LIBRARY_PATH (#708).
+[target.'cfg(target_os = "linux")'.dependencies]
+open = "5"
