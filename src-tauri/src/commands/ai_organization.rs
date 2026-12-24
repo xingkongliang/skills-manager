@@ -76,6 +76,13 @@ fn persist_client_settings(
     Ok(ai_org::redacted_ai_settings(effective))
 }
 
+/// Load a consistent snapshot of persisted settings while holding the shared
+/// writer lock, then release it before any validation or network/CLI call.
+fn snapshot_saved_ai_settings(store: &SkillStore) -> Result<AiSettings, AppError> {
+    let _write_guard = ai_org::lock_ai_organization_writes();
+    ai_org::load_ai_settings(store)
+}
+
 /// Connection tests only run against saved settings. Unsaved keys and edits to
 /// provider-request fields must be saved first; other fields are ignored.
 fn resolve_saved_test_settings(
@@ -129,7 +136,7 @@ pub async fn test_ai_connection(
     let store = store.inner().clone();
     let (model, latency_ms, result) = tauri::async_runtime::spawn_blocking(
         move || -> Result<(String, u64, Result<String, AppError>), AppError> {
-            let saved = ai_org::load_ai_settings(store.as_ref())?;
+            let saved = snapshot_saved_ai_settings(store.as_ref())?;
             let started = Instant::now();
             let (resolved, result) =
                 run_saved_connection_test(&incoming, &saved, ai_provider::call_provider_blocking)?;
@@ -173,13 +180,15 @@ mod tests {
     use crate::core::ai_organization::{redacted_ai_settings, AiSettings, DEFAULT_AI_PROMPT};
     use crate::core::error::AppError;
     use std::cell::Cell;
+    use std::sync::mpsc;
     use std::sync::MutexGuard;
+    use std::time::Duration;
     use tempfile::{tempdir, TempDir};
 
     struct CommandTestRepo {
         _lock: MutexGuard<'static, ()>,
         _tmp: TempDir,
-        store: SkillStore,
+        store: Arc<SkillStore>,
     }
 
     impl Drop for CommandTestRepo {
@@ -194,7 +203,7 @@ mod tests {
         let base = tmp.path().join("repo");
         central_repo::set_test_base_dir_override(Some(base.clone()));
         std::fs::create_dir_all(central_repo::skills_dir()).unwrap();
-        let store = SkillStore::new(&base.join("test.db")).unwrap();
+        let store = Arc::new(SkillStore::new(&base.join("test.db")).unwrap());
         CommandTestRepo {
             _lock: lock,
             _tmp: tmp,
@@ -459,5 +468,77 @@ mod tests {
         .unwrap();
         assert_eq!(resolved.api_key, "sk-test");
         assert_eq!(result.unwrap_err().message, "后端口令/Headers 无效");
+    }
+
+    #[test]
+    fn connection_test_snapshot_waits_for_writer_and_never_returns_torn_provider_key() {
+        let repo = command_test_repo();
+        let old = sample_settings();
+        ai_org::save_ai_settings(repo.store.as_ref(), &old).unwrap();
+
+        let new_provider = "openai";
+        let new_base_url = "https://new.example.com/v1";
+        let new_model = "gpt-4o-mini";
+
+        let (torn_tx, torn_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let writer_store = Arc::clone(&repo.store);
+        let writer = std::thread::spawn(move || {
+            let _guard = ai_org::lock_ai_organization_writes();
+            writer_store.set_setting("ai_provider", new_provider).unwrap();
+            writer_store.set_setting("ai_base_url", new_base_url).unwrap();
+            writer_store.set_setting("ai_model", new_model).unwrap();
+            torn_tx.send(()).unwrap();
+            // Pause mid-save: new endpoint fields are persisted, old key is not cleared yet.
+            release_rx.recv().unwrap();
+            writer_store.set_setting("ai_api_key", "").unwrap();
+        });
+
+        torn_rx.recv().unwrap();
+        let incoming = AiSettings {
+            provider: new_provider.to_string(),
+            base_url: new_base_url.to_string(),
+            model: new_model.to_string(),
+            api_key: String::new(),
+            has_api_key: false,
+            ..old.clone()
+        };
+
+        let (started_tx, started_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let test_store = Arc::clone(&repo.store);
+        let test_incoming = incoming.clone();
+        let snapshot_thread = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            let outcome = snapshot_saved_ai_settings(test_store.as_ref()).and_then(|saved| {
+                run_saved_connection_test(&test_incoming, &saved, |settings, _prompt| {
+                    Ok(format!("{}|{}", settings.provider, settings.api_key))
+                })
+            });
+            done_tx.send(outcome).unwrap();
+        });
+
+        started_rx.recv().unwrap();
+        assert!(
+            done_rx.recv_timeout(Duration::from_millis(150)).is_err(),
+            "connection test snapshot returned while writer held a torn settings state"
+        );
+
+        release_tx.send(()).unwrap();
+        writer.join().unwrap();
+
+        let (resolved, provider_result) = done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("connection test snapshot should finish after writer releases")
+            .unwrap();
+        snapshot_thread.join().unwrap();
+        assert_eq!(resolved.provider, new_provider);
+        assert_eq!(resolved.base_url, new_base_url);
+        assert_eq!(resolved.model, new_model);
+        assert_eq!(resolved.api_key, "");
+        assert!(!resolved.has_api_key);
+        let provider_output = provider_result.unwrap();
+        assert_eq!(provider_output, "openai|");
+        assert!(!provider_output.contains("sk-test"));
     }
 }
