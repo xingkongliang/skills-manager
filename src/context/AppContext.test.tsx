@@ -141,7 +141,7 @@ it("opens the library on what an automatic update left alone", async () => {
     cmd === "get_settings" && args?.key === "auto_update_apply" ? "on" : respond(cmd)
   );
   const warning = vi.spyOn(toast, "warning");
-  const Probe = () => <p>{useApp().heldBackIds.join()}</p>;
+  const Probe = () => <p>{useApp().heldBack.ids.join()}</p>;
   const node = mount(
     <AppProvider>
       <Probe />
@@ -152,7 +152,7 @@ it("opens the library on what an automatic update left alone", async () => {
   expect(warning).toHaveBeenCalledTimes(1);
   expect(node.querySelector("p")!.textContent).toBe("");
 
-  const { action } = warning.mock.calls[0][1] as { action: { onClick: () => void } };
+  const { action } = warning.mock.calls[0][1] as unknown as { action: { onClick: () => void } };
   act(() => action.onClick());
   expect(node.querySelector("p")!.textContent).toBe("alpha");
   expect(window.location.pathname).toBe("/my-skills");

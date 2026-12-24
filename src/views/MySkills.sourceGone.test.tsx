@@ -27,7 +27,7 @@ vi.mock("../context/AppContext", () => {
     useApp: () => ({
       managedSkills, tools: [], projects: [], presets: [],
       refreshManagedSkills: fixture.refresh, refreshPresets: fixture.refresh, refreshTools: fixture.refresh,
-      refreshProjects: fixture.refresh, detailSkillId: null, heldBackIds: [], setHeldBackIds: fixture.refresh,
+      refreshProjects: fixture.refresh, detailSkillId: null, heldBack: { ids: [], presetId: null }, setHeldBack: fixture.refresh,
     }),
     useOptionalApp: () => null,
   };

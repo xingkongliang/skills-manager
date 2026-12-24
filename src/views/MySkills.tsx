@@ -183,8 +183,8 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
     closeSkillDetail,
     projects,
     refreshProjects,
-    heldBackIds,
-    setHeldBackIds,
+    heldBack,
+    setHeldBack,
   } = useApp();
   const [viewMode, setViewMode, groupBySource, setGroupBySource] = useSkillViewMode();
   // Grouping is a view preference, so it persists; which groups are open is
@@ -462,6 +462,12 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
     [sourceGroups, filtered, groupOpen, searching]
   );
 
+  const pagePresetId = viewedPreset?.id ?? null;
+  const heldBackSkills = (heldBack.presetId === pagePresetId ? heldBack.ids : []).flatMap((id) => {
+    const skill = skills.find((s) => s.id === id);
+    return skill ? [{ id, name: skillDisplayNames.get(id) || skill.name }] : [];
+  });
+
   const {
     isMultiSelect, setIsMultiSelect,
     selectedIds,
@@ -489,7 +495,7 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
     ]),
     escapeEnabled:
       !batchTagDialogOpen && !batchSyncDialogOpen && !batchDeleteConfirm &&
-      heldBackIds.length === 0 && !pendingRemoval,
+      heldBackSkills.length === 0 && !pendingRemoval,
   });
 
   // Selected skills with no row on screen: the skills of a Source collapsed
@@ -509,11 +515,6 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
     () => skills.find((skill) => skill.id === detailSkillId) || null,
     [detailSkillId, skills]
   );
-
-  const heldBackSkills = heldBackIds.flatMap((id) => {
-    const skill = skills.find((s) => s.id === id);
-    return skill ? [{ id, name: skillDisplayNames.get(id) || skill.name }] : [];
-  });
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
@@ -812,7 +813,9 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
       if (result.unchanged > 0) {
         toast.info(t("mySkills.batchAlreadyUpToDate", { count: result.unchanged }));
       }
-      setHeldBackIds(result.held_back_ids);
+      if (result.held_back_ids.length > 0) {
+        setHeldBack({ ids: result.held_back_ids, presetId: pagePresetId });
+      }
       warnKeptCopies(t, result.kept_copies);
       if (result.failed.length > 0) {
         toast.error(t("mySkills.batchUpdateFailed", { count: result.failed.length }));
@@ -906,7 +909,7 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
         }
         warnKeptCopies(t, result.kept_copies.length > 0 ? [skill.name] : []);
       }
-      setHeldBackIds((ids) => ids.filter((id) => id !== skill.id));
+      setHeldBack((held) => ({ ...held, ids: held.ids.filter((id) => id !== skill.id) }));
       await refreshManagedSkills();
     } catch (error: unknown) {
       toast.error(getErrorMessage(error, t("common.error")));
@@ -2023,7 +2026,7 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
           const skill = skills.find((s) => s.id === skillId);
           if (skill) void handleRefreshSkill(skill);
         }}
-        onClose={() => setHeldBackIds([])}
+        onClose={() => setHeldBack({ ids: [], presetId: null })}
       />
       <ConfirmDialog
         open={pendingRemoval !== null}
@@ -2050,7 +2053,9 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
             : r.path
         )}
         confirmLabel={t("mySkills.updateActions.removalConfirm")}
-        onClose={() => setPendingRemoval(null)}
+        // Runs after onConfirm too, which brings up a new question when the
+        // files changed since this one: only take down the one asked here.
+        onClose={() => setPendingRemoval((now) => (now === pendingRemoval ? null : now))}
         onConfirm={async () => {
           const target = pendingRemoval?.skill;
           const approval = pendingRemoval?.approval ?? undefined;

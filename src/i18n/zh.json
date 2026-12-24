@@ -478,6 +478,7 @@
     "updatesOnly": "有更新（{{count}}）",
     "heldBack": {
       "title": "有 {{count}} 个 Skill 没有更新",
+      "notice": "有 {{count}} 个 Skill 的更新需要你确认",
       "description": "更新会删除或覆盖其中的文件，所以都没动。点「更新…」看具体是哪些文件，再决定要不要更新。",
       "update": "更新…"
     },
@@ -871,7 +872,6 @@
     "skills": "Skills 列表",
     "success": "操作成功",
     "cancel": "取消",
-    "close": "关闭",
     "close": "关闭",
     "confirm": "确认",
     "delete": "删除",

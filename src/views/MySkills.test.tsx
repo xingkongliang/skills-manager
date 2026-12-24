@@ -12,8 +12,8 @@ vi.mock("react-router-dom", () => ({ useNavigate: () => vi.fn() }));
 vi.mock("../components/SkillDetailPanel", () => ({ SkillDetailPanel: () => null }));
 vi.mock("../context/AppContext", () => ({
   useApp: () => {
-    const [heldBackIds, setHeldBackIds] = useState<string[]>([]);
-    return { ...app, heldBackIds, setHeldBackIds };
+    const [heldBack, setHeldBack] = useState(app.heldBack);
+    return { ...app, heldBack, setHeldBack };
   },
 }));
 
@@ -27,6 +27,7 @@ const skills: ManagedSkill[] = ["alpha", "beta"].map((id) => ({
 }));
 const preset = { id: "preset", name: "Test", skill_count: 2 } as Preset;
 const app = {
+  heldBack: { ids: [] as string[], presetId: null as string | null },
   presets: [preset],
   managedSkills: skills, tools: [], projects: [], detailSkillId: null,
   openSkillDetailById: mocks.openDetail, closeSkillDetail: vi.fn(),
@@ -245,7 +246,7 @@ describe("updates", () => {
     return approved;
   }
 
-  afterEach(() => { app.managedSkills = skills; });
+  afterEach(() => { app.managedSkills = skills; app.heldBack = { ids: [], presetId: null }; });
 
   it("lists every skill a batch left alone and goes through them one by one (#787)", async () => {
     const ids = ["a", "b", "c", "d", "e"];
@@ -277,6 +278,34 @@ describe("updates", () => {
     expect(listed(node)).toEqual(["alpha"]);
     await escape();
     expect(listed(node)).toEqual([]);
+  });
+
+  it("asks again when the files changed after the question", async () => {
+    holdBack(["alpha"]);
+    const respond = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation((cmd: string, args?: { skillId: string }) =>
+      respond(cmd, args && { skillId: args.skillId })
+    );
+    const node = await render("grid", <MySkills />);
+    await act(async () => button(node, "mySkills.updateActions.updateAvailable")!.click());
+    await act(async () => node.querySelector<HTMLElement>("li button")!.click());
+    await act(async () => button(node, "mySkills.updateActions.removalConfirm")!.click());
+    expect(node.textContent).toContain("mine.txt");
+  });
+
+  it("lists them only on the page the batch was started on", async () => {
+    app.heldBack = { ids: ["alpha"], presetId: null };
+    expect(listed(await render("grid"))).toEqual([]);
+    cleanup();
+    expect(listed(await render("grid", <MySkills />))).toEqual(["alpha"]);
+  });
+
+  it("leaves Escape to multi-select once the listed skills are gone", async () => {
+    app.heldBack = { ids: ["deleted"], presetId: null };
+    const node = await render("grid", <MySkills />);
+    click(button(node, "mySkills.selectMode")!);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+    expect(button(node, "mySkills.selectMode")).toBeDefined();
   });
 
   it("shows only skills with an update, with a way back when none is left (#678)", async () => {

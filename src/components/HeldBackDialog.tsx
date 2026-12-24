@@ -34,7 +34,7 @@ export function HeldBackDialog({ skills, updatingId, covered, onUpdate, onClose 
       <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
       <div className="relative flex max-h-[calc(85vh/var(--app-scale))] w-full max-w-[440px] flex-col rounded-xl border border-border bg-surface p-5 shadow-2xl">
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="flex items-center gap-2 text-[13px] font-semibold text-primary">
+          <h2 className="flex items-center gap-2 text-[13px] font-semibold tabular-nums text-primary">
             <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
             {t("mySkills.heldBack.title", { count: skills.length })}
           </h2>

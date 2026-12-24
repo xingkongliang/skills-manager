@@ -9,6 +9,12 @@ import { singleFlight } from "../lib/singleFlight";
 import { applyTextSize } from "../lib/textScale";
 import { toast } from "sonner";
 
+interface HeldBack {
+  ids: string[];
+  /** The preset page the batch was started on, which lists them; null is the library. */
+  presetId: string | null;
+}
+
 interface AppState {
   presets: Preset[];
   tools: ToolInfo[];
@@ -23,8 +29,8 @@ interface AppState {
   appUpdate: AppUpdateInfo | null;
   refreshAppUpdate: () => Promise<AppUpdateInfo>;
   /** Skills a batch update left alone, while the user is going through them. */
-  heldBackIds: string[];
-  setHeldBackIds: Dispatch<SetStateAction<string[]>>;
+  heldBack: HeldBack;
+  setHeldBack: Dispatch<SetStateAction<HeldBack>>;
   refreshAppData: () => Promise<void>;
   refreshPresets: () => Promise<void>;
   refreshTools: () => Promise<void>;
@@ -59,7 +65,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [helpOpen, setHelpOpen] = useState(false);
   const [detailSkillId, setDetailSkillId] = useState<string | null>(null);
   const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null);
-  const [heldBackIds, setHeldBackIds] = useState<string[]>([]);
+  const [heldBack, setHeldBack] = useState<HeldBack>({ ids: [], presetId: null });
   const skillUpdateCheckedRef = useRef(false);
   const appUpdateCheckedRef = useRef(false);
   const lastUpdateNotificationRef = useRef<string | null>(null);
@@ -335,14 +341,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
               // overwritten files, and nobody was here to ask.
               if (result.held_back_ids.length > 0) {
                 toast.warning(
-                  i18n.t("mySkills.heldBack.title", { count: result.held_back_ids.length }),
+                  i18n.t("mySkills.heldBack.notice", { count: result.held_back_ids.length }),
                   {
                     id: AUTO_UPDATE_HELD_BACK_TOAST_ID,
                     duration: 8000,
                     action: {
                       label: i18n.t("mySkills.viewUpdates"),
                       onClick: () => {
-                        setHeldBackIds(result.held_back_ids);
+                        setHeldBack({ ids: result.held_back_ids, presetId: null });
                         openLibrary();
                       },
                     },
@@ -411,8 +417,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         detailSkillId,
         appUpdate,
         refreshAppUpdate,
-        heldBackIds,
-        setHeldBackIds,
+        heldBack,
+        setHeldBack,
         refreshAppData,
         refreshPresets,
         refreshTools,

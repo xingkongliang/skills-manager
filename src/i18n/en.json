@@ -477,7 +477,8 @@
     "keptCopiesOnDelete": "The edited copies in agent folders were kept: {{paths}}",
     "updatesOnly": "Updates ({{count}})",
     "heldBack": {
-      "title": "{{count}} Skill(s) not updated",
+      "title": "{{count}} skill(s) not updated",
+      "notice": "{{count}} skill update(s) need your confirmation",
       "description": "Updating them would remove or overwrite files, so nothing was changed. Choose Update… to see which files, then decide.",
       "update": "Update…"
     },
@@ -871,7 +872,6 @@
     "skills": "skill list",
     "success": "Operation successful",
     "cancel": "Cancel",
-    "close": "Close",
     "close": "Close",
     "confirm": "Confirm",
     "delete": "Delete",
