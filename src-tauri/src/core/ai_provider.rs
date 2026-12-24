@@ -1149,7 +1149,7 @@ mod tests {
         let script = write_script(
             &dir,
             "hang-with-grandchild.sh",
-            "sleep 3 &\nsleep 10\n",
+            "sleep 10 &\nsleep 20\n",
         );
         let started = Instant::now();
         let err = run_cli_with_timeout(
@@ -1167,7 +1167,7 @@ mod tests {
             err.message
         );
         assert!(
-            elapsed < Duration::from_millis(1500),
+            elapsed < Duration::from_secs(5),
             "CLI timeout blocked on grandchild holding stderr for {elapsed:?}"
         );
     }
@@ -1179,7 +1179,7 @@ mod tests {
         let script = write_script(
             &dir,
             "exit-with-grandchild.sh",
-            "sleep 3 &\necho 'child exited with failure' >&2\nexit 7\n",
+            "sleep 10 &\necho 'child exited with failure' >&2\nexit 7\n",
         );
         let started = Instant::now();
         let err = run_cli_with_timeout(
@@ -1198,7 +1198,7 @@ mod tests {
             err.message
         );
         assert!(
-            elapsed < Duration::from_millis(1500),
+            elapsed < Duration::from_secs(5),
             "CLI error return blocked on grandchild holding stderr for {elapsed:?}"
         );
     }
