@@ -607,17 +607,29 @@ fn run_sync_blocking(
         let status = git_backup::get_status(skills_dir)?;
         let needs_push =
             committed || status.ahead > 0 || status.upstream_health == "no_upstream";
-        if !needs_push {
+        // Automatic backup (§3.4) commits and pushes without a snapshot tag, so
+        // HEAD can already be on the remote with no entry in the backup
+        // history. A manual backup marks it as one (#757).
+        let only_tag = !needs_push
+            && status.upstream_health == "healthy"
+            && status.current_snapshot_tag.is_none();
+        if !needs_push && !only_tag {
             break;
         }
         // Reuses an existing tag on HEAD, so retries don't mint duplicates.
-        snapshot_tag = Some(git_backup::create_snapshot_tag_unlocked(skills_dir)?);
+        let tag = git_backup::create_snapshot_tag_unlocked(skills_dir)?;
         match git_backup::push_unlocked(skills_dir) {
             Ok(()) => {
+                snapshot_tag = Some(tag);
                 pushed = true;
                 break;
             }
             Err(e) => {
+                // With nothing else to push, a tag left on HEAD would make the
+                // next sync skip it as already backed up.
+                if only_tag {
+                    git_backup::delete_snapshot_tag_unlocked(skills_dir, &tag)?;
+                }
                 let msg = format!("{e:#}");
                 let rejected = msg.contains("non-fast-forward")
                     || msg.contains("fetch first")
@@ -1123,6 +1135,176 @@ mod tests {
         assert!(quiet.merge.is_none());
         assert!(!quiet.pushed);
         assert!(quiet.snapshot_tag.is_none());
+    }
+
+    #[test]
+    fn sync_tags_a_head_that_auto_backup_already_pushed() {
+        let env = test_env();
+        let remote = env._tmp.path().join("remote.git");
+        git(
+            env._tmp.path(),
+            &[
+                "init",
+                "--bare",
+                "--initial-branch=main",
+                remote.to_str().unwrap(),
+            ],
+        );
+        crate::core::git_backup::init_repo_unlocked(&env.skills_dir, "Device A").unwrap();
+        crate::core::git_backup::set_remote_unlocked(&env.skills_dir, remote.to_str().unwrap())
+            .unwrap();
+        crate::core::git_backup::push_unlocked(&env.skills_dir).unwrap();
+        run_sync_blocking(&env.store, &env.skills_dir, "backup").unwrap();
+
+        // What an automatic backup round does: commit and push, no tag.
+        std::fs::write(env.skills_dir.join("auto.md"), "a").unwrap();
+        crate::core::git_backup::commit_all_unlocked(&env.skills_dir, "auto backup").unwrap();
+        crate::core::git_backup::push_unlocked(&env.skills_dir).unwrap();
+        let status = crate::core::git_backup::get_status(&env.skills_dir).unwrap();
+        assert_eq!(status.ahead, 0);
+        assert!(status.current_snapshot_tag.is_none());
+
+        // "Back up again" now marks that HEAD as a backup point and pushes it.
+        let outcome = run_sync_blocking(&env.store, &env.skills_dir, "backup").unwrap();
+        assert!(!outcome.committed);
+        assert!(outcome.pushed);
+        let tag = outcome.snapshot_tag.expect("HEAD must get a snapshot tag");
+        let status = crate::core::git_backup::get_status(&env.skills_dir).unwrap();
+        assert_eq!(status.current_snapshot_tag.as_deref(), Some(tag.as_str()));
+        let remote_tags = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&remote)
+            .args(["tag", "--list", "sm-v-*"])
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&remote_tags.stdout).contains(&tag));
+
+        // Once HEAD carries a tag, a further sync stays a no-op.
+        let quiet = run_sync_blocking(&env.store, &env.skills_dir, "backup").unwrap();
+        assert!(!quiet.pushed);
+        assert!(quiet.snapshot_tag.is_none());
+    }
+
+    #[test]
+    fn sync_retries_a_snapshot_tag_whose_push_failed() {
+        let env = test_env();
+        let remote = env._tmp.path().join("remote.git");
+        git(
+            env._tmp.path(),
+            &[
+                "init",
+                "--bare",
+                "--initial-branch=main",
+                remote.to_str().unwrap(),
+            ],
+        );
+        crate::core::git_backup::init_repo_unlocked(&env.skills_dir, "Device A").unwrap();
+        crate::core::git_backup::set_remote_unlocked(&env.skills_dir, remote.to_str().unwrap())
+            .unwrap();
+        crate::core::git_backup::push_unlocked(&env.skills_dir).unwrap();
+        run_sync_blocking(&env.store, &env.skills_dir, "backup").unwrap();
+
+        // An automatic backup round leaves an untagged HEAD on the remote.
+        std::fs::write(env.skills_dir.join("auto.md"), "a").unwrap();
+        crate::core::git_backup::commit_all_unlocked(&env.skills_dir, "auto backup").unwrap();
+        crate::core::git_backup::push_unlocked(&env.skills_dir).unwrap();
+
+        // The remote is unreachable during the manual backup.
+        let gone = env._tmp.path().join("gone.git");
+        git(
+            &env.skills_dir,
+            &["remote", "set-url", "origin", gone.to_str().unwrap()],
+        );
+        assert!(run_sync_blocking(&env.store, &env.skills_dir, "backup").is_err());
+        let status = crate::core::git_backup::get_status(&env.skills_dir).unwrap();
+        assert!(
+            status.current_snapshot_tag.is_none(),
+            "a tag that was not pushed must not stay on HEAD"
+        );
+
+        // Once the remote is back, the next backup tags HEAD and pushes the tag.
+        git(
+            &env.skills_dir,
+            &["remote", "set-url", "origin", remote.to_str().unwrap()],
+        );
+        let outcome = run_sync_blocking(&env.store, &env.skills_dir, "backup").unwrap();
+        assert!(outcome.pushed);
+        let tag = outcome.snapshot_tag.expect("HEAD must get a snapshot tag");
+        let remote_tags = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&remote)
+            .args(["tag", "--list", "sm-v-*"])
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&remote_tags.stdout).contains(&tag));
+    }
+
+    /// Another device backs up between this one's fetch and its push. The hook
+    /// makes that happen the moment the snapshot tag is created.
+    #[cfg(unix)]
+    #[test]
+    fn sync_tagging_a_pushed_head_retries_when_another_device_pushes_first() {
+        use std::os::unix::fs::PermissionsExt;
+        let env = test_env();
+        let remote = env._tmp.path().join("remote.git");
+        let other = env._tmp.path().join("other");
+        git(
+            env._tmp.path(),
+            &["init", "--bare", "--initial-branch=main", remote.to_str().unwrap()],
+        );
+        crate::core::git_backup::init_repo_unlocked(&env.skills_dir, "Device A").unwrap();
+        crate::core::git_backup::set_remote_unlocked(&env.skills_dir, remote.to_str().unwrap())
+            .unwrap();
+        crate::core::git_backup::push_unlocked(&env.skills_dir).unwrap();
+        run_sync_blocking(&env.store, &env.skills_dir, "backup").unwrap();
+        std::fs::write(env.skills_dir.join("auto.md"), "a").unwrap();
+        crate::core::git_backup::commit_all_unlocked(&env.skills_dir, "auto backup").unwrap();
+        crate::core::git_backup::push_unlocked(&env.skills_dir).unwrap();
+        let tags_before = snapshot_tags(&env.skills_dir);
+
+        git(
+            env._tmp.path(),
+            &["clone", "-q", remote.to_str().unwrap(), other.to_str().unwrap()],
+        );
+        crate::core::git_backup::configure_device_identity(&other, "Device B").unwrap();
+        std::fs::write(other.join("from-b.md"), "b").unwrap();
+        crate::core::git_backup::commit_all_unlocked(&other, "from B").unwrap();
+        let hook = env.skills_dir.join(".git/hooks/reference-transaction");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(
+            &hook,
+            format!(
+                "#!/bin/sh\n[ \"$1\" = committed ] && grep -q refs/tags/sm-v- || exit 0\n\
+                 unset $(git rev-parse --local-env-vars)\ngit -C '{}' push -q origin main\n",
+                other.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // The machine running this may have a global hooks folder.
+        let hooks = hook.parent().unwrap().to_str().unwrap();
+        git(&env.skills_dir, &["config", "core.hooksPath", hooks]);
+
+        let outcome = run_sync_blocking(&env.store, &env.skills_dir, "backup").unwrap();
+        assert!(outcome.merge.is_some(), "the other device's backup must be pulled in");
+        assert!(env.skills_dir.join("from-b.md").exists());
+        // One new entry, for the merged state; none for the HEAD it replaced.
+        let tag = outcome.snapshot_tag.expect("HEAD must get a snapshot tag");
+        let mut expected = tags_before;
+        expected.push(tag);
+        expected.sort();
+        assert_eq!(snapshot_tags(&env.skills_dir), expected);
+        assert_eq!(snapshot_tags(&remote), expected);
+    }
+
+    fn snapshot_tags(repo: &Path) -> Vec<String> {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["tag", "--list", "sm-v-*"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect()
     }
 
     #[test]

@@ -330,7 +330,7 @@ export function Sidebar() {
                                         isActive ? "border-accent/30 bg-accent/10" : "group-hover:border-border"
                                       )}
                                     />
-                                    <span className="flex-1 truncate">{tool.display_name}</span>
+                                    <span className="flex-1 truncate" title={tool.display_name}>{tool.display_name}</span>
                                     <span className="ml-auto flex h-[18px] w-[32px] shrink-0 items-center justify-end group-hover:hidden">
                                       {skillCount > 0 && (
                                         <span className={cn(
@@ -429,7 +429,7 @@ export function Sidebar() {
                                       ? <Link2 className="h-3 w-3" />
                                       : <FolderOpen className="h-3 w-3" />}
                                   </span>
-                                  <span className="flex-1 truncate">{project.name}</span>
+                                  <span className="flex-1 truncate" title={project.name}>{project.name}</span>
                                   <span className="ml-auto flex h-[18px] w-[52px] shrink-0 items-center justify-end gap-2 group-hover:hidden">
                                     {healthIndicator && (
                                       <span
@@ -537,7 +537,7 @@ export function Sidebar() {
                               >
                                 <button
                                   onClick={() => handleSwitchPreset(preset.id)}
-                                  title={preset.description || undefined}
+                                  title={preset.description ? `${preset.name} — ${preset.description}` : preset.name}
                                   className={cn(
                                     "flex min-w-0 flex-1 items-center gap-2 px-2.5 py-[7px] text-left text-[14px] leading-5 outline-none",
                                     isActive ? "font-medium text-primary" : "text-tertiary group-hover:text-secondary"

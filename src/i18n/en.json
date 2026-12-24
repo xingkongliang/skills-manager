@@ -571,6 +571,7 @@
     "gitDesc": "Enter a public or private Git repository URL. For private repos, ensure SSH keys are configured.",
     "repoUrl": "Repository URL",
     "repoUrlPlaceholder": "https://github.com/user/repo.git or git@github.com...",
+    "knownRepos": "Pick more from a repository you installed from",
     "gitAlreadyInstalled": "\"{{name}}\" is already installed. Reinstalling will update it.",
     "onlyThisContributor": "Only this contributor",
     "installClone": "Clone & Preview",
@@ -580,6 +581,9 @@
       "selectAll": "Select All",
       "deselectAll": "Deselect All",
       "namePlaceholder": "Skill name",
+      "searchPlaceholder": "Search skills by name or description...",
+      "noMatch": "No skills match your search",
+      "selected": "{{count}} selected",
       "confirm": "Import Selected",
       "empty": "No importable skills found"
     },

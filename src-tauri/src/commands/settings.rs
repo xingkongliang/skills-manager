@@ -16,6 +16,18 @@ pub struct AppUpdateInfo {
     pub release_url: String,
 }
 
+const APP_RELEASES_URL: &str = "https://github.com/xingkongliang/skills-manager/releases";
+/// The release asset `tauri-plugin-updater` already consumes. It is a plain
+/// file served by GitHub Releases, so it is not subject to the 60-requests-per-hour
+/// anonymous quota of `api.github.com`.
+const APP_LATEST_JSON_URL: &str =
+    "https://github.com/xingkongliang/skills-manager/releases/latest/download/latest.json";
+/// Asked only when `latest.json` cannot be read. The updater depends on that same
+/// file, so without a second source one failure would hide the new version and
+/// the download link together.
+const APP_LATEST_RELEASE_API_URL: &str =
+    "https://api.github.com/repos/xingkongliang/skills-manager/releases/latest";
+
 #[tauri::command]
 pub async fn get_settings(
     key: String,
@@ -170,6 +182,46 @@ pub async fn open_central_repo_folder() -> Result<(), AppError> {
     .await?
 }
 
+/// Reads `version` (`latest.json`) or `tag_name` (Releases API).
+fn parse_latest_release(body: &serde_json::Value) -> Result<(String, String), AppError> {
+    let raw_version = body["version"]
+        .as_str()
+        .or_else(|| body["tag_name"].as_str())
+        .ok_or_else(|| AppError::network("No version in the update response"))?;
+    let latest_version = raw_version
+        .strip_prefix('v')
+        .unwrap_or(raw_version)
+        .to_string();
+    let release_url = format!("{APP_RELEASES_URL}/tag/v{latest_version}");
+    Ok((latest_version, release_url))
+}
+
+fn fetch_release(
+    client: &reqwest::blocking::Client,
+    url: &str,
+) -> Result<(String, String), AppError> {
+    let body: serde_json::Value = client
+        .get(url)
+        .send()
+        .map_err(|e| AppError::network(format!("Network error: {e}")))?
+        .error_for_status()
+        .map_err(|e| AppError::network(format!("Update endpoint returned an error: {e}")))?
+        .json()
+        .map_err(|e| AppError::network(format!("Failed to parse response: {e}")))?;
+    parse_latest_release(&body)
+}
+
+fn fetch_latest_release(
+    client: &reqwest::blocking::Client,
+    manifest_url: &str,
+    api_url: &str,
+) -> Result<(String, String), AppError> {
+    fetch_release(client, manifest_url).or_else(|e| {
+        log::warn!("latest.json unavailable, asking the Releases API: {e}");
+        fetch_release(client, api_url)
+    })
+}
+
 #[tauri::command]
 pub async fn check_app_update(
     app: tauri::AppHandle,
@@ -180,22 +232,8 @@ pub async fn check_app_update(
     tauri::async_runtime::spawn_blocking(move || {
         let client = skillssh_api::build_http_client(proxy_url.as_deref(), 15);
 
-        let resp: serde_json::Value = client
-            .get("https://api.github.com/repos/xingkongliang/skills-manager/releases/latest")
-            .send()
-            .map_err(|e| AppError::network(format!("Network error: {e}")))?
-            .json()
-            .map_err(|e| AppError::network(format!("Failed to parse response: {e}")))?;
-
-        let tag = resp["tag_name"]
-            .as_str()
-            .ok_or_else(|| AppError::network("No tag_name in response"))?;
-        let latest_version = tag.strip_prefix('v').unwrap_or(tag).to_string();
-        let release_url = resp["html_url"]
-            .as_str()
-            .unwrap_or("https://github.com/xingkongliang/skills-manager/releases")
-            .to_string();
-
+        let (latest_version, release_url) =
+            fetch_latest_release(&client, APP_LATEST_JSON_URL, APP_LATEST_RELEASE_API_URL)?;
         let has_update = version_gt(&latest_version, &current_version);
 
         Ok(AppUpdateInfo {
@@ -681,6 +719,92 @@ mod tests {
         let out = collapse_consecutive_repeats(log);
         assert_eq!(out.lines().count(), 3);
         assert!(!out.contains("repeated"));
+    }
+
+    #[test]
+    fn parse_latest_release_reads_version_and_builds_url() {
+        let body = serde_json::json!({ "version": "1.44.0" });
+        let (version, url) = parse_latest_release(&body).unwrap();
+        assert_eq!(version, "1.44.0");
+        assert_eq!(
+            url,
+            "https://github.com/xingkongliang/skills-manager/releases/tag/v1.44.0"
+        );
+    }
+
+    #[test]
+    fn parse_latest_release_accepts_v_prefix() {
+        let body = serde_json::json!({ "version": "v1.44.0" });
+        let (version, _) = parse_latest_release(&body).unwrap();
+        assert_eq!(version, "1.44.0");
+    }
+
+    #[test]
+    fn parse_latest_release_rejects_missing_version() {
+        let body = serde_json::json!({});
+        assert!(parse_latest_release(&body).is_err());
+    }
+
+    /// Serves one canned response and returns its URL. A URL whose listener is
+    /// already gone stands in for an endpoint that must not be needed.
+    fn serve_once(status: &'static str, body: &'static str) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0u8; 2048]);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        });
+        url
+    }
+
+    fn unreachable_url() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}/", listener.local_addr().unwrap())
+    }
+
+    fn test_client() -> reqwest::blocking::Client {
+        reqwest::blocking::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn latest_release_does_not_need_the_api_when_the_manifest_answers() {
+        let manifest = serve_once("200 OK", r#"{"version":"1.48.0"}"#);
+        let (version, _) =
+            fetch_latest_release(&test_client(), &manifest, &unreachable_url()).unwrap();
+        assert_eq!(version, "1.48.0");
+    }
+
+    #[test]
+    fn latest_release_falls_back_to_the_api_when_the_manifest_fails() {
+        let manifest = serve_once("404 Not Found", "{}");
+        let api = serve_once("200 OK", r#"{"tag_name":"v1.48.0"}"#);
+        let (version, url) = fetch_latest_release(&test_client(), &manifest, &api).unwrap();
+        assert_eq!(version, "1.48.0");
+        assert!(url.ends_with("/releases/tag/v1.48.0"));
+    }
+
+    #[test]
+    fn latest_release_reports_an_http_error_instead_of_a_missing_version() {
+        let manifest = serve_once("404 Not Found", "{}");
+        let api = serve_once("403 Forbidden", r#"{"message":"rate limit exceeded"}"#);
+        let err = fetch_latest_release(&test_client(), &manifest, &api).unwrap_err();
+        assert!(err.to_string().contains("403"), "{err}");
+    }
+
+    #[test]
+    fn version_gt_compares_semver() {
+        assert!(version_gt("1.46.1", "1.46.0"));
+        assert!(!version_gt("1.46.0", "1.46.0"));
+        assert!(!version_gt("1.45.9", "1.46.0"));
     }
 }
 

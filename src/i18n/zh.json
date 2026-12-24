@@ -571,6 +571,7 @@
     "gitDesc": "输入公共或私有 Git 仓库地址。私有仓库请确保本地已配置对应的 SSH 密钥。",
     "repoUrl": "仓库地址",
     "repoUrlPlaceholder": "https://github.com/user/repo.git 或 git@github.com...",
+    "knownRepos": "从装过的仓库里再选几个",
     "gitAlreadyInstalled": "\"{{name}}\" 已安装，重新安装将会更新。",
     "onlyThisContributor": "仅看该贡献者",
     "installClone": "克隆并预览",
@@ -580,6 +581,9 @@
       "selectAll": "全选",
       "deselectAll": "取消全选",
       "namePlaceholder": "技能名称",
+      "searchPlaceholder": "搜索 Skill 名称或描述...",
+      "noMatch": "没有匹配的 Skill",
+      "selected": "已选 {{count}} 项",
       "confirm": "导入选中项",
       "empty": "未发现可导入的技能"
     },
