@@ -53,7 +53,7 @@
 
 新增 `src-tauri/src/core/ai_task.rs`（或等价模块），由 Tauri 在 `lib.rs` 中 `.manage(Arc<AiTaskManager>)`：
 
-- `AiTaskManager`：`Mutex<TaskState>` 保存最近一次任务快照、当前取消标志 `Arc<AtomicBool>`，以及单调递增的 `revision` 与 `task_id`。
+- `AiTaskManager`：`Mutex<TaskState>` 保存最近一次任务快照、当前取消标志 `Arc<AtomicBool>`、最近一次失败/取消任务的内存续跑计划（剩余技能 ID 列表），以及单调递增的 `revision` 与 `task_id`。续跑计划不持久化，应用重启即清空。
 - 后台工作线程：`start_ai_organization` 校验后立即返回快照，线程逐批调用 provider，每批写入组织文件后更新并广播进度；不再让命令等待整轮结束。
 - 事件：每次快照变化，通过 `AppHandle::emit("ai-task-updated", &snapshot)` 通知前端。
 
@@ -67,11 +67,11 @@
 | `force` | boolean | 本次是否强制重新分析 |
 | `cancelRequested` | boolean | 是否已请求停止（进程仍在收尾时为 true） |
 | `totalSkills` | number | 启动时的技能总数 |
-| `analyzedSkills` | number | 当前已有分析结果的启动时技能数（每保存一批递增） |
-| `totalItems` | number | 本次运行需处理的技能数（非强制时只算未分析项） |
-| `processedItems` | number | 本次运行已成功保存的技能数 |
+| `analyzedSkills` | number | 启动时技能中当前已有分析结果的数量（按保存后的结果数统计；强制重跑时旧结果仍在，所以一开始通常等于 `totalSkills`） |
+| `totalItems` | number | 本次运行 todo 中的技能数（含续跑计划中的剩余项；非强制首次运行只算未分析项） |
+| `processedItems` | number | 本次运行已成功保存的技能数；部分成功的批次只按实际保存条数递增 |
 | `totalBatches` | number | `ceil(totalItems / 20)` |
-| `completedBatches` | number | 已成功保存的批次数 |
+| `completedBatches` | number | provider 返回至少一条有效结果并成功保存的批次数（部分成功批次也计 1 次） |
 | `percent` | number | 本次运行进度整数 0–100；`totalItems > 0` 时为 `floor(processedItems * 100 / totalItems)`（completed 为 100），`totalItems == 0` 且 completed 为 100，其余为 0 |
 | `startedAt` / `finishedAt` | number \| null | 毫秒时间戳 |
 | `error` | string \| null | 可安全展示给用户的失败原因 |
@@ -84,22 +84,28 @@
 
 - `start_ai_organization(force: bool, app: AppHandle, state: State<Arc<AiTaskManager>>, store: State<Arc<SkillStore>>) -> Result<AiTaskSnapshot, AppError>`
   - 校验设置启用（否则直接返回错误，不创建任务）；若已有 running 任务返回明确错误，不启动第二个。
-  - 读取启动时的设置快照与技能列表；计算 todo（`force` 时全部技能，否则 `ai-organization.json` 中尚无结果的技能）。
+  - 读取启动时的设置快照与技能列表；计算 todo：
+    - `force=true`：全部当前技能（新计划，不沿用旧续跑计划）。
+    - `force=false` 且存在内存续跑计划：取「续跑计划中仍存在的技能」与「`ai-organization.json` 中尚无结果的技能」的并集，按当前技能列表顺序去重；这样强制重跑中断后只补本轮尚未成功保存的技能，不重跑已完成项。
+    - `force=false` 且无续跑计划：只取当前未分析的技能。
+    - 应用重启后续跑计划为空：若上次强制运行中断，所有技能仍有旧结果，AI 分类页保持「重新分析」；任务页为 idle，不会虚假承诺继续。
   - 创建 running 快照并立即返回、发出事件；随后在线程中执行。
-  - `todo` 为空时直接转为 completed（percent=100），不调用 provider。
+  - `todo` 为空时直接转为 completed（percent=100）、清空续跑计划，不调用 provider。
 - `get_ai_task(state: State<Arc<AiTaskManager>>) -> AiTaskSnapshot`：返回当前快照，供应用启动时同步。
-- `cancel_ai_task(state: State<Arc<AiTaskManager>>) -> AiTaskSnapshot`：将当前任务取消标志置 true，更新 `cancelRequested=true` 并发出事件；若当前无 running 任务则为无操作错误或返回当前快照（实现计划中固定一种并测试）。
+- `cancel_ai_task(state: State<Arc<AiTaskManager>>) -> AiTaskSnapshot`：将当前任务取消标志置 true，更新 `cancelRequested=true` 并发出事件；若当前无 running 任务则幂等返回当前快照，不报错。
 - 旧 `organize_skills` 命令及前端 `organizeSkills` API 由上述接口取代；相关测试与调用点同步迁移。
 
 ### 4.4 批次循环、持久化与取消
 
-- 复用 `build_analysis_prompt`、`parse_analysis_response`、`merge_analysis`、`write_organization_file`，保持每批成功解析后立即落盘的语义。
+- 复用 `build_analysis_prompt`、`parse_analysis_response`、`merge_analysis`、`write_organization_file`，保持每批至少解析出一条有效结果后立即落盘的语义。
+- 部分批次结果：现有 `parse_analysis_response` 允许模型只返回部分有效技能（忽略缺失、重复或字段无效的条目）。任务按实际有效结果保存并仅将 `processedItems` 增加实际保存条数；`completedBatches` 加 1；缺失 ID 不计入已处理，也不伪造结果。继续处理后续批次；全部批次跑完后若 `processedItems < totalItems`，任务必须转为 `failed`（error 说明还有多少技能未返回有效结果），并把所有尚未成功保存的 todo ID 写入内存续跑计划，不能静默标记 completed。若某批一条有效结果都没有，`parse_analysis_response` 直接报错，该批不保存，任务 failed，当前批与后续批 ID 进入续跑计划。
+- 完成判定：仅当本次 todo 的每个技能都已成功保存（`processedItems == totalItems`）才转为 `completed`、percent=100 并清空续跑计划；`totalItems == 0` 视为已完成。
 - 任务线程在每次调用 provider 前检查取消标志；取消后不再发起下一批。
 - 取消感知的 CLI 执行：为现有 20ms 轮询的 CLI 等待逻辑增加可选的 `Arc<AtomicBool>` 检查。检测到取消时杀死子进程组并回收，返回 `AppError::cancelled("AI 分析任务已停止")`。连接测试等旧调用保持原超时行为。
 - HTTP provider 的请求本身不可中途打断：取消后要等当前请求返回或超时；期间任务保持 running + `cancelRequested=true`，前端显示「正在停止…」。返回后若已请求取消，则丢弃该批结果并进入 cancelled。
-- 每批 provider 返回后先检查取消；只有未被取消且解析、合并、写入成功后才增加 `processedItems`/`completedBatches`/`analyzedSkills`、更新 `percent` 并发事件。
-- 任一批失败：保存已完成批次，任务转为 failed，记录现有安全错误文本，`finishedAt` 更新并广播；之后可用 `start(false)` 从未分析项继续。
-- 应用退出：内存中的 running 任务直接消失；已保存批次保留在 `ai-organization.json`，下次打开 AI 分类页可继续。
+- 每批 provider 返回后先检查取消；只有未被取消且解析、合并、写入成功后才增加 `processedItems`（按实际保存条数）/`completedBatches`、更新 `analyzedSkills` 与 `percent` 并发事件。
+- 任一批失败或被取消：保存已完成批次，任务分别转为 failed/cancelled，记录安全错误文本（取消为明确文案），`finishedAt` 更新并广播；把尚未成功保存的 todo ID 存入内存续跑计划，之后 `start(false)` 只处理这些剩余项（以及期间新增的未分析项）。
+- 应用退出：内存中的 running 任务与续跑计划直接消失；已保存批次保留在 `ai-organization.json`，下次打开 AI 分类页按实际已分析数量决定「继续分析」或「重新分析」。
 
 ### 4.5 并发与锁
 
@@ -137,7 +143,7 @@
 - 核心面板：状态标签、大号 `{percent}%`、进度条（`role="progressbar"`，aria-valuemin=0、aria-valuemax=100、aria-valuenow=percent），以及「已处理 processedItems / totalItems 项 · 已完成 completedBatches / totalBatches 批」「已分析技能 analyzedSkills / totalSkills」「开始时间（本地化显示）」。失败/停止时保留已完成计数；无任务时隐藏/显示空态。
 - 按状态展示操作：
   - **running**：显示「停止任务」按钮（Square 图标）；`cancelRequested` 时禁用并显示「正在停止…」；说明「已完成批次会自动保存，可稍后继续」。
-  - **failed**：错误提示（带 `role="alert"`），若仍有未处理项显示「重试未完成项」调用 `startTask(false)`；调用失败显示页面内错误。
+  - **failed**：错误提示（带 `role="alert"`），若仍有未处理项（`processedItems < totalItems`）显示「重试未完成项」调用 `startTask(false)`，续跑本轮尚未成功保存的技能；调用失败显示页面内错误。
   - **cancelled**：提示「任务已停止，已完成的结果已保存」；若仍有未完成项显示「继续未完成项」调用 `startTask(false)`。
   - **completed**：完成提示 + 主按钮「查看 AI 分类」，导航到 `/my-skills?group=ai`。
   - **idle**：空态图标/文案「暂无 AI 分析任务」+ 次按钮「前往 AI 分类」，导航到 `/my-skills?group=ai`。
@@ -166,7 +172,8 @@
   - start 立即返回 running；阻塞 provider 时快照可查询、可收到进度事件；每批持久化后 `processedItems`/`completedBatches`/`percent` 单调递增；结束 completed 100%。
   - 并发 start 被拒绝且 provider 只被调用一次。
   - 取消：请求取消后当前 CLI 等待循环杀进程组并返回 cancelled；不再调用下一批；已保存批次保留；丢弃未保存的当前批。HTTP 模拟请求返回后观察到取消并进入 cancelled。
-  - 失败：中途批次失败后 failed 快照含安全错误、之前批次已落盘；再次 `start(false)` 只处理剩余项。
+  - 失败：中途批次失败后 failed 快照含安全错误、之前批次已落盘；再次 `start(false)` 只处理剩余项（包括被取消/失败的强制重跑未完成项）。
+  - 部分返回：20 项批次只返回 5 条有效结果时保存这 5 条、`processedItems += 5`、`completedBatches += 1` 并继续下批；所有批次结束后未覆盖全部 todo 则 failed 并保留未返回 ID 的续跑计划；`start(false)` 只请求缺失项；不能出现 completed 但 `processedItems < totalItems`。
   - `todo` 为空时立即 completed、不调用 provider；未启用设置时 start 报错且不创建 running 快照。
   - 长时间 provider 调用期间 `save_ai_settings` 不被整轮写锁阻塞；每批保存保留新 customPrompt。
 - 迁移/更新原 `organize_with` 相关测试，保持每批落盘、坏批次前批保留、并发不双跑、设置保存不覆盖分析结果等语义。
@@ -196,3 +203,4 @@
 - 取消 HTTP 请求无法即时中断，可能停在「正在停止…」直到请求超时；CLI 取消是即时的，符合本机百炼使用场景。
 - 运行期间更改设置不会影响当前任务，避免半途更换模型/提示词造成结果不一致。
 - 应用退出/崩溃后无活动任务恢复，但每批已落盘，不会丢失已完成分析结果。
+- 强制重跑被中断后，续跑计划仅保存在当前进程内存；应用重启后无法继续该轮剩余强制项，只能从 AI 分类页重新选择「重新分析」（旧结果与新结果可能混合，直到再次完成全量分析）。
