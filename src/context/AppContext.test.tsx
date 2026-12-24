@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act } from "react";
+import { toast } from "sonner";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mount, cleanup } from "../test-utils/mount";
 import type { ManagedSkill } from "../lib/tauri";
@@ -29,7 +30,7 @@ beforeEach(() => {
   mocks.invoke.mockImplementation(async (cmd: string) => {
     if (cmd === "get_managed_skills") return [gitSkill];
     if (cmd === "check_app_update") return { has_update: false };
-    if (cmd === "batch_update_skills") return { refreshed: 0, held_back: ["alpha"], kept_copies: [], failed: [] };
+    if (cmd === "batch_update_skills") return { refreshed: 0, held_back_ids: ["alpha"], kept_copies: [], failed: [] };
     if (cmd === "get_settings" || cmd === "get_active_preset") return null;
     // Slow like the real one (~200 ms), so `loading` actually renders as true
     // between refreshes instead of being batched away.
@@ -131,4 +132,28 @@ it("asks for the projects once per refresh, and never while they are still loadi
   // The one that was running, and one more for all that changed meanwhile.
   expect(calls("get_projects")).toBeLessThanOrEqual(3);
   expect(calls("get_projects")).toBeGreaterThanOrEqual(2);
+});
+
+// #787: nobody is there to ask at startup, so the notice has to lead to the list.
+it("opens the library on what an automatic update left alone", async () => {
+  const respond = mocks.invoke.getMockImplementation()!;
+  mocks.invoke.mockImplementation(async (cmd: string, args?: { key: string }) =>
+    cmd === "get_settings" && args?.key === "auto_update_apply" ? "on" : respond(cmd)
+  );
+  const warning = vi.spyOn(toast, "warning");
+  const Probe = () => <p>{useApp().heldBackIds.join()}</p>;
+  const node = mount(
+    <AppProvider>
+      <Probe />
+    </AppProvider>
+  );
+  await advance(300);
+  await advance(3500);
+  expect(warning).toHaveBeenCalledTimes(1);
+  expect(node.querySelector("p")!.textContent).toBe("");
+
+  const { action } = warning.mock.calls[0][1] as { action: { onClick: () => void } };
+  act(() => action.onClick());
+  expect(node.querySelector("p")!.textContent).toBe("alpha");
+  expect(window.location.pathname).toBe("/my-skills");
 });

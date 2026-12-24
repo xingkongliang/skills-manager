@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components */
-import { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from "react";
+import { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { AppUpdateInfo, ManagedSkill, Project, Preset, ToolInfo } from "../lib/tauri";
 import * as api from "../lib/tauri";
@@ -22,6 +22,9 @@ interface AppState {
    *  update is always started by the user from Settings. */
   appUpdate: AppUpdateInfo | null;
   refreshAppUpdate: () => Promise<AppUpdateInfo>;
+  /** Skills a batch update left alone, while the user is going through them. */
+  heldBackIds: string[];
+  setHeldBackIds: Dispatch<SetStateAction<string[]>>;
   refreshAppData: () => Promise<void>;
   refreshPresets: () => Promise<void>;
   refreshTools: () => Promise<void>;
@@ -56,6 +59,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [helpOpen, setHelpOpen] = useState(false);
   const [detailSkillId, setDetailSkillId] = useState<string | null>(null);
   const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null);
+  const [heldBackIds, setHeldBackIds] = useState<string[]>([]);
   const skillUpdateCheckedRef = useRef(false);
   const appUpdateCheckedRef = useRef(false);
   const lastUpdateNotificationRef = useRef<string | null>(null);
@@ -190,6 +194,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, [refreshAppData]);
 
+  const openLibrary = useCallback(() => {
+    setDetailSkillId(null);
+    if (!window.location.pathname.endsWith("/my-skills")) {
+      window.history.pushState(null, "", "/my-skills");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    }
+  }, []);
+
   const notifyUpdatableSkills = useCallback((skills: ManagedSkill[]) => {
     const updatable = skills
       .filter((s) => s.update_status === "update_available")
@@ -214,17 +226,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
         duration: 8000,
         action: {
           label: i18n.t("mySkills.viewUpdates"),
-          onClick: () => {
-            setDetailSkillId(null);
-            if (!window.location.pathname.endsWith("/my-skills")) {
-              window.history.pushState(null, "", "/my-skills");
-              window.dispatchEvent(new PopStateEvent("popstate"));
-            }
-          },
+          onClick: openLibrary,
         },
       }
     );
-  }, []);
+  }, [openLibrary]);
 
   const refreshAppUpdate = useCallback(async () => {
     const info = await api.checkAppUpdate();
@@ -325,15 +331,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
                   { id: AUTO_UPDATED_TOAST_ID }
                 );
               }
-              // Held back rather than applied: updating would have removed
-              // files the new version does not have, and nobody was here to ask.
-              if (result.held_back.length > 0) {
+              // Held back rather than applied: updating would have removed or
+              // overwritten files, and nobody was here to ask.
+              if (result.held_back_ids.length > 0) {
                 toast.warning(
-                  i18n.t("mySkills.batchHeldBack", {
-                    count: result.held_back.length,
-                    names: result.held_back.slice(0, 3).join("、"),
-                  }),
-                  { id: AUTO_UPDATE_HELD_BACK_TOAST_ID }
+                  i18n.t("mySkills.heldBack.title", { count: result.held_back_ids.length }),
+                  {
+                    id: AUTO_UPDATE_HELD_BACK_TOAST_ID,
+                    duration: 8000,
+                    action: {
+                      label: i18n.t("mySkills.viewUpdates"),
+                      onClick: () => {
+                        setHeldBackIds(result.held_back_ids);
+                        openLibrary();
+                      },
+                    },
+                  }
                 );
               }
               warnKeptCopies(i18n.t, result.kept_copies);
@@ -398,6 +411,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         detailSkillId,
         appUpdate,
         refreshAppUpdate,
+        heldBackIds,
+        setHeldBackIds,
         refreshAppData,
         refreshPresets,
         refreshTools,

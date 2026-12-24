@@ -398,8 +398,8 @@ export interface BatchUpdateSkillsResult {
   source_gone: string[];
   refreshed: number;
   unchanged: number;
-  /** Skills left alone because updating would have removed files. */
-  held_back: string[];
+  /** Skills left alone because updating would have removed or overwritten files. */
+  held_back_ids: string[];
   /** Updated skills with an edited agent copy left on the old version. */
   kept_copies: string[];
   failed: string[];
