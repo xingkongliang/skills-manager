@@ -5,7 +5,6 @@ import { StatusBanner } from "./StatusBanner";
 import { CommandPalette } from "./CommandPalette";
 import { useApp } from "../context/AppContext";
 import { useTranslation } from "react-i18next";
-import { useDragWindow } from "../hooks/useDragWindow";
 import { rememberWorkspace } from "../lib/lastWorkspace";
 import { IS_MACOS } from "../lib/platform";
 import { cn } from "../utils";
@@ -13,7 +12,6 @@ import { cn } from "../utils";
 export function Layout() {
   const { t } = useTranslation();
   const { appError, refreshAppData } = useApp();
-  const onDrag = useDragWindow();
   const navigate = useNavigate();
   const { pathname } = useLocation();
   useEffect(() => rememberWorkspace(pathname), [pathname]);
@@ -43,8 +41,8 @@ export function Layout() {
       {/* Reserve the drag region for macOS overlay window controls. */}
       {IS_MACOS && (
         <div
-          onMouseDown={onDrag}
-          className="absolute inset-x-0 top-0 z-50 h-[28px] border-b border-border-subtle bg-bg-secondary"
+          data-tauri-drag-region
+          className="absolute inset-x-0 top-0 z-50 h-[28px] cursor-default select-none border-b border-border-subtle bg-bg-secondary"
         />
       )}
       <Sidebar />

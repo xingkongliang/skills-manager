@@ -36,8 +36,16 @@ pub struct SkillObj {
 
 /// Component-level equality (§2): `content` / `path` / `attrs` are compared
 /// independently.
+///
+/// The installed revision is left out: it describes the content, and an update
+/// check moves it whenever the repository has new commits, even if the skill
+/// did not change. Counting that as an edit would make two devices that checked
+/// at different times conflict.
 pub fn attrs_eq(a: &SkillMetaFile, b: &SkillMetaFile) -> bool {
-    a.name == b.name && a.enabled == b.enabled && a.tags == b.tags && a.source == b.source
+    a.name == b.name
+        && a.enabled == b.enabled
+        && a.tags == b.tags
+        && a.source.same_origin(&b.source)
 }
 
 pub fn skill_identical(a: &SkillObj, b: &SkillObj) -> bool {

@@ -8,10 +8,11 @@
 //! same plan (§10 convergence).
 
 use anyhow::{Result, bail};
+use git2::Oid;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::snapshot::{FileEntry, SkillObj, Snapshot, attrs_eq, skill_identical};
-use crate::core::sync_metadata::{SkillMetaFile, path_key};
+use crate::core::sync_metadata::{SkillMetaFile, SourceMeta, path_key};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
@@ -82,10 +83,15 @@ pub fn decide(input: &DecisionInput) -> Result<MergePlan> {
         };
         match snap.skills.get(id) {
             Some(obj) => {
+                let mut meta = obj.meta.clone();
+                // Either device may have pinned its own side of the same skill.
+                if let (Some(o), Some(t)) = (input.ours.skills.get(id), input.theirs.skills.get(id)) {
+                    meta.source.revision = merged_revision(obj.content, &obj.meta.source, [o, t]);
+                }
                 plan.skills.insert(
                     id.clone(),
                     PlannedSkill {
-                        meta: obj.meta.clone(),
+                        meta,
                         content: obj.content,
                         renamed_for_collision: false,
                         changed_from_theirs: *side == Side::Theirs,
@@ -129,7 +135,9 @@ pub fn decide(input: &DecisionInput) -> Result<MergePlan> {
             }
             (None, Some(o), Some(t)) => {
                 if skill_identical(o, t) {
-                    plan.skills.insert(id.clone(), planned(o, false));
+                    let mut skill = planned(o, false);
+                    skill.meta.source.revision = merged_revision(o.content, &o.meta.source, [o, t]);
+                    plan.skills.insert(id.clone(), skill);
                 } else {
                     // 双新增分叉 → true conflict, keep ours.
                     plan.skills.insert(id.clone(), planned(o, false));
@@ -260,6 +268,22 @@ fn only_separators_normalized(b: &SkillMetaFile, x: &SkillMetaFile) -> bool {
     attrs_eq(&normalized, x)
 }
 
+/// The installed revision of a merged skill: that of a side holding both the
+/// merged content and the merged source, since it is only true of those. With
+/// two such sides either will do, as the skill is the same at both revisions;
+/// the larger is taken so that every device picks the same one.
+fn merged_revision(
+    content: Option<Oid>,
+    source: &SourceMeta,
+    sides: [&SkillObj; 2],
+) -> Option<String> {
+    sides
+        .into_iter()
+        .filter(|s| s.content == content && s.meta.source.same_origin(source))
+        .filter_map(|s| s.meta.source.revision.clone())
+        .max()
+}
+
 /// Component-level merge (§3): content / path / attrs each decide
 /// independently; any per-component two-sided divergence conflicts the whole
 /// skill.
@@ -293,11 +317,11 @@ fn merge_components(b: &SkillObj, o: &SkillObj, t: &SkillObj) -> ComponentOutcom
             if attrs_eq(&o.meta, &t.meta) {
                 Some((o.meta.clone(), false))
             } else if only_separators_normalized(&b.meta, &o.meta)
-                && t.meta.source == b.meta.source
+                && t.meta.source.same_origin(&b.meta.source)
             {
                 Some((SkillMetaFile { source: o.meta.source.clone(), ..t.meta.clone() }, true))
             } else if only_separators_normalized(&b.meta, &t.meta)
-                && o.meta.source == b.meta.source
+                && o.meta.source.same_origin(&b.meta.source)
             {
                 Some((SkillMetaFile { source: t.meta.source.clone(), ..o.meta.clone() }, true))
             } else {
@@ -318,7 +342,10 @@ fn merge_components(b: &SkillObj, o: &SkillObj, t: &SkillObj) -> ComponentOutcom
                 path_key: path_key(path),
                 enabled: attrs_src.enabled,
                 tags: attrs_src.tags.clone(),
-                source: attrs_src.source.clone(),
+                source: SourceMeta {
+                    revision: merged_revision(*content, &attrs_src.source, [o, t]),
+                    ..attrs_src.source.clone()
+                },
             };
             let from_theirs = c_t || p_t || a_t;
             ComponentOutcome::Merged {
@@ -511,7 +538,6 @@ fn suffixed_path(path: &str, n: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::sync_metadata::SourceMeta;
 
     fn oid(n: u8) -> git2::Oid {
         git2::Oid::from_str(&format!("{:040x}", n)).unwrap()
@@ -533,6 +559,7 @@ mod tests {
                     ref_: None,
                     subpath: None,
                     branch: None,
+                    revision: None,
                 },
             },
             content: Some(oid(content)),
@@ -583,6 +610,7 @@ mod tests {
             ref_: Some("https://example.com/r.git".to_string()),
             subpath: Some(subpath.to_string()),
             branch: None,
+            revision: None,
         };
         obj
     }
@@ -745,6 +773,28 @@ mod tests {
         assert_eq!(plan.skills["s"].content, Some(oid(3)));
         assert!(plan.new_conflicts.is_empty());
         assert_eq!(plan.still_pending, vec!["s"]);
+    }
+
+    #[test]
+    fn a_pin_held_on_both_devices_gives_one_revision() {
+        let at = |revision: Option<&str>| {
+            let mut obj = git_skill("skills/x", &[]);
+            obj.meta.source.revision = revision.map(str::to_string);
+            snap(vec![obj])
+        };
+        let pinned = BTreeMap::from([("s".to_string(), Side::Ours)]);
+        let empty = BTreeMap::new();
+        let merged = |ours: &Snapshot, theirs: &Snapshot| {
+            let base = at(Some("r0"));
+            let input = DecisionInput {
+                base: &base, ours, theirs, pinned: &pinned, ours_touch: &empty, theirs_touch: &empty,
+            };
+            decide(&input).unwrap().skills["s"].meta.source.revision.clone()
+        };
+        let (a, b, older_app) = (at(Some("r1")), at(Some("r2")), at(None));
+        assert_eq!(merged(&a, &b), Some("r2".to_string()));
+        assert_eq!(merged(&b, &a), Some("r2".to_string()));
+        assert_eq!(merged(&older_app, &a), Some("r1".to_string()));
     }
 
     // ── whole-file newest-wins ──
