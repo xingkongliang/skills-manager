@@ -53,13 +53,18 @@ pub fn get_ai_settings(store: State<'_, Arc<SkillStore>>) -> Result<AiSettings, 
 }
 
 #[tauri::command]
-pub fn save_ai_settings(
+pub async fn save_ai_settings(
     settings: AiSettings,
     store: State<'_, Arc<SkillStore>>,
 ) -> Result<AiSettings, AppError> {
     let trimmed = trimmed_settings(settings);
-    ai_org::save_ai_settings(store.inner().as_ref(), &trimmed)?;
-    Ok(trimmed)
+    let store = store.inner().clone();
+    let settings_to_save = trimmed.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        ai_org::save_ai_settings(store.as_ref(), &settings_to_save)?;
+        Ok::<AiSettings, AppError>(trimmed)
+    })
+    .await?
 }
 
 #[tauri::command]

@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use super::ai_organization::{
     AiOrganizationFile, AiPromptSkill, AiSettings, build_analysis_prompt, load_ai_settings,
-    load_organization_file, merge_analysis, parse_analysis_response, write_organization_file,
+    load_organization_file, lock_ai_organization_writes, merge_analysis, parse_analysis_response,
+    write_organization_file,
 };
 use super::error::AppError;
 use super::skill_store::SkillStore;
@@ -417,60 +418,103 @@ fn safe_stderr(stderr: &str, api_key: &str) -> String {
     }
 }
 
-fn run_cli_command(
+#[cfg(unix)]
+extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+/// Kills every process in the CLI child's process group. On Unix the child is
+/// spawned as its own group leader, so descendants that inherited its pipes
+/// are cleaned up too. On non-Unix platforms this is a no-op and the caller
+/// falls back to `Child::kill`.
+fn kill_process_group(pgid: u32) {
+    #[cfg(unix)]
+    {
+        const SIGKILL: i32 = 9;
+        if pgid > 0 && pgid <= i32::MAX as u32 {
+            // SAFETY: `kill(2)` is thread-safe and takes only integer ids; a
+            // negative pid targets the process group created for this child.
+            unsafe {
+                kill(-(pgid as i32), SIGKILL);
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pgid;
+    }
+}
+
+fn format_timeout(timeout: Duration) -> String {
+    if timeout.as_secs() >= 1 {
+        format!("{} 秒", timeout.as_secs())
+    } else {
+        format!("{} 毫秒", timeout.as_millis())
+    }
+}
+
+fn run_cli_with_timeout(
     provider: &str,
     program: &str,
     args: &[String],
     api_key: &str,
+    timeout: Duration,
 ) -> Result<String, AppError> {
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command
         .spawn()
-        .map_err(|err| {
-            AppError::invalid_input(format!("无法启动 CLI 命令「{program}」：{err}"))
-        })?;
+        .map_err(|err| AppError::invalid_input(format!("无法启动 CLI 命令「{program}」：{err}")))?;
+    let pgid = child.id();
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
-    let stdout_thread = std::thread::spawn(move || {
+    let (stdout_tx, stdout_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    let (stderr_tx, stderr_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    let _stdout_thread = std::thread::spawn(move || {
         let mut buf = Vec::new();
         if let Some(mut pipe) = stdout_pipe {
             let _ = pipe.read_to_end(&mut buf);
         }
-        buf
+        let _ = stdout_tx.send(buf);
     });
-    let stderr_thread = std::thread::spawn(move || {
+    let _stderr_thread = std::thread::spawn(move || {
         let mut buf = Vec::new();
         if let Some(mut pipe) = stderr_pipe {
             let _ = pipe.read_to_end(&mut buf);
         }
-        buf
+        let _ = stderr_tx.send(buf);
     });
 
-    let deadline = Instant::now() + Duration::from_secs(CLI_TIMEOUT_SECS);
+    let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if Instant::now() >= deadline {
+                    kill_process_group(pgid);
                     let _ = child.kill();
                     let _ = child.wait();
-                    let _ = stdout_thread.join();
-                    let _ = stderr_thread.join();
                     return Err(AppError::internal(format!(
-                        "CLI 命令执行超时（{CLI_TIMEOUT_SECS} 秒）"
+                        "CLI 命令执行超时（{}）",
+                        format_timeout(timeout)
                     )));
                 }
-                std::thread::sleep(Duration::from_millis(25));
+                std::thread::sleep(Duration::from_millis(20));
             }
             Err(err) => {
+                kill_process_group(pgid);
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = stdout_thread.join();
-                let _ = stderr_thread.join();
                 return Err(AppError::internal(format!(
                     "等待 CLI 命令结束失败：{err}"
                 )));
@@ -478,12 +522,24 @@ fn run_cli_command(
         }
     };
 
-    let stdout_bytes = stdout_thread
-        .join()
-        .map_err(|_| AppError::internal("读取 CLI 输出失败"))?;
-    let stderr_bytes = stderr_thread
-        .join()
-        .map_err(|_| AppError::internal("读取 CLI 错误输出失败"))?;
+    // A well-behaved CLI closes its pipes as it exits, so the readers deliver
+    // immediately. If a descendant inherited the pipes, wait only a short
+    // grace period and then tear down the process group instead of joining
+    // threads that would stay blocked until the descendant exits.
+    const READER_GRACE: Duration = Duration::from_millis(300);
+    let mut stdout_result = stdout_rx.recv_timeout(READER_GRACE);
+    let mut stderr_result = stderr_rx.recv_timeout(READER_GRACE);
+    if stdout_result.is_err() || stderr_result.is_err() {
+        kill_process_group(pgid);
+        if stdout_result.is_err() {
+            stdout_result = stdout_rx.recv_timeout(READER_GRACE);
+        }
+        if stderr_result.is_err() {
+            stderr_result = stderr_rx.recv_timeout(READER_GRACE);
+        }
+    }
+    let stdout_bytes = stdout_result.unwrap_or_default();
+    let stderr_bytes = stderr_result.unwrap_or_default();
     let stdout = String::from_utf8_lossy(&stdout_bytes);
     let stderr = String::from_utf8_lossy(&stderr_bytes);
 
@@ -518,7 +574,13 @@ pub fn call_provider_blocking(settings: &AiSettings, prompt: &str) -> Result<Str
             )));
         }
         let args = cli_command_args(provider, prompt, &settings.model)?;
-        return run_cli_command(provider, program, &args, settings.api_key.trim());
+        return run_cli_with_timeout(
+            provider,
+            program,
+            &args,
+            settings.api_key.trim(),
+            Duration::from_secs(CLI_TIMEOUT_SECS),
+        );
     }
 
     let request = provider_request(settings, prompt)?;
@@ -612,6 +674,11 @@ pub fn organize_with<F>(
 where
     F: FnMut(&AiSettings, &str) -> Result<String, AppError>,
 {
+    // Hold the shared write lock across the whole read/select/call/merge/write
+    // cycle so concurrent organize runs cannot duplicate provider calls or
+    // overwrite each other's persisted batches. Read-only helpers called from
+    // `organization_view` do not take this lock, so this cannot deadlock.
+    let _organize_guard = lock_ai_organization_writes();
     let settings = load_ai_settings(store)?;
     if !settings.enabled {
         return Err(AppError::invalid_input(
@@ -1065,6 +1132,76 @@ mod tests {
         assert_eq!(call_provider_blocking(&settings, "hi").unwrap(), "CLI-OK");
     }
 
+    #[cfg(unix)]
+    fn write_script(dir: &TempDir, name: &str, body: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.path().join(name);
+        std::fs::write(&script, format!("#!/bin/sh\n{body}")).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script.to_string_lossy().to_string()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_timeout_kills_grandchild_holding_stderr_promptly() {
+        let dir = tempdir().unwrap();
+        let script = write_script(
+            &dir,
+            "hang-with-grandchild.sh",
+            "sleep 3 &\nsleep 10\n",
+        );
+        let started = Instant::now();
+        let err = run_cli_with_timeout(
+            "custom-cli",
+            &script,
+            &["hi".to_string()],
+            "",
+            Duration::from_millis(200),
+        )
+        .unwrap_err();
+        let elapsed = started.elapsed();
+        assert!(
+            err.message.contains("超时"),
+            "expected timeout error, got: {}",
+            err.message
+        );
+        assert!(
+            elapsed < Duration::from_millis(1500),
+            "CLI timeout blocked on grandchild holding stderr for {elapsed:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_error_returns_promptly_when_grandchild_holds_stderr() {
+        let dir = tempdir().unwrap();
+        let script = write_script(
+            &dir,
+            "exit-with-grandchild.sh",
+            "sleep 3 &\necho 'child exited with failure' >&2\nexit 7\n",
+        );
+        let started = Instant::now();
+        let err = run_cli_with_timeout(
+            "custom-cli",
+            &script,
+            &["hi".to_string()],
+            "",
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        let elapsed = started.elapsed();
+        assert!(err.message.contains('7'), "unexpected error: {}", err.message);
+        assert!(
+            err.message.contains("child exited with failure"),
+            "stderr was lost: {}",
+            err.message
+        );
+        assert!(
+            elapsed < Duration::from_millis(1500),
+            "CLI error return blocked on grandchild holding stderr for {elapsed:?}"
+        );
+    }
+
     struct TestRepo {
         _lock: MutexGuard<'static, ()>,
         _tmp: TempDir,
@@ -1264,6 +1401,100 @@ mod tests {
             err.message
         );
         assert!(load_organization_file().unwrap().skills.is_empty());
+    }
+
+    #[test]
+    fn concurrent_organize_with_runs_only_one_provider_pass() {
+        let repo = test_repo();
+        seed_skills(&repo.store, 21);
+        enable_deepseek(&repo.store);
+
+        let barrier = std::sync::Barrier::new(2);
+        let batches = std::sync::Mutex::new(Vec::<usize>::new());
+        let results = std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for _ in 0..2 {
+                let store = &repo.store;
+                let barrier = &barrier;
+                let batches = &batches;
+                handles.push(scope.spawn(move || {
+                    barrier.wait();
+                    organize_with(store, false, |_settings, prompt| {
+                        let count = prompt
+                            .lines()
+                            .filter_map(|line| line.trim().strip_prefix("- id: "))
+                            .count();
+                        batches.lock().unwrap().push(count);
+                        std::thread::sleep(Duration::from_millis(120));
+                        Ok(fake_provider_response(prompt))
+                    })
+                }));
+            }
+            handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+
+        assert_eq!(
+            *batches.lock().unwrap(),
+            vec![20, 1],
+            "overlapping runs must share one provider pass instead of duplicating batches"
+        );
+        for result in results {
+            let view = result.expect("both concurrent runs should succeed");
+            assert_eq!(view.total_skills, 21);
+            assert_eq!(view.analyzed_skills, 21);
+            assert_eq!(view.estimated_batches, 2);
+            assert_eq!(view.file.skills.len(), 21);
+        }
+        assert_eq!(load_organization_file().unwrap().skills.len(), 21);
+    }
+
+    #[test]
+    fn save_ai_settings_waits_for_organization_write_lock_and_preserves_analysis() {
+        let repo = test_repo();
+        seed_skills(&repo.store, 2);
+        enable_deepseek(&repo.store);
+        organize_with(&repo.store, false, |_settings, prompt| {
+            Ok(fake_provider_response(prompt))
+        })
+        .unwrap();
+        assert_eq!(load_organization_file().unwrap().skills.len(), 2);
+
+        // Simulate an in-flight organization cycle holding the shared lock.
+        let guard = lock_ai_organization_writes();
+        let mut updated = settings_for("deepseek");
+        updated.custom_prompt = "新的分类原则".to_string();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let store_ref = &repo.store;
+        let settings_ref = &updated;
+        std::thread::scope(|scope| {
+            let handle = scope.spawn(move || {
+                let result =
+                    crate::core::ai_organization::save_ai_settings(store_ref, settings_ref);
+                tx.send(result.is_ok()).unwrap();
+            });
+            std::thread::sleep(Duration::from_millis(120));
+            assert!(
+                rx.try_recv().is_err(),
+                "save_ai_settings must wait for the organization write lock"
+            );
+            drop(guard);
+            let completed = rx
+                .recv_timeout(Duration::from_secs(3))
+                .expect("save_ai_settings should finish once the lock is released");
+            assert!(completed);
+            handle.join().unwrap();
+        });
+
+        let file = load_organization_file().unwrap();
+        assert_eq!(file.custom_prompt, "新的分类原则");
+        assert_eq!(
+            file.skills.len(),
+            2,
+            "settings save must not drop persisted analysis results"
+        );
     }
 
     #[test]

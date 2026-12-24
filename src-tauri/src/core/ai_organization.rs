@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard};
 
 use super::error::AppError;
 use super::skill_store::SkillStore;
@@ -10,6 +11,18 @@ use super::sync_metadata;
 pub const DEFAULT_AI_PROMPT: &str = "按技能的核心用途归类；优先使用清晰、稳定的中文分类名，通常 3–8 类；评分衡量通用性、复用价值与完成度（0–100）；摘要与理由要说明具体能力、适用场景和关键依据。";
 pub const AI_ORGANIZATION_FILE: &str = "ai-organization.json";
 pub const AI_ORGANIZATION_SCHEMA_VERSION: u32 = 1;
+
+/// Serializes writers of `ai-organization.json` (organization runs and
+/// settings saves). Read-only helpers intentionally do not take this lock, so
+/// a caller holding it (for example `organize_with` finishing through
+/// `organization_view`) cannot deadlock on itself.
+pub(crate) static AI_ORGANIZATION_WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+pub(crate) fn lock_ai_organization_writes() -> MutexGuard<'static, ()> {
+    AI_ORGANIZATION_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -113,6 +126,9 @@ pub fn load_ai_settings(store: &SkillStore) -> Result<AiSettings, AppError> {
 }
 
 pub fn save_ai_settings(store: &SkillStore, settings: &AiSettings) -> Result<(), AppError> {
+    // Settings saves update `customPrompt` in the same organization file that
+    // organize runs write, so they must share the writer lock with them.
+    let _write_guard = lock_ai_organization_writes();
     let pairs = [
         ("ai_enabled", if settings.enabled { "true" } else { "false" }),
         ("ai_provider", settings.provider.as_str()),
@@ -366,6 +382,20 @@ mod tests {
         assert_eq!(file.custom_prompt, DEFAULT_AI_PROMPT);
         assert_eq!(file.updated_at, 0);
         assert!(file.skills.is_empty());
+    }
+
+    #[test]
+    fn organization_write_lock_recovers_after_poisoning() {
+        let result = std::thread::spawn(|| {
+            let _guard = AI_ORGANIZATION_WRITE_LOCK.lock().unwrap();
+            panic!("intentional panic to poison the write lock");
+        })
+        .join();
+        assert!(result.is_err());
+
+        // A poisoned lock must not make later saves or organize runs panic.
+        let guard = lock_ai_organization_writes();
+        drop(guard);
     }
 
     #[test]
