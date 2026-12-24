@@ -403,6 +403,7 @@
       "website": "Website"
     },
     "groupBySource": "Group by source",
+    "aiGrouping": "AI groups",
     "sourcePicker": {
       "label": "Source",
       "clear": "Clear source filter",
@@ -620,7 +621,25 @@
       "bailian-cli": "Bailian CLI",
       "dsh-cli": "DSH CLI",
       "custom-cli": "Custom CLI"
-    }
+    },
+    "loading": "Loading AI categorization…",
+    "loadFailed": "Failed to load AI categorization",
+    "disabledHint": "Enable AI skill organization in Settings first.",
+    "total": "{{count}} skills",
+    "analyzed": "Analyzed {{count}}",
+    "tokens": "Estimated {{count}} tokens",
+    "batches": "{{count}} batches",
+    "start": "Start AI categorization",
+    "continue": "Continue analysis",
+    "reanalyze": "Re-analyze",
+    "analyzing": "Analyzing…",
+    "analyzeFailed": "Analysis failed",
+    "unclassified": "Uncategorized",
+    "unscored": "Unscored",
+    "pending": "Pending analysis",
+    "score": "{{score}} pts",
+    "empty": "No skills to analyze yet",
+    "retry": "Retry"
   },
   "settings": {
     "title": "Settings",

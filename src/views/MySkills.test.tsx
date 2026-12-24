@@ -2,7 +2,7 @@
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mount, cleanup } from "../test-utils/mount";
-import type { ManagedSkill, Preset } from "../lib/tauri";
+import type { AiOrganizationView, ManagedSkill, Preset } from "../lib/tauri";
 import { MySkills } from "./MySkills";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), openDetail: vi.fn() }));
@@ -209,4 +209,93 @@ it("shows the user's note in the list, with the description on hover", async () 
   app.managedSkills = skills;
   const lines = node.querySelectorAll<HTMLElement>(".app-panel h3[title] + p");
   expect(Array.from(lines, (p) => [p.textContent, p.title])).toEqual([["做前端时用", "alpha"], ["beta", ""]]);
+});
+
+describe("AI grouping", () => {
+  const aiView: AiOrganizationView = {
+    file: {
+      schemaVersion: 1,
+      customPrompt: "",
+      updatedAt: 0,
+      skills: {
+        alpha: {
+          category: "Writing",
+          score: 90,
+          summary: "摘要",
+          reason: "理由",
+          model: "test-model",
+          analyzedAt: 1_700_000_000_000,
+        },
+      },
+    },
+    totalSkills: 2,
+    analyzedSkills: 1,
+    estimatedTokens: 10,
+    estimatedBatches: 1,
+    enabled: true,
+  };
+
+  function mockAiView() {
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_settings" || cmd === "git_backup_status") return null;
+      if (cmd === "get_ai_organization" || cmd === "organize_skills") return aiView;
+      return [];
+    });
+  }
+
+  function aiGroupingButton(node: HTMLElement) {
+    return Array.from(node.querySelectorAll<HTMLButtonElement>("button")).find(
+      (candidate) => candidate.textContent === "mySkills.aiGrouping",
+    );
+  }
+
+  it("switches_to_ai_grouping_and_back_when_group_by_source_is_clicked", async () => {
+    mockAiView();
+    const node = await render("grid", <MySkills />);
+    const aiButton = aiGroupingButton(node);
+    expect(aiButton).toBeTruthy();
+    expect(aiButton?.getAttribute("aria-pressed")).toBe("false");
+
+    await act(async () => {
+      aiButton?.click();
+    });
+    expect(mocks.invoke).toHaveBeenCalledWith("get_ai_organization");
+    expect(aiButton?.getAttribute("aria-pressed")).toBe("true");
+    expect(node.textContent).toContain("Writing");
+    expect(node.textContent).toContain("摘要");
+    expect(node.textContent).toContain("ai.pending");
+    expect(node.querySelectorAll('[aria-label="mySkills.moreActions"]')).toHaveLength(0);
+
+    click(node.querySelector<HTMLElement>('[aria-label="mySkills.groupBySource"]')!);
+    await act(async () => {});
+    expect(aiButton?.getAttribute("aria-pressed")).toBe("false");
+    expect(node.textContent).not.toContain("Writing");
+    expect(node.textContent).not.toContain("ai.pending");
+    expect(node.textContent).not.toContain("ai.analyzing");
+    expect(node.textContent).toContain("example.com/skills");
+
+    click(node.querySelector<HTMLElement>('[aria-label="mySkills.groupBySource"]')!);
+    await act(async () => {});
+    expect(node.querySelectorAll('[aria-label="mySkills.moreActions"]')).toHaveLength(2);
+  });
+
+  it("applies_the_current_search_filter_to_ai_groups", async () => {
+    mockAiView();
+    const node = await render("grid", <MySkills />);
+    await act(async () => {
+      aiGroupingButton(node)?.click();
+    });
+    expect(node.textContent).toContain("Writing");
+
+    const search = node.querySelector<HTMLInputElement>('input[type="text"]')!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(search, "beta");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    expect(node.textContent).toContain("beta");
+    expect(node.textContent).not.toContain("alpha");
+    expect(node.textContent).not.toContain("Writing");
+  });
 });

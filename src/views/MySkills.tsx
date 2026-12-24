@@ -27,6 +27,7 @@ import {
   Trash2,
   Download,
   Plus,
+  Sparkles,
 } from "lucide-react";
 import { open as dialogOpen } from "@tauri-apps/plugin-dialog";
 import { useNavigate } from "react-router-dom";
@@ -43,6 +44,7 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { TagRenameDialog } from "../components/TagRenameDialog";
 import { SkillDetailPanel } from "../components/SkillDetailPanel";
 import { MultiSelectToolbar } from "../components/MultiSelectToolbar";
+import { AiSkillGroups } from "../components/AiSkillGroups";
 import { AgentControlSetupCard } from "../components/AgentControlSetupCard";
 import { NewRepoSkillsNotice } from "../components/NewRepoSkillsNotice";
 import { BatchTagDialog } from "../components/BatchTagDialog";
@@ -176,6 +178,7 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
     refreshProjects,
   } = useApp();
   const [viewMode, setViewMode, groupBySource, setGroupBySource] = useSkillViewMode();
+  const [aiGrouping, setAiGrouping] = useState(false);
   // Grouping is a view preference, so it persists; which groups are open is
   // session state, because a group the user expanded once is not a statement
   // about the next launch.
@@ -1368,7 +1371,10 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
               <List className="h-4 w-4" />
             </button>
             <button
-              onClick={() => setGroupBySource(!groupBySource)}
+              onClick={() => {
+                setGroupBySource(!groupBySource);
+                setAiGrouping(false);
+              }}
               aria-pressed={groupBySource}
               className={cn(
                 "rounded-md p-2 transition-colors outline-none",
@@ -1378,6 +1384,19 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
               aria-label={t("mySkills.groupBySource")}
             >
               <FolderTree className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setAiGrouping((active) => !active)}
+              aria-pressed={aiGrouping}
+              className={cn(
+                "app-segmented-button inline-flex items-center gap-1.5",
+                aiGrouping && "app-segmented-button-active"
+              )}
+              title={t("mySkills.aiGrouping")}
+            >
+              <Sparkles className="h-4 w-4" />
+              {t("mySkills.aiGrouping")}
             </button>
 
             {/* Selection can stay active in either view. */}
@@ -1521,7 +1540,7 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
             </button>
           )}
         </div>
-      ) : (
+      ) : !aiGrouping ? (
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
           <SortableContext
             items={filtered.map((s) => s.id)}
@@ -1989,6 +2008,8 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
         </div>
           </SortableContext>
         </DndContext>
+      ) : (
+        <AiSkillGroups skills={filtered} onOpenSkill={openSkillDetailById} />
       )}
 
       <SkillDetailPanel

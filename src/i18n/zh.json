@@ -403,6 +403,7 @@
       "website": "网站"
     },
     "groupBySource": "按来源分组",
+    "aiGrouping": "AI 分类",
     "sourcePicker": {
       "label": "来源",
       "clear": "清除来源筛选",
@@ -620,7 +621,25 @@
       "bailian-cli": "百炼 CLI",
       "dsh-cli": "DSH CLI",
       "custom-cli": "自定义 CLI"
-    }
+    },
+    "loading": "正在加载 AI 分类…",
+    "loadFailed": "加载 AI 分类失败",
+    "disabledHint": "请先在设置中启用 AI 技能整理",
+    "total": "共 {{count}} 个技能",
+    "analyzed": "已分析 {{count}} 个",
+    "tokens": "估算 {{count}} tokens",
+    "batches": "{{count}} 个批次",
+    "start": "开始 AI 分类",
+    "continue": "继续分析",
+    "reanalyze": "重新分析",
+    "analyzing": "AI 分析中…",
+    "analyzeFailed": "分析失败",
+    "unclassified": "未分类",
+    "unscored": "未评分",
+    "pending": "待分析",
+    "score": "{{score}} 分",
+    "empty": "还没有可分析的技能",
+    "retry": "重试"
   },
   "settings": {
     "title": "设置",
