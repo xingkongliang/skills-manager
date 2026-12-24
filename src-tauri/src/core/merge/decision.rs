@@ -8,10 +8,11 @@
 //! same plan (§10 convergence).
 
 use anyhow::{Result, bail};
+use git2::Oid;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::snapshot::{FileEntry, SkillObj, Snapshot, attrs_eq, skill_identical};
-use crate::core::sync_metadata::{SkillMetaFile, path_key};
+use crate::core::sync_metadata::{SkillMetaFile, SourceMeta, path_key};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
@@ -129,7 +130,9 @@ pub fn decide(input: &DecisionInput) -> Result<MergePlan> {
             }
             (None, Some(o), Some(t)) => {
                 if skill_identical(o, t) {
-                    plan.skills.insert(id.clone(), planned(o, false));
+                    let mut skill = planned(o, false);
+                    skill.meta.source.revision = merged_revision(o.content, &o.meta.source, [o, t]);
+                    plan.skills.insert(id.clone(), skill);
                 } else {
                     // 双新增分叉 → true conflict, keep ours.
                     plan.skills.insert(id.clone(), planned(o, false));
@@ -260,6 +263,22 @@ fn only_separators_normalized(b: &SkillMetaFile, x: &SkillMetaFile) -> bool {
     attrs_eq(&normalized, x)
 }
 
+/// The installed revision of a merged skill: that of a side holding both the
+/// merged content and the merged source, since it is only true of those. With
+/// two such sides either will do, as the skill is the same at both revisions;
+/// the larger is taken so that every device picks the same one.
+fn merged_revision(
+    content: Option<Oid>,
+    source: &SourceMeta,
+    sides: [&SkillObj; 2],
+) -> Option<String> {
+    sides
+        .into_iter()
+        .filter(|s| s.content == content && s.meta.source.same_origin(source))
+        .filter_map(|s| s.meta.source.revision.clone())
+        .max()
+}
+
 /// Component-level merge (§3): content / path / attrs each decide
 /// independently; any per-component two-sided divergence conflicts the whole
 /// skill.
@@ -293,11 +312,11 @@ fn merge_components(b: &SkillObj, o: &SkillObj, t: &SkillObj) -> ComponentOutcom
             if attrs_eq(&o.meta, &t.meta) {
                 Some((o.meta.clone(), false))
             } else if only_separators_normalized(&b.meta, &o.meta)
-                && t.meta.source == b.meta.source
+                && t.meta.source.same_origin(&b.meta.source)
             {
                 Some((SkillMetaFile { source: o.meta.source.clone(), ..t.meta.clone() }, true))
             } else if only_separators_normalized(&b.meta, &t.meta)
-                && o.meta.source == b.meta.source
+                && o.meta.source.same_origin(&b.meta.source)
             {
                 Some((SkillMetaFile { source: t.meta.source.clone(), ..o.meta.clone() }, true))
             } else {
@@ -318,7 +337,10 @@ fn merge_components(b: &SkillObj, o: &SkillObj, t: &SkillObj) -> ComponentOutcom
                 path_key: path_key(path),
                 enabled: attrs_src.enabled,
                 tags: attrs_src.tags.clone(),
-                source: attrs_src.source.clone(),
+                source: SourceMeta {
+                    revision: merged_revision(*content, &attrs_src.source, [o, t]),
+                    ..attrs_src.source.clone()
+                },
             };
             let from_theirs = c_t || p_t || a_t;
             ComponentOutcome::Merged {
@@ -511,7 +533,6 @@ fn suffixed_path(path: &str, n: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::sync_metadata::SourceMeta;
 
     fn oid(n: u8) -> git2::Oid {
         git2::Oid::from_str(&format!("{:040x}", n)).unwrap()

@@ -233,18 +233,22 @@ enum SkillsCommand {
     /// what --all passes over. A skill that failed carries `error`, the exit
     /// code is 1, and the others stay updated.
     ///
-    /// An update replaces the skill's library directory. Files there that the
-    /// new version does not have would be lost, so such an update is held
-    /// back: `refreshed: false` with `held_back_removals` listing them.
-    /// Nothing changed and retrying does not help. Show the user the paths;
-    /// only the desktop app can go ahead. A library file the user edited and
-    /// the new version also has is overwritten without a word.
+    /// An update replaces the skill's library directory. When that would lose
+    /// files there, it is held back: `refreshed: false`, the paths in
+    /// `held_back_removals`, and in `held_back_changes` the `kind` of each:
+    /// `removed` (the new version does not have it) or `overwritten` (the user
+    /// edited it and the new version also has it). Nothing changed and retrying
+    /// does not help. Show the user the paths; only the desktop app can go
+    /// ahead. Edits are found by fetching the installed version. When that is
+    /// not possible, or the skill came from a local folder, they are
+    /// overwritten without a word.
     ///
     /// Agents' copies are refreshed too, except edited ones: `kept_copies`
     /// lists those, still on the old version. To replace one, let the user
     /// save their edits first, then `skills undeploy --force` and deploy again.
     ///
-    /// `held_back_removals` and `kept_copies` are omitted when empty.
+    /// `held_back_removals`, `held_back_changes` and `kept_copies` are omitted
+    /// when empty.
     Update {
         /// Skill ids, names, directory names or library paths. All of them
         /// are looked up before any is updated

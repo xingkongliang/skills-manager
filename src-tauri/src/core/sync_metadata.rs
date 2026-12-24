@@ -38,6 +38,16 @@ pub struct SourceMeta {
     pub revision: Option<String>,
 }
 
+impl SourceMeta {
+    /// Whether both name the same upstream place, whatever revision each has.
+    pub fn same_origin(&self, other: &Self) -> bool {
+        self.source_type == other.source_type
+            && self.ref_ == other.ref_
+            && self.subpath == other.subpath
+            && self.branch == other.branch
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SkillMetaFile {
     pub schema_version: u32,
@@ -135,7 +145,33 @@ pub fn reindex_from_metadata(store: &SkillStore) -> Result<()> {
     // Foreground wait: runs at process startup (GUI and every CLI invocation),
     // which aborts on error — better to wait out transient contention than fail.
     let _lock = RepoLock::acquire_foreground("reindex sync metadata")?;
-    reindex_from_metadata_unlocked(store)
+    reindex_from_metadata_unlocked(store)?;
+    if let Err(err) = write_missing_revisions_unlocked(store) {
+        log::warn!("reindex: cannot record installed revisions: {err:#}");
+    }
+    Ok(())
+}
+
+/// Add the installed revision to metadata written before it was carried. Until
+/// it is there, the first edit makes a re-index forget it, and with it the
+/// means to notice that an update overwrites the edit.
+fn write_missing_revisions_unlocked(store: &SkillStore) -> Result<()> {
+    if !has_complete_skill_snapshot() {
+        return Ok(());
+    }
+    let mut tags = store.get_tags_map()?;
+    for meta in read_skill_files()? {
+        if meta.source.revision.is_some() {
+            continue;
+        }
+        if let Some(skill) = store.get_skill_by_id(&meta.skill_id)? {
+            if skill.source_revision.is_some() {
+                let tags = tags.remove(&skill.id).unwrap_or_default();
+                write_skill_file(&skill, &tags)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn reindex_from_metadata_unlocked(store: &SkillStore) -> Result<()> {
@@ -237,16 +273,7 @@ pub(crate) fn reindex_from_metadata_unlocked(store: &SkillStore) -> Result<()> {
                     .filter(|(_, stamped)| stamped == hash)
             })
             .map(|(stamp, hash)| (stamp.as_str(), hash.as_str()));
-        let had_git_baseline = previous.is_some_and(|prev| {
-            matches!(prev.source_type.as_str(), "git" | "skillssh")
-                && prev.source_revision.is_some()
-        });
-        // File timestamps may come from another device. A cached stamp is
-        // useful for indexing, but cannot vouch for a Git revision.
-        let hashed = super::content_hash::hash_directory_reusing(
-            &skill_dir,
-            if had_git_baseline { None } else { cached },
-        );
+        let hashed = super::content_hash::hash_directory_reusing(&skill_dir, cached);
         let new_hash = Some(hashed.hash.clone());
         let updated_at = match previous {
             Some(prev) if prev.content_hash == new_hash => prev.updated_at,
@@ -261,16 +288,19 @@ pub(crate) fn reindex_from_metadata_unlocked(store: &SkillStore) -> Result<()> {
         });
         // The installed revision comes with the synchronized metadata. Metadata
         // written before it existed has none; the local record may then keep its
-        // own only while the content is unchanged and verified.
-        let same_install = same_source.filter(|prev| {
-            (!had_git_baseline || hashed.stamp.is_some())
-                && prev.content_hash.is_some()
-                && prev.content_hash == new_hash
+        // own, but only for unchanged content: changed files may have come from
+        // another device, at another revision.
+        let source_revision = meta.source.revision.clone().or_else(|| {
+            same_source
+                .filter(|prev| prev.content_hash.is_some() && prev.content_hash == new_hash)
+                .and_then(|prev| prev.source_revision.clone())
         });
-        // A confirmed upstream removal describes the source, independent of
-        // the contents of the local copy.
-        let same_check = same_install
-            .or(same_source.filter(|prev| prev.update_status == "source_gone"));
+        // An update check compares revisions, so its result holds as long as
+        // the installed revision does. A confirmed upstream removal is about
+        // the source alone.
+        let same_check = same_source.filter(|prev| {
+            prev.source_revision == source_revision || prev.update_status == "source_gone"
+        });
 
         let record = SkillRecord {
             id: meta.skill_id.clone(),
@@ -281,11 +311,7 @@ pub(crate) fn reindex_from_metadata_unlocked(store: &SkillStore) -> Result<()> {
             source_ref_resolved: same_check.and_then(|s| s.source_ref_resolved.clone()),
             source_subpath: meta.source.subpath.clone(),
             source_branch: meta.source.branch.clone(),
-            source_revision: meta
-                .source
-                .revision
-                .clone()
-                .or_else(|| same_install.and_then(|s| s.source_revision.clone())),
+            source_revision,
             remote_revision: same_check.and_then(|s| s.remote_revision.clone()),
             central_path,
             content_hash: new_hash,
@@ -294,10 +320,6 @@ pub(crate) fn reindex_from_metadata_unlocked(store: &SkillStore) -> Result<()> {
             updated_at,
             status: "ok".to_string(),
             update_status: same_check
-                .or(previous.filter(|s| {
-                    matches!(s.source_type.as_str(), "local" | "import")
-                        && s.source_type == meta.source.source_type
-                }))
                 .map(|s| s.update_status.clone())
                 .unwrap_or_else(|| "unknown".to_string()),
             last_checked_at: same_check.and_then(|s| s.last_checked_at),
@@ -1110,9 +1132,9 @@ mod tests {
         reindex_from_metadata_unlocked(&repo.store).unwrap();
         let edited = repo.store.get_skill_by_id(&skill.id).unwrap().unwrap();
         assert_eq!(edited.source_revision, skill.source_revision);
-        // A check result describes the content it was made against.
-        assert!(edited.remote_revision.is_none());
-        assert_eq!(edited.update_status, "unknown");
+        // The check compared revisions, and neither moved.
+        assert_eq!(edited.remote_revision, skill.remote_revision);
+        assert_eq!(edited.update_status, "update_available");
     }
 
     /// Another device installed a different revision: the synchronized
@@ -1176,6 +1198,36 @@ mod tests {
         reindex_from_metadata_unlocked(&repo.store).unwrap();
         let edited = repo.store.get_skill_by_id(&skill.id).unwrap().unwrap();
         assert!(edited.source_revision.is_none());
+    }
+
+    /// Installed before metadata carried the revision: the first launch adds it,
+    /// so an edit made after that no longer makes a re-index forget it.
+    #[test]
+    fn a_launch_adds_the_revision_to_older_metadata() {
+        let repo = test_repo();
+        let dir = write_skill_dir("demo");
+        let mut skill = sample_skill("skill-1", &dir);
+        skill.source_type = "git".into();
+        skill.source_ref = Some("https://example.com/original.git".into());
+        skill.source_revision = Some("1".repeat(40));
+        skill.content_hash = Some(super::super::content_hash::hash_directory(&dir).unwrap());
+        repo.store.insert_skill(&skill).unwrap();
+        repo.store.set_tags_for_skill(&skill.id, &["kept".to_string()]).unwrap();
+        write_all_from_db_unlocked(&repo.store).unwrap();
+        let file = metadata_dir().join("skills").join("skill-1.json");
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        json["source"].as_object_mut().unwrap().remove("revision");
+        fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();
+
+        reindex_from_metadata(&repo.store).unwrap();
+        fs::write(dir.join("extra.txt"), "edited").unwrap();
+        reindex_from_metadata(&repo.store).unwrap();
+
+        let edited = repo.store.get_skill_by_id(&skill.id).unwrap().unwrap();
+        assert_eq!(edited.source_revision, skill.source_revision);
+        let tags = repo.store.get_tags_map().unwrap();
+        assert_eq!(tags[&skill.id], ["kept"]);
     }
 
     fn insert_preset_with_member(store: &SkillStore, scenario_id: &str, skill_id: &str) {
@@ -1342,6 +1394,24 @@ mod tests {
             content_hash_of(&repo.store, "big").as_deref(),
             Some("planted")
         );
+    }
+
+    /// #623 again, for a skill with an installed revision: most of a library.
+    #[test]
+    fn reindex_reuses_the_hash_of_an_unchanged_git_skill() {
+        let repo = test_repo();
+        let dir = stamped_skill(&repo, "big");
+        let mut skill = repo.store.get_skill_by_id("big").unwrap().unwrap();
+        skill.source_type = "git".into();
+        skill.source_ref = Some("https://example.com/original.git".into());
+        skill.source_revision = Some("1".repeat(40));
+        repo.store.upsert_skill(&skill).unwrap();
+        write_all_from_db_unlocked(&repo.store).unwrap();
+        let before = files_read();
+
+        reindex_from_metadata_unlocked(&repo.store).unwrap();
+
+        assert_eq!(files_read(), before, "{dir:?} was read again");
     }
 
     #[test]
