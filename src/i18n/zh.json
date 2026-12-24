@@ -475,7 +475,13 @@
     },
     "keptCopies": "{{names}} 在 Agent 目录里的副本被改过，保留旧版本没有覆盖。要换成新版本，先从该 Agent 移除这个 Skill，再重新部署。",
     "keptCopiesOnDelete": "Agent 目录里被改过的副本已保留：{{paths}}",
-    "batchHeldBack": "有 {{count}} 个 skill 未更新——更新会删除或覆盖文件（{{names}}）。逐个更新可以看到具体是哪些。",
+    "updatesOnly": "有更新（{{count}}）",
+    "heldBack": {
+      "title": "有 {{count}} 个 Skill 没有更新",
+      "notice": "有 {{count}} 个 Skill 的更新需要你确认",
+      "description": "更新会删除或覆盖其中的文件，所以都没动。点「更新…」看具体是哪些文件，再决定要不要更新。",
+      "update": "更新…"
+    },
     "batchSyncAgents": "同步到 Agent ({{count}})",
     "batchSynced": "已同步 {{count}} 项到 Agent",
     "batchSyncFailed": "{{count}} 项同步失败",
@@ -868,6 +874,7 @@
     "skills": "Skills 列表",
     "success": "操作成功",
     "cancel": "取消",
+    "close": "关闭",
     "confirm": "确认",
     "delete": "删除",
     "rename": "重命名",
