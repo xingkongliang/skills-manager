@@ -181,6 +181,10 @@ fn resolve_agent_skills_roots(
         .into_iter()
         .find(|adapter| adapter.key == agent)?;
     let project_dir = adapter.project_relative_skills_dir();
+    // An empty project path means no project support, never the workspace root.
+    if project_dir.is_empty() {
+        return None;
+    }
     let skills_root = Path::new(&rec.path).join(project_dir);
     let disabled_root = Path::new(&rec.path).join(format!("{}-disabled", project_dir));
     Some((skills_root, Some(disabled_root)))
@@ -2285,6 +2289,27 @@ mod tests {
     use crate::core::skill_store::{ProjectRecord, SkillRecord, SkillStore};
     use std::fs;
     use tempfile::tempdir;
+
+    #[test]
+    fn rovo_has_no_project_target_without_an_override() {
+        let tmp = tempdir().unwrap();
+        let store = SkillStore::new(&tmp.path().join("skills.db")).unwrap();
+        let record = super::prepare_project_record(&store, tmp.path()).unwrap();
+
+        assert!(super::resolve_agent_skills_roots(&store, &record, "rovo").is_none());
+        assert!(super::project_agent_targets_for_record(&store, &record)
+            .iter()
+            .all(|target| target.key != "rovo"));
+
+        store
+            .set_setting("custom_tool_project_paths", r#"{"rovo":".custom/skills"}"#)
+            .unwrap();
+        let (root, _) = super::resolve_agent_skills_roots(&store, &record, "rovo").unwrap();
+        assert_eq!(
+            root,
+            std::path::Path::new(&record.path).join(".custom/skills")
+        );
+    }
 
     /// Several agents share `.agents/skills` in a project, and their row carries
     /// the first one's key. That agent being off must not take the directory
