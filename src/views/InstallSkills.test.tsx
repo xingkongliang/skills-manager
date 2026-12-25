@@ -1,89 +1,108 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { ManagedSkill } from "../lib/tauri";
 import { cleanup, mount } from "../test-utils/mount";
 import { InstallSkills } from "./InstallSkills";
 
-// Stable references: effects in the view depend on them.
-const mocks = vi.hoisted(() => ({
-  invoke: vi.fn(),
-  i18n: { t: (key: string) => key, i18n: { language: "en" } },
-  navigate: () => {},
-  location: { key: "k", state: null },
-  search: [new URLSearchParams("tab=git"), () => {}],
-}));
+const mocks = vi.hoisted(() => ({ invoke: vi.fn(), library: [] as unknown[] }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
-vi.mock("react-i18next", () => ({ useTranslation: () => mocks.i18n }));
-vi.mock("react-router-dom", () => ({
-  useLocation: () => mocks.location,
-  useNavigate: () => mocks.navigate,
-  useSearchParams: () => mocks.search,
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+vi.mock("../lib/openUrl", () => ({ openUrl: vi.fn() }));
+vi.mock("react-i18next", () => {
+  const t = (key: string) => key;
+  return { useTranslation: () => ({ t }) };
+});
+vi.mock("react-router-dom", () => {
+  const params = [new URLSearchParams(), vi.fn()];
+  const location = { key: "k", state: null };
+  const navigate = vi.fn();
+  return { useSearchParams: () => params, useLocation: () => location, useNavigate: () => navigate };
+});
+vi.mock("../context/AppContext", () => ({
+  useApp: () => ({
+    managedSkills: mocks.library,
+    refreshPresets: async () => {},
+    refreshManagedSkills: async () => {},
+    openSkillDetailById: vi.fn(),
+  }),
 }));
-vi.mock("../context/AppContext", () => ({ useApp: () => app, useOptionalApp: () => app }));
 
-const app = {
-  managedSkills: [] as unknown[],
-  refreshPresets: vi.fn(), refreshManagedSkills: vi.fn(), openSkillDetailById: vi.fn(),
-};
-const repo = ["alpha", "beta", "beta-two"].map((name) => ({ rel_path: name, name, description: null }));
-
-let node: HTMLDivElement;
-const button = (label: string) =>
-  Array.from(node.querySelectorAll("button")).find((b) => b.textContent!.trim() === label)!;
-const press = (label: string) => act(async () => button(label).click());
-const type = (input: HTMLInputElement, value: string) =>
-  act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-const field = (key: string) => node.querySelector<HTMLInputElement>(`input[placeholder="install.${key}"]`)!;
-const names = () =>
-  Array.from(node.querySelectorAll<HTMLInputElement>('input[placeholder="install.gitPreview.namePlaceholder"]'));
-const imported = async () => {
-  await press("install.gitPreview.confirm");
-  const call = mocks.invoke.mock.calls.find(([cmd]) => cmd === "confirm_git_install")!;
-  return (call[1] as { items: { name: string }[] }).items.map((item) => item.name);
-};
-const open = async () => {
-  await act(async () => { node = mount(<InstallSkills />); });
-};
+const url = "https://github.com/o/r.git";
+const installed = (name: string) =>
+  ({
+    id: name,
+    name,
+    source_type: "git",
+    source_ref: url,
+    source_ref_resolved: url,
+    source_subpath: `skills/${name}`,
+  }) as ManagedSkill;
+const listed = (skill_id: string) => ({ id: skill_id, skill_id, name: skill_id, source: "o/r", installs: 1 });
+const calls = (cmd: string) => mocks.invoke.mock.calls.filter(([name]) => name === cmd);
+// Skips the source pills' hidden copies, which only measure their width.
+const button = (node: HTMLElement, text: string) =>
+  [...node.querySelectorAll("button")].find((b) => b.tabIndex >= 0 && b.textContent?.includes(text));
+const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
 beforeEach(() => {
-  app.managedSkills = [];
-  mocks.invoke.mockReset().mockImplementation(async (cmd: string) =>
-    cmd === "preview_git_install" ? { temp_dir: "/tmp/x", skills: repo } : []);
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  mocks.invoke.mockReset();
+  mocks.library = [installed("a")];
+  mocks.invoke.mockImplementation(async (cmd: string) => {
+    if (cmd === "fetch_leaderboard") return [listed("a"), listed("gone")];
+    if (cmd === "preview_git_install") {
+      return { temp_dir: "/tmp/x", skills: ["a", "b", "c"].map((name) => ({ rel_path: name, name, description: null })) };
+    }
+    return null;
+  });
 });
-afterEach(cleanup);
-
-it("selects and clears only the skills a search leaves", async () => {
-  await open();
-  await type(field("repoUrlPlaceholder"), "https://github.com/o/r");
-  await press("install.installClone");
-  await press("install.gitPreview.deselectAll");
-  await type(field("gitPreview.searchPlaceholder"), "beta");
-  expect(names().map((input) => input.value)).toEqual(["beta", "beta-two"]);
-  await press("install.gitPreview.selectAll");
-  await type(names()[1], "renamed");
-  expect(names().map((input) => input.value)).toEqual(["beta", "renamed"]);
-  expect(await imported()).toEqual(["beta", "renamed"]);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
 });
 
-it("offers what is missing from a repository installed from before", async () => {
-  app.managedSkills = [{
-    id: "1", name: "alpha", source_type: "git", source_subpath: "skills/alpha", source_branch: null,
-    source_ref: "https://me:secret@host.example/o/r.git", source_ref_resolved: "https://me:secret@host.example/o/r.git",
-  }];
-  await open();
-  expect(node.innerHTML).not.toContain("secret");
-  await press("host.example/o/r 1");
-  expect(mocks.invoke).toHaveBeenCalledWith("preview_git_install", { repoUrl: "https://me:secret@host.example/o/r.git" });
-  expect(names().map((input) => input.value)).toEqual(["beta", "beta-two", "alpha"]);
-  await press("install.gitPreview.selectAll"); // leaves out alpha, which is installed
-  expect(node.innerHTML).not.toContain("secret");
-  const ticks = () => Array.from(node.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'), (box) => box.checked);
-  expect(ticks()).toEqual([true, true, false]);
-  await act(async () => node.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[2].click());
-  await press("install.gitPreview.selectAll"); // and leaves alone what was ticked by hand
-  expect(await imported()).toEqual(["beta", "beta-two", "alpha"]);
+async function openSource() {
+  const node = mount(<InstallSkills />);
+  await settle();
+  expect(button(node, "install.installAll")).toBeUndefined();
+  act(() => button(node, "@o/r")!.click());
+  return node;
+}
+
+it("installs what the repository holds and the library lacks, in one click", async () => {
+  const node = await openSource();
+  act(() => button(node, "install.installAll")!.click());
+  await settle();
+
+  expect(calls("preview_git_install")).toEqual([["preview_git_install", { repoUrl: url }]]);
+  expect(calls("confirm_git_install")).toEqual([[
+    "confirm_git_install",
+    { repoUrl: url, tempDir: "/tmp/x", items: [{ rel_path: "b", name: "b" }, { rel_path: "c", name: "c" }] },
+  ]]);
+
+  mocks.library = ["a", "b", "c"].map(installed);
+  mount(<InstallSkills />);
+  expect(button(node, "install.installAll")).toBeUndefined();
+
+  mocks.library = ["a", "b"].map(installed);
+  mount(<InstallSkills />);
+  expect(button(node, "install.installAll")).toBeDefined();
+});
+
+it("installs nothing when the download is cancelled", async () => {
+  const node = await openSource();
+  let reject!: (error: unknown) => void;
+  mocks.invoke.mockImplementation((cmd: string) =>
+    cmd === "preview_git_install" ? new Promise((_, fail) => { reject = fail; }) : Promise.resolve(null)
+  );
+  act(() => button(node, "install.installAll")!.click());
+  await settle();
+  act(() => button(node, "install.cancel")!.click());
+  expect(calls("cancel_install")).toHaveLength(1);
+  reject({ kind: "cancelled", message: "" });
+  await settle();
+  expect(calls("confirm_git_install")).toEqual([]);
+  expect(button(node, "install.installAll")).toBeDefined();
 });

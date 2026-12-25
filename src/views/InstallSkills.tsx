@@ -43,6 +43,7 @@ import {
   type GitPreviewSelection,
   type InstalledRepo,
 } from "../lib/gitPreview";
+import { gitMarketRefs, missingItems, skillsFromSource } from "../lib/installAll";
 import { normalizeSkillSearch, skillSearchMatches } from "../lib/skillSearch";
 
 const MARKET_PAGE_SIZE = 24;
@@ -53,6 +54,8 @@ const MARKET_SEARCH_CACHE_MAX_ENTRIES = 150;
 // skills.sh lists skills a website publishes itself under /site/<domain>/<skill>;
 // their source is the domain, not a GitHub owner/repo.
 const SKILLS_SH_SITE_REF = /\/site\/([^/]+)\/([^/?#]+)\/?$/;
+
+const sourceRepoUrl = (source: string) => `https://github.com/${source}.git`;
 
 export function InstallSkills() {
   const { t } = useTranslation();
@@ -71,6 +74,9 @@ export function InstallSkills() {
   const [marketError, setMarketError] = useState<string | null>(null);
   const [marketReloadKey, setMarketReloadKey] = useState(0);
   const [installing, setInstalling] = useState<string | null>(null);
+  const [installAllCopying, setInstallAllCopying] = useState(false);
+  /** Sources "Install all" completed, with how many of their skills the library then held. */
+  const [completeSources, setCompleteSources] = useState<Record<string, number>>({});
   const [gitUrl, setGitUrl] = useState("");
   const [gitLoading, setGitLoading] = useState(false);
   const [gitCancelKey, setGitCancelKey] = useState<string | null>(null);
@@ -147,13 +153,13 @@ export function InstallSkills() {
   }, []);
 
   const installedSourceRefs = useMemo(() => {
-    const set = new Set<string>();
+    const set = new Set(gitMarketRefs(managedSkills));
     for (const skill of managedSkills) {
       if (skill.source_type === "skillssh" && skill.source_ref) {
-        set.add(skill.source_ref);
+        set.add(skill.source_ref.toLowerCase());
       } else if (skill.source_type === "well-known" && skill.source_ref) {
         const site = skill.source_ref.match(SKILLS_SH_SITE_REF);
-        if (site) set.add(`${site[1]}/${site[2]}`);
+        if (site) set.add(`${site[1]}/${site[2]}`.toLowerCase());
       }
     }
     return set;
@@ -476,6 +482,57 @@ export function InstallSkills() {
     }
   };
 
+  const handleInstallAll = async (source: string) => {
+    const url = sourceRepoUrl(source);
+    setInstalling(url);
+    const toastId = toast.loading(t("install.toast.cloning"));
+    let unlisten: (() => void) | null = null;
+
+    try {
+      unlisten = await listen<{ skill_id: string; detail?: string }>("install-progress", (event) => {
+        const detail = event.payload.detail?.trim();
+        if (event.payload.skill_id !== url || !detail) return;
+        toast.loading(`${t("install.toast.cloning")}\n${detail}`, { id: toastId });
+      });
+      const preview = await api.previewGitInstall(url);
+      setInstallAllCopying(true);
+      const have = skillsFromSource(managedSkillsRef.current, source);
+      const items = missingItems(preview.skills, have);
+      if (items.length === 0) {
+        await api.cancelGitPreview(preview.temp_dir);
+      } else {
+        toast.loading(t("install.toast.installingAll", { count: items.length }), { id: toastId });
+        try {
+          await api.confirmGitInstall(url, preview.temp_dir, items);
+        } finally {
+          // Also after a failure: the skills before it are installed.
+          await Promise.all([refreshPresets(), refreshManagedSkills()]);
+        }
+      }
+      if (preview.skills.length === 0) {
+        toast.error(t("install.gitPreview.empty"), { id: toastId });
+        return;
+      }
+      setCompleteSources((prev) => ({ ...prev, [source]: have.length + items.length }));
+      toast.success(
+        items.length > 0
+          ? t("install.toast.successAll", { count: items.length })
+          : t("install.toast.nothingToInstall", { source }),
+        { id: toastId }
+      );
+    } catch (error: unknown) {
+      if (getErrorKind(error) === "cancelled") {
+        toast.info(t("install.toast.cancelled"), { id: toastId });
+      } else {
+        toast.error(getErrorMessage(error, t("common.error")), { id: toastId });
+      }
+    } finally {
+      setInstalling(null);
+      setInstallAllCopying(false);
+      unlisten?.();
+    }
+  };
+
   const handleCancelInstall = (cancelKey: string) => {
     api.cancelInstall(cancelKey).catch(() => {
       // Ignore race: install may have completed before cancel request arrives.
@@ -719,6 +776,11 @@ export function InstallSkills() {
     }
     return filtered;
   }, [marketSkills, marketSourceFilter, debouncedMarketQuery]);
+
+  // Removing one of its skills brings the button back.
+  const sourceComplete =
+    skillsFromSource(managedSkills, marketSourceFilter).length >=
+    (completeSources[marketSourceFilter] ?? Infinity);
 
   const totalMarketPages = Math.max(1, Math.ceil(filteredMarketSkills.length / MARKET_PAGE_SIZE));
   const currentMarketPage = Math.min(marketPage, totalMarketPages);
@@ -1070,6 +1132,45 @@ export function InstallSkills() {
             <div className="pb-8">
               <div ref={marketListRef} className="scroll-mt-4" />
 
+              {marketSourceFilter.includes("/") ? (
+                <div className="app-panel mb-2.5 flex items-center gap-2.5 px-3 py-2.5">
+                  <img
+                    src={`https://github.com/${marketSourceFilter.split("/")[0]}.png?size=32`}
+                    alt=""
+                    className="h-6 w-6 shrink-0 rounded-full border border-border-subtle"
+                  />
+                  <h2 className="min-w-0 flex-1 truncate text-[14px] font-semibold text-secondary">
+                    @{marketSourceFilter}
+                  </h2>
+                  {installing === sourceRepoUrl(marketSourceFilter) ? (
+                    <button
+                      type="button"
+                      onClick={() => handleCancelInstall(sourceRepoUrl(marketSourceFilter))}
+                      disabled={installAllCopying}
+                      className="app-button-secondary shrink-0 py-1.5"
+                    >
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      {installAllCopying ? t("install.installing") : t("install.cancel")}
+                    </button>
+                  ) : sourceComplete ? (
+                    <span className="inline-flex shrink-0 items-center gap-1.5 px-2 py-1.5 text-[13px] font-medium text-accent-light">
+                      <Check className="h-3.5 w-3.5" />
+                      {t("install.installed")}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleInstallAll(marketSourceFilter)}
+                      disabled={installing !== null}
+                      className="app-button-primary shrink-0 py-1.5"
+                    >
+                      <DownloadCloud className="h-3.5 w-3.5" />
+                      {t("install.installAll")}
+                    </button>
+                  )}
+                </div>
+              ) : null}
+
               {filteredMarketSkills.length === 0 ? (
                 <div className="app-panel flex flex-col items-center justify-center rounded-xl px-6 py-14 text-center">
                   <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-background text-muted">
@@ -1090,7 +1191,7 @@ export function InstallSkills() {
                       const showSkillId = skill.skill_id.trim() !== displayName.trim();
                       const owner = skill.source.split("/")[0];
                       const sourceRef = `${skill.source}/${skill.skill_id}`;
-                      const isInstalled = installedSourceRefs.has(sourceRef);
+                      const isInstalled = installedSourceRefs.has(sourceRef.toLowerCase());
 
                       return (
                       <div

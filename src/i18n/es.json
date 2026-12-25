@@ -505,6 +505,7 @@
       "title": "Sin skills del mercado coincidentes"
     },
     "oneClickInstall": "Instalar",
+    "installAll": "Instalar todo",
     "onlyThisContributor": "Solo este colaborador",
     "pagination": {
       "next": "Siguiente",
@@ -541,6 +542,9 @@
     "selectLocal": "Seleccionar archivo local...",
     "title": "Instalar skills",
     "toast": {
+      "installingAll": "Instalando {{count}} skill(s)...",
+      "successAll": "{{count}} skill(s) instalados",
+      "nothingToInstall": "Todos los skills de @{{source}} ya están instalados",
       "cancelled": "Instalación cancelada",
       "cloning": "Clonando repositorio...",
       "done": "Listo",

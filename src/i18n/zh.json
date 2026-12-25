@@ -543,6 +543,7 @@
       "description": "换一个关键词，或者清空来源筛选后再试。"
     },
     "oneClickInstall": "一键安装",
+    "installAll": "全部安装",
     "viewOnWeb": "在 skills.sh 查看",
     "pagination": {
       "summary": "显示第 {{start}} - {{end}} 项，共 {{total}} 个 Skill",
@@ -556,6 +557,9 @@
     "installed": "已安装",
     "cancel": "取消",
     "toast": {
+      "installingAll": "正在安装 {{count}} 个 Skill...",
+      "successAll": "已安装 {{count}} 个 Skill",
+      "nothingToInstall": "@{{source}} 的全部 Skill 都已安装",
       "cloning": "正在克隆仓库...",
       "installing": "正在安装 {{name}}...",
       "syncing": "正在同步到工具...",

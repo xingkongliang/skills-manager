@@ -543,6 +543,7 @@
       "description": "Try another keyword or clear the source filter."
     },
     "oneClickInstall": "Install",
+    "installAll": "Install all",
     "viewOnWeb": "View on skills.sh",
     "pagination": {
       "summary": "Showing {{start}} - {{end}} of {{total}} skills",
@@ -556,6 +557,9 @@
     "installed": "Installed",
     "cancel": "Cancel",
     "toast": {
+      "installingAll": "Installing {{count}} skill(s)...",
+      "successAll": "Installed {{count}} skill(s)",
+      "nothingToInstall": "Every skill from @{{source}} is already installed",
       "cloning": "Cloning repository...",
       "installing": "Installing {{name}}...",
       "syncing": "Syncing to tools...",
