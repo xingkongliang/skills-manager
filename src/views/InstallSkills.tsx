@@ -1590,7 +1590,7 @@ export function InstallSkills() {
               {knownRepos.length > 0 && (
                 <div className="border-t border-border-faint pt-3">
                   <p className="mb-2 text-[12px] text-muted">{t("install.knownRepos")}</p>
-                  <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto scrollbar-hide">
+                  <div className="flex flex-wrap gap-1.5">
                     {knownRepos.map((repo) => (
                       <button
                         key={repo.url}

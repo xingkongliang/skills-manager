@@ -123,7 +123,7 @@
     },
     "connection": {
       "title": "Connection",
-      "desc": "Advanced Git URL for the current implementation. GitHub sign-in will replace this as the default flow in a later phase.",
+      "desc": "The Git repository your backups go to. Signing in with GitHub fills it in; you can also enter your own.",
       "repository": "Backup repository",
       "branch": "Branch",
       "none": "Not connected",
@@ -178,7 +178,7 @@
         "secrets": "API keys, tokens, and proxy credentials",
         "local": "Machine-specific paths, app settings, and local agent setup"
       },
-      "sizeHint": "Very large skill folders may make backups slow. The planned default limit is 100 MB per skill folder, with oversized skills kept local.",
+      "sizeHint": "Skill folders over 100 MB stay on this machine and are not backed up, unless they were backed up before.",
       "repoTooLarge": "Backup is {{size}} in total — past 1 GB backups may get slow.",
       "oversizedSkill": "\"{{name}}\" is {{size}} — already backed up; large skills may make backups slow.",
       "oversizedExcluded": "\"{{name}}\" is {{size}} — over the 100 MB limit, kept on this machine and not backed up."
@@ -437,7 +437,7 @@
     "selectedCount": "{{count}} selected",
     "notShownCount": "({{count}} not shown)",
     "selectHint": "Click skills to select",
-    "batchUpdate": "Update {{count}}",
+    "batchUpdate": "Check and update {{count}}",
     "newRepoSkills": {
       "message": "{{repo}} added {{count}} Skill(s): {{names}}",
       "choose": "Choose…",
@@ -860,6 +860,7 @@
     "remember": "Remember my choice for next time"
   },
   "common": {
+    "agentUnavailable": "agent not available",
     "noContentChanges": "No content changes",
     "loading": "Loading...",
     "error": "Something went wrong",

@@ -1202,7 +1202,7 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
   const statusBadge = (skill: ManagedSkill) => {
     if (skill.update_status === "update_available") {
       return {
-        label: "Update",
+        label: t("mySkills.updateStatus.available"),
         className: "bg-amber-500/12 text-amber-600 dark:text-amber-400",
       };
     }
@@ -1225,6 +1225,26 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
       };
     }
     return null;
+  };
+
+  // While selecting, a click anywhere on the card selects it, so the pill keeps
+  // its place but only tells.
+  const updatePill = (skill: ManagedSkill) => {
+    const look = "inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/12 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400";
+    if (isMultiSelect) {
+      return <span className={look}>{t("mySkills.updateStatus.available")}</span>;
+    }
+    return (
+      <button
+        onClick={(e) => { e.stopPropagation(); handleRefreshSkill(skill); }}
+        disabled={updatingSkillId === skill.id}
+        className={cn(look, "outline-none transition-colors hover:bg-amber-500/20 disabled:opacity-50")}
+        title={refreshLabel(skill)}
+      >
+        <RotateCcw className={cn("h-2.5 w-2.5", updatingSkillId === skill.id && "animate-spin")} />
+        {t("mySkills.updateActions.update")}
+      </button>
+    );
   };
 
   const PresetIcon = viewedPreset && getPresetIconOption(viewedPreset).icon;
@@ -1599,9 +1619,6 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
             const badge = statusBadge(skill);
             const hasUpdate =
               skill.update_status === "update_available" && canRefresh(skill);
-            // The header pill is hidden in multi-select, so the body badge has to
-            // take over — otherwise the update state vanishes entirely.
-            const showUpdatePill = hasUpdate && !isMultiSelect;
             const isMissingLocalSource =
               skill.update_status === "source_missing"
               && (skill.source_type === "local" || skill.source_type === "import");
@@ -1666,17 +1683,7 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
                     >
                       {displayName}
                     </h3>
-                    {showUpdatePill && (
-                      <button
-                        onClick={(e) => { e.stopPropagation(); handleRefreshSkill(skill); }}
-                        disabled={updatingSkillId === skill.id}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/12 px-2 py-0.5 text-[11px] font-medium text-amber-600 outline-none transition-colors hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-400"
-                        title={refreshLabel(skill)}
-                      >
-                        <RotateCcw className={cn("h-2.5 w-2.5", updatingSkillId === skill.id && "animate-spin")} />
-                        {t("mySkills.updateActions.update")}
-                      </button>
-                    )}
+                    {hasUpdate && updatePill(skill)}
                     {!isMultiSelect && (
                       <>
                         <CardActionMenu
@@ -1715,7 +1722,7 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
                       onStopEditing={() => { setNoteEditSkillId(null); setNoteInput(""); }}
                       onCommit={(value) => { void handleSaveNote(skill, value); }}
                     />
-                    {((badge && !showUpdatePill) || conflictIds.has(skill.id)) && (
+                    {((badge && !hasUpdate) || conflictIds.has(skill.id)) && (
                       <div className="mt-2 flex flex-wrap items-center gap-1.5">
                         {conflictIds.has(skill.id) && (
                           <button
@@ -1726,7 +1733,7 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
                             {t("mySkills.needsAttention")}
                           </button>
                         )}
-                        {badge && !showUpdatePill && (
+                        {badge && !hasUpdate && (
                           <span
                             className={cn(
                               "rounded-full px-2 py-0.5 text-[13px] font-medium",
@@ -1893,17 +1900,7 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
                       {t("mySkills.needsAttention")}
                     </button>
                   )}
-                  {hasUpdate && !isMultiSelect ? (
-                    <button
-                      onClick={(e) => { e.stopPropagation(); handleRefreshSkill(skill); }}
-                      disabled={updatingSkillId === skill.id}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/12 px-2 py-0.5 text-[11px] font-medium text-amber-600 outline-none transition-colors hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-400"
-                      title={refreshLabel(skill)}
-                    >
-                      <RotateCcw className={cn("h-2.5 w-2.5", updatingSkillId === skill.id && "animate-spin")} />
-                      {t("mySkills.updateActions.update")}
-                    </button>
-                  ) : badge && (
+                  {hasUpdate ? updatePill(skill) : badge && (
                     <span
                       className={cn(
                         "rounded-full px-2 py-0.5 text-[12px] font-medium",

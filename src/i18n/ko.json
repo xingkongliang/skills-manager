@@ -122,7 +122,7 @@
     },
     "connection": {
       "title": "연결",
-      "desc": "현재 구현에서 쓰는 고급 Git URL입니다. 다음 단계에서는 GitHub 로그인이 기본 방식이 됩니다.",
+      "desc": "백업을 저장하는 Git 저장소입니다. GitHub로 로그인하면 자동으로 채워지며, 직접 입력할 수도 있습니다.",
       "repository": "백업 저장소",
       "branch": "브랜치",
       "none": "연결 안 됨",
@@ -177,7 +177,7 @@
         "secrets": "API 키, 토큰, 프록시 인증 정보",
         "local": "기기별 경로, 앱 설정, 로컬 에이전트 구성"
       },
-      "sizeHint": "스킬 폴더가 아주 크면 백업이 느려질 수 있습니다. 기본 상한은 스킬 폴더당 100 MB로 잡을 예정이며, 이를 넘는 스킬은 로컬에만 둡니다.",
+      "sizeHint": "100 MB를 넘는 스킬 폴더는 이 기기에만 두고 백업하지 않습니다. 이미 백업된 폴더는 예외입니다.",
       "repoTooLarge": "백업 전체 크기가 {{size}}입니다. 1 GB를 넘으면 백업이 느려질 수 있습니다.",
       "oversizedSkill": "\"{{name}}\" 크기가 {{size}}입니다. 백업은 끝났지만 큰 스킬은 백업을 느리게 만들 수 있습니다.",
       "oversizedExcluded": "\"{{name}}\" 크기가 {{size}}로 100 MB 상한을 넘습니다. 이 기기에만 두고 백업하지 않습니다."
@@ -404,7 +404,7 @@
     "selectMode": "선택",
     "selectedCount": "{{count}}개 선택됨",
     "selectHint": "스킬을 눌러 선택하세요",
-    "batchUpdate": "{{count}}개 업데이트",
+    "batchUpdate": "{{count}}개 확인 후 업데이트",
     "batchUpdated": "스킬 {{count}}개를 새로 고쳤습니다",
     "batchAlreadyUpToDate": "스킬 {{count}}개는 이미 최신입니다",
     "batchUpdateFailed": "스킬 {{count}}개를 새로 고치지 못했습니다",
@@ -781,6 +781,7 @@
     "remember": "다음에도 이 선택 기억하기"
   },
   "common": {
+    "agentUnavailable": "사용할 수 없는 에이전트",
     "loading": "불러오는 중...",
     "error": "문제가 생겼습니다",
     "requestFailed": "요청에 실패했습니다",
