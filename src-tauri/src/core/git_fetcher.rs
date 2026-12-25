@@ -382,6 +382,7 @@ const UNREACHABLE_REMOTE_MARKERS: &[&str] = &[
     "http2 framing",
     // Reported by git when a local proxy is reachable but its upstream is not.
     "connect tunnel failed",
+    "could not resolve proxy",
     // 5xx only — a dead proxy or an overloaded remote answers with these.
     // 4xx ("repository not found", auth challenges) is deliberately absent,
     // per the doc comment above.
@@ -413,38 +414,46 @@ fn serve_cached_snapshot(
     cancel: Option<&Arc<AtomicBool>>,
     on_progress: &Option<ProgressCallback>,
 ) -> Result<bool> {
-    let target = match branch {
-        Some(b) => format!("origin/{b}"),
-        None => "origin/HEAD".to_string(),
+    // `origin/<b>` is what our fetch refspec writes for both branches and
+    // tags. A cache cloned before that refspec existed only has
+    // `refs/tags/<b>` for a tag, so fall back to it rather than discarding a
+    // cache that holds exactly the requested revision.
+    let targets: Vec<String> = match branch {
+        Some(b) => vec![format!("origin/{b}"), format!("refs/tags/{b}")],
+        None => vec!["origin/HEAD".to_string()],
     };
-    match run_git_watched_at(
-        cached,
-        &["reset", "--hard", &target],
-        proxy_url,
-        cancel,
-        &None,
-    ) {
-        Ok(()) => {
-            report_stale_cache_use(on_progress);
-            Ok(true)
-        }
-        Err(e) => {
-            if is_cancellation(&e) {
-                bail!("Installation cancelled");
+    let mut last_target = String::new();
+    for target in &targets {
+        last_target = target.clone();
+        match run_git_watched_at(
+            cached,
+            &["reset", "--hard", target],
+            proxy_url,
+            cancel,
+            &None,
+        ) {
+            Ok(()) => {
+                report_stale_cache_use(on_progress);
+                return Ok(true);
             }
-            log::warn!(
-                "{}",
-                log_sanitize::sanitize(&format!(
-                    "cached repo at {} cannot be reset to {} while the remote \
-                     is unreachable, discarding the cache",
-                    cached.display(),
-                    target
-                ))
-            );
-            let _ = std::fs::remove_dir_all(cached);
-            Ok(false)
+            Err(e) => {
+                if is_cancellation(&e) {
+                    bail!("Installation cancelled");
+                }
+            }
         }
     }
+    log::warn!(
+        "{}",
+        log_sanitize::sanitize(&format!(
+            "cached repo at {} cannot be reset to {} while the remote \
+             is unreachable, discarding the cache",
+            cached.display(),
+            last_target
+        ))
+    );
+    let _ = std::fs::remove_dir_all(cached);
+    Ok(false)
 }
 
 /// Try to update an existing cached repo via fetch + reset.
@@ -502,15 +511,26 @@ fn try_update_cached_repo(
     }
     fetch_cmd.arg("fetch").arg("--depth").arg("1");
     fetch_cmd.arg("origin");
-    if let Some(branch) = branch {
-        fetch_cmd.arg(branch);
+    // An explicit refspec, because a bare `git fetch origin <b>` only writes
+    // FETCH_HEAD — an offline retry would have no ref to reset to. The
+    // short-name form resolves branches and tags the same way the bare name
+    // did, and `+HEAD` records the remote's default branch as `origin/HEAD`
+    // even for a cache cloned with `--branch`.
+    match branch {
+        Some(b) => {
+            fetch_cmd.arg(format!("+{b}:refs/remotes/origin/{b}"));
+        }
+        None => {
+            fetch_cmd.arg("+HEAD:refs/remotes/origin/HEAD");
+        }
     }
-    // stderr is captured (a failing fetch prints only a few lines) so the
-    // failure can be classified below; stdout stays dropped.
+    // stderr is drained on a thread so a chatty fetch can never fill the pipe
+    // and block until the timeout; stdout stays dropped.
     fetch_cmd.stdout(Stdio::null()).stderr(Stdio::piped());
 
     let child = fetch_cmd.spawn();
     if let Ok(mut child) = child {
+        let (_stderr_rx, stderr_thread) = spawn_stderr_collector(child.stderr.take(), false);
         let deadline = Instant::now() + Duration::from_secs(CLONE_TIMEOUT_SECS);
         loop {
             if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
@@ -520,11 +540,8 @@ fn try_update_cached_repo(
             }
             match child.try_wait() {
                 Ok(Some(status)) => {
+                    let stderr_buf = stderr_thread.join().unwrap_or_default();
                     if !status.success() {
-                        let mut stderr_buf = String::new();
-                        if let Some(mut stderr) = child.stderr.take() {
-                            let _ = stderr.read_to_string(&mut stderr_buf);
-                        }
                         if looks_like_unreachable_remote(&stderr_buf) {
                             // The fetch failed before moving any ref or
                             // worktree file, so the cache is still exactly the
@@ -2704,6 +2721,7 @@ mod tests {
             "ssh: connect to host github.com port 22: Connection refused",
             "kex_exchange_identification: read: Connection reset by peer",
             "fatal: unable to access 'https://github.com/acme/skills.git/': CONNECT tunnel failed, response 502",
+            "fatal: unable to access 'https://github.com/acme/skills.git/': Could not resolve proxy: proxy.corp",
         ] {
             assert!(
                 looks_like_unreachable_remote(unreachable),
@@ -2890,6 +2908,76 @@ mod tests {
             fs::read_to_string(cached.join("SKILL.md")).unwrap(),
             "---\nname: demo\n---\n",
             "the worktree must be reset to origin/HEAD, not left on dev"
+        );
+    }
+
+    /// A default clone followed by an online request for another branch must
+    /// leave a ref the offline retry can reset to — a bare `git fetch origin
+    /// <branch>` only wrote FETCH_HEAD, which is why the previous fix still
+    /// deleted the cache offline.
+    #[test]
+    fn unreachable_remote_serves_a_branch_fetched_online_after_a_default_clone() {
+        let tmp = tempdir().unwrap();
+        let origin = tmp.path().join("origin");
+        let cached = tmp.path().join("cached");
+        fs::create_dir_all(&origin).unwrap();
+        init_origin_repo(&origin);
+        let default_branch = current_branch(&origin);
+
+        run_git_ok(&origin, &["checkout", "--quiet", "-b", "dev"]);
+        write_skill(&origin, "dev");
+        commit_all(&origin, "dev content");
+        run_git_ok(&origin, &["checkout", "--quiet", &default_branch]);
+
+        clone_fixture(tmp.path(), &origin, &cached);
+        let online_url = remote_url(&cached);
+        try_update_cached_repo(&cached, &online_url, Some("dev"), None, None, &None).unwrap();
+
+        set_remote_url(&cached, "https://skills-manager-tests.invalid/acme/skills");
+        let stored_url = remote_url(&cached);
+        let reused =
+            try_update_cached_repo(&cached, &stored_url, Some("dev"), None, None, &None).unwrap();
+
+        assert!(
+            reused,
+            "the online fetch must have left a ref to serve offline"
+        );
+        assert!(
+            fs::read_to_string(cached.join("SKILL.md"))
+                .unwrap()
+                .contains("dev"),
+            "offline retry must serve the dev snapshot"
+        );
+    }
+
+    /// Same for a tag: the refspec writes `origin/<tag>`, so an offline retry
+    /// can reset to it instead of deleting the cache.
+    #[test]
+    fn unreachable_remote_serves_a_tag_fetched_online() {
+        let tmp = tempdir().unwrap();
+        let origin = tmp.path().join("origin");
+        let cached = tmp.path().join("cached");
+        fs::create_dir_all(&origin).unwrap();
+        init_origin_repo(&origin);
+        run_git_ok(&origin, &["tag", "v1"]);
+        run_git_ok(&origin, &["checkout", "--quiet", "-b", "dev"]);
+        write_skill(&origin, "dev");
+        commit_all(&origin, "dev content");
+
+        clone_fixture(tmp.path(), &origin, &cached);
+        let online_url = remote_url(&cached);
+        try_update_cached_repo(&cached, &online_url, Some("v1"), None, None, &None).unwrap();
+
+        set_remote_url(&cached, "https://skills-manager-tests.invalid/acme/skills");
+        let stored_url = remote_url(&cached);
+        let reused =
+            try_update_cached_repo(&cached, &stored_url, Some("v1"), None, None, &None).unwrap();
+
+        assert!(reused, "the fetched tag ref must be served offline");
+        assert_eq!(
+            fs::read_to_string(cached.join("SKILL.md")).unwrap(),
+            "---\nname: demo\n---\n",
+            "offline retry must serve the tag's snapshot, not the default branch"
         );
     }
 
