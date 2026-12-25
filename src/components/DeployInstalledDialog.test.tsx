@@ -63,6 +63,7 @@ it("leaves out a remembered agent that is off now", async () => {
   node = mount(<DeployInstalledDialog />);
   expect(button("presetActions.add").disabled).toBe(true);
   expect(node.textContent).not.toContain("kiro");
+  expect(node.textContent).toContain("install.addToAgents.description"); // not "last time's are checked"
 });
 
 it("starts empty when the stored value is unreadable", () => {
