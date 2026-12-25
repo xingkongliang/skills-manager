@@ -438,8 +438,11 @@ describe("search and filters", () => {
     pick(node, "mySkills.sourceFilter.local");
     pick(node, "mySkills.filterMenu.unknownSource");
     type(node, "nothing like it");
+    app.managedSkills = [...mixed]; // the library reloads meanwhile
+    await render("grid", <MySkills />);
     type(node, "");
     expect(shown(node)).toEqual(["beta"]);
+    expect(starting(node, "mySkills.filterMenu.label")!.textContent).toBe("mySkills.filterMenu.label 2");
 
     app.managedSkills = [mixed[0]];
     await render("grid", <MySkills />);
