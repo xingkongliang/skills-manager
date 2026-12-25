@@ -506,6 +506,7 @@
       "allSynced": "选中的 Skill 都已同步到这个 Agent"
     },
     "detail": {
+      "viaSkillsSh": "来自 skills.sh",
       "preset": "Preset",
       "agents": "Agents",
       "source": "来源",

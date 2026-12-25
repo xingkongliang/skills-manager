@@ -506,6 +506,7 @@
       "allSynced": "Every selected skill is already on this agent"
     },
     "detail": {
+      "viaSkillsSh": "via skills.sh",
       "preset": "Preset",
       "agents": "Agents",
       "source": "Source",

@@ -107,3 +107,20 @@ it("does not widen to the other agents when the picked one is turned off", async
   await addDocs(node);
   expect(sentTo()).toEqual(["claude_code", "cursor"]);
 });
+
+it("shows the source of a library skill before its tags", async () => {
+  const library = { ...skill, source_type: "git", source_ref: "https://github.com/owner/repo", source_branch: "main", source_subpath: "docx" };
+  app.managedSkills = [library];
+  mocks.invoke.mockImplementation(async (cmd: string) =>
+    cmd === "get_project_agent_targets" ? targets : cmd === "get_settings" ? null : cmd === "get_project_skills" ? [{
+      name: "docx", dir_name: "docx", relative_path: "docx", description: null, path: "/fixture/one/docx", files: ["SKILL.md"], enabled: true,
+      agent: "codex", agent_display_name: "codex", tags: ["writing"], in_center: true, sync_status: "in_sync", center_skill_id: "docx",
+    }] : []);
+  const node = await open();
+  await act(async () => { node.querySelector("h3")!.click(); });
+  const header = document.body.querySelector(".z-40 header")!;
+  expect(header.textContent).toMatch(/GitHub.*owner\/repo.*writing/);
+  await act(async () => { [...header.querySelectorAll("button")].find((b) => b.textContent!.includes("GitHub"))!.click(); });
+  expect(mocks.invoke).toHaveBeenCalledWith("open_external_url", { url: "https://github.com/owner/repo/tree/main/docx" });
+  app.managedSkills = [skill];
+});

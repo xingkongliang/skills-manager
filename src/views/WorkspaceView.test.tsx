@@ -2,7 +2,7 @@
 import { act } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { mount, cleanup } from "../test-utils/mount";
-import type { ProjectSkill } from "../lib/tauri";
+import type { ManagedSkill, ProjectSkill } from "../lib/tauri";
 import { WorkspaceView } from "./WorkspaceView";
 
 // Stable references: the view reloads its skills whenever `t` or `navigate` changes.
@@ -26,7 +26,7 @@ const app = {
     key: "codex", display_name: "Codex", installed: true, enabled: true, category: "coding",
     skills_dir: "/codex", also_reads: ["/shared"], read_by: [],
   }],
-  managedSkills: [], presets: [], refreshManagedSkills: vi.fn(), refreshTools: vi.fn(),
+  managedSkills: [] as ManagedSkill[], presets: [], refreshManagedSkills: vi.fn(), refreshTools: vi.fn(),
 };
 
 const skill = (name: string, shared_from?: string) => ({
@@ -35,7 +35,7 @@ const skill = (name: string, shared_from?: string) => ({
   tags: [], in_center: false, sync_status: "project_only", center_skill_id: null, shared_from,
 }) as unknown as ProjectSkill;
 
-afterEach(() => { cleanup(); mocks.params = {}; app.tools[0].also_reads = ["/shared"]; });
+afterEach(() => { cleanup(); mocks.params = {}; app.tools[0].also_reads = ["/shared"]; app.managedSkills = []; });
 
 it("counts only an agent's own skills on the overview", async () => {
   const scanned = [skill("own"), ...["a", "b", "c"].map((name) => skill(name, "/shared"))];
@@ -108,4 +108,16 @@ it("names a state only when it is not the normal one", async () => {
   const other = await openAgent([{ ...skill("theirs"), sync_status: "in_sync", center_skill_id: "x" }]);
   expect(other.node.textContent).toContain(inSync);
   app.managedSkills = [];
+});
+
+it("opens the source of a library skill from its detail sheet", async () => {
+  app.managedSkills = [{
+    id: "lib", source_type: "skillssh", source_ref: "obra/superpowers/tdd", source_subpath: "skills/tdd", targets: [], preset_ids: [], tags: [],
+  } as unknown as ManagedSkill];
+  const { node } = await openAgent([{ ...skill("tdd"), center_skill_id: "lib", in_center: true, sync_status: "in_sync" }]);
+  await act(async () => { node.querySelector("h3")!.click(); });
+  const link = (text: string) => [...document.body.querySelectorAll<HTMLButtonElement>("header button")].find((b) => b.textContent!.includes(text))!;
+  await act(async () => { link("GitHub").click(); link("viaSkillsSh").click(); });
+  expect(mocks.invoke).toHaveBeenCalledWith("open_external_url", { url: "https://github.com/obra/superpowers/tree/HEAD/skills/tdd" });
+  expect(mocks.invoke).toHaveBeenCalledWith("open_external_url", { url: "https://skills.sh/obra/superpowers/tdd" });
 });

@@ -23,6 +23,8 @@ import { openUrl } from "../lib/openUrl";
 import { writeText as clipboardWriteText } from "@tauri-apps/plugin-clipboard-manager";
 import { cn, compactHomePath } from "../utils";
 import { getErrorMessage } from "../lib/error";
+import { getSkillSourceLinks } from "../lib/skillSource";
+import { SkillSourceLinks } from "./SkillSourceLinks";
 import {
   getSkillDocument,
   getSourceSkillDocument,
@@ -385,8 +387,10 @@ function SkillDetailPanelContent({
     </div>
   ) : null;
 
-  const meta = tagsMeta || onSaveNote ? (
+  const sourceLinks = getSkillSourceLinks(skill);
+  const meta = sourceLinks || tagsMeta || onSaveNote ? (
     <div className="group flex flex-col gap-1.5">
+      {sourceLinks && <SkillSourceLinks links={sourceLinks} />}
       {tagsMeta}
       {onSaveNote && (
         <SkillNoteEditor
@@ -509,14 +513,16 @@ function SkillDetailPanelContent({
   }
 
   const sourceType = sourceTypeLabel(skill.source_type);
-  const sourceShort = shortSourceRef(skill.source_ref);
 
   return (
     <DetailSheet
       open={true}
       title={skill.name}
       icon={sourceIcon(skill.source_type, "h-[18px] w-[18px]")}
-      subtitle={sourceShort ? `${sourceType} · ${sourceShort}` : sourceType}
+      subtitle={
+        // The source links in the meta row already say this.
+        sourceLinks ? null : skill.source_ref ? `${sourceType} · ${compactHomePath(skill.source_ref)}` : sourceType
+      }
       description={skill.description}
       meta={meta}
       actions={actions}
@@ -540,21 +546,6 @@ function sourceIcon(type: string, className = "h-3.5 w-3.5") {
 
 function sourceTypeLabel(type: string) {
   return type === "skillssh" ? "skills.sh" : type;
-}
-
-/** `owner/repo` for a web address, a `~`-shortened path otherwise. */
-function shortSourceRef(ref: string | null): string | null {
-  if (!ref) return null;
-  if (/^https?:\/\//i.test(ref)) {
-    try {
-      const parts = new URL(ref).pathname.split("/").filter(Boolean);
-      if (parts.length >= 2) return `${parts[0]}/${parts[1].replace(/\.git$/, "")}`;
-      return new URL(ref).host;
-    } catch {
-      return ref;
-    }
-  }
-  return compactHomePath(ref);
 }
 
 function formatRelativeTime(ms: number, locale: string): string {
@@ -588,7 +579,7 @@ function SourceDetails({
 }) {
   const { t } = useTranslation();
   const ref = skill.source_ref;
-  const isUrl = !!ref && /^https?:\/\//i.test(ref);
+  const source = getSkillSourceLinks(skill)?.primary;
   const revision = skill.source_revision;
   const newRevision =
     skill.update_status === "update_available"
@@ -608,19 +599,19 @@ function SourceDetails({
 
   // Label left, value right-aligned and truncated with the full value in its
   // title. Only branch, subpath and revision are code, so only they are mono.
-  // The source type is in the header's summary line, so it is not repeated here.
+  // The source type is in the header, so it is not repeated here.
   const rows: { label: string; value: ReactNode; title?: string; mono?: boolean }[] = [];
   if (ref) {
     rows.push({
       label: t("mySkills.detail.location"),
-      title: ref,
-      value: isUrl ? (
+      title: source?.href ?? ref,
+      value: source ? (
         <button
           type="button"
-          onClick={() => openSource(ref)}
+          onClick={() => openSource(source.href)}
           className="inline-flex max-w-full items-center gap-0.5 text-accent-light hover:underline"
         >
-          <span className="truncate">{shortSourceRef(ref)}</span>
+          <span className="truncate">{source.label}</span>
           <ArrowUpRight className="h-3 w-3 shrink-0" />
         </button>
       ) : (

@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import type { ManagedSkill, SkillTarget, ToolInfo } from "../lib/tauri";
 import * as api from "../lib/tauri";
+import { openUrl } from "../lib/openUrl";
 import { SkillDetailPanel } from "./SkillDetailPanel";
 
 vi.mock("react-i18next", () => ({
@@ -25,7 +26,7 @@ vi.mock("../lib/tauri", () => ({
 // AgentIcon reads custom-agent icons from the app context; loading the real
 // module would also start i18n, which reads settings through the tauri mock.
 vi.mock("../context/AppContext", () => ({ useOptionalApp: () => null }));
-vi.mock("../lib/openUrl", () => ({ openUrl: vi.fn() }));
+vi.mock("../lib/openUrl", () => ({ openUrl: vi.fn(async () => {}) }));
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: vi.fn() }));
 vi.mock("./SkillSourceDiffViewer", () => ({
   SkillSourceDiffViewer: ({ entries }: { entries: { relative_path: string }[] }) => (
@@ -280,4 +281,21 @@ it("labels an upstream removal without offering it as an update", async () => {
   await render({ ...gitSkill, update_status: "source_gone" });
   expect(document.body.textContent).toContain("mySkills.updateStatus.sourceGone");
   expect(document.body.textContent).not.toContain("mySkills.updateActions.alreadyUpToDate");
+});
+
+it.each([
+  ["skillssh", "example/skills/demo", "https://github.com/example/skills/tree/HEAD/skills/demo", "example/skills"],
+  ["well-known", "https://skills.sh/site/example.com/demo", "https://skills.sh/site/example.com/demo", "site/example.com/demo"],
+])("opens the source of a %s skill from the header and from Location", async (source_type, source_ref, href, label) => {
+  await render({ ...skill, source_type, source_ref, source_subpath: source_type === "skillssh" ? "skills/demo" : null });
+  const links = [...document.body.querySelectorAll<HTMLButtonElement>("button")].filter((b) => b.textContent?.includes(label));
+  expect(links).toHaveLength(2);
+  for (const link of links) await act(async () => link.click());
+  expect(vi.mocked(openUrl).mock.calls).toEqual([[href], [href]]);
+});
+
+it("keeps the path of a local skill, with no link", async () => {
+  await render({ ...skill, source_ref: "/work/demo" });
+  expect(document.body.querySelector("h2")!.nextElementSibling!.textContent).toBe("local · /work/demo");
+  expect(document.body.querySelector("header svg.lucide-arrow-up-right")).toBeNull();
 });
