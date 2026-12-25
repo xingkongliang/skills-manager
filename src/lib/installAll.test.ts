@@ -45,9 +45,9 @@ it("finds a source's skills whichever way they were installed", () => {
 });
 
 it("names Git installs the way the marketplace does", () => {
-  expect(gitMarketRefs([
+  expect([
     skill({ name: "Title" }),
     skill({ source_ref_resolved: "https://gitlab.com/o/r.git" }),
     skill({ source_type: "local", source_ref: "/tmp/a", source_ref_resolved: null }),
-  ])).toEqual(["o/r/a", "o/r/title"]);
+  ].flatMap(gitMarketRefs)).toEqual(["o/r/a", "o/r/title"]);
 });

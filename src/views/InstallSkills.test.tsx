@@ -7,12 +7,15 @@ import { InstallSkills } from "./InstallSkills";
 // Stable references: effects in the view depend on them.
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
+  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), loading: vi.fn(), dismiss: vi.fn() },
   i18n: { t: (key: string) => key, i18n: { language: "en" } },
   navigate: () => {},
   location: { key: "k", state: null },
   search: [new URLSearchParams("tab=git"), () => {}],
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: async () => "/folder" }));
+vi.mock("sonner", () => ({ toast: mocks.toast }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 vi.mock("react-i18next", () => ({ useTranslation: () => mocks.i18n }));
 vi.mock("react-router-dom", () => ({
@@ -24,7 +27,7 @@ vi.mock("../context/AppContext", () => ({ useApp: () => app, useOptionalApp: () 
 
 const app = {
   managedSkills: [] as unknown[],
-  refreshPresets: vi.fn(), refreshManagedSkills: vi.fn(), openSkillDetailById: vi.fn(),
+  refreshPresets: vi.fn(), refreshManagedSkills: vi.fn(), openSkillDetailById: vi.fn(), setSkillsToDeploy: vi.fn(),
 };
 const repo = ["alpha", "beta", "beta-two"].map((name) => ({ rel_path: name, name, description: null }));
 
@@ -50,7 +53,10 @@ const open = async () => {
 };
 
 beforeEach(() => {
+  // Not in jsdom; the leaderboard measures its filter row with it.
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   app.managedSkills = [];
+  mocks.search = [new URLSearchParams("tab=git"), () => {}];
   mocks.invoke.mockReset().mockImplementation(async (cmd: string) =>
     cmd === "preview_git_install" ? { temp_dir: "/tmp/x", skills: repo } : []);
 });
@@ -86,4 +92,46 @@ it("offers what is missing from a repository installed from before", async () =>
   await act(async () => node.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[2].click());
   await press("install.gitPreview.selectAll"); // and leaves alone what was ticked by hand
   expect(await imported()).toEqual(["beta", "beta-two", "alpha"]);
+});
+
+it("offers agents for exactly the skills a repository install added", async () => {
+  mocks.invoke.mockImplementation(async (cmd: string) =>
+    cmd === "preview_git_install" ? { temp_dir: "/tmp/x", skills: repo }
+      : cmd === "confirm_git_install" ? ["id-1", "id-2", "id-3"] : []);
+  await open();
+  await type(field("repoUrlPlaceholder"), "https://github.com/o/r");
+  await press("install.installClone");
+  await imported();
+  const [, options] = mocks.toast.success.mock.calls.at(-1)!;
+  options.action.onClick();
+  expect(app.setSkillsToDeploy).toHaveBeenCalledWith(["id-1", "id-2", "id-3"]);
+  expect(options.cancel).toBeUndefined(); // one skill to look at, or none
+});
+
+it("keeps the offer on the leaderboard card after the toast is gone", async () => {
+  mocks.search = [new URLSearchParams("tab=market"), () => {}];
+  app.managedSkills = [{ id: "lib-1", name: "alpha", source_type: "skillssh", source_ref: "o/r/alpha" }];
+  mocks.invoke.mockImplementation(async (cmd: string) =>
+    cmd === "fetch_leaderboard"
+      ? ["alpha", "beta"].map((name) => ({ id: name, skill_id: name, name, source: "o/r", installs: 1 }))
+      : []);
+  await open();
+  const offers = [...node.querySelectorAll("button")].filter((b) => b.getAttribute("aria-label") === "presetActions.addToAgents");
+  expect(offers).toHaveLength(1);
+  act(() => offers[0].click());
+  expect(app.setSkillsToDeploy).toHaveBeenLastCalledWith(["lib-1"]);
+});
+
+it("offers what a folder import brought in only once the library has it", async () => {
+  mocks.search = [new URLSearchParams("tab=local"), () => {}];
+  mocks.invoke.mockImplementation(async (cmd: string) =>
+    cmd === "batch_import_folder" ? { skill_ids: ["lib-1"], imported: 1, skipped: 0, errors: [] } : []);
+  await open();
+  mocks.toast.success.mockClear();
+  let refreshed = () => {};
+  app.refreshManagedSkills.mockImplementationOnce(() => new Promise<void>((resolve) => { refreshed = resolve; }));
+  await press("install.local.batchImport");
+  expect(mocks.toast.success).not.toHaveBeenCalled();
+  await act(async () => refreshed());
+  expect(mocks.toast.success).toHaveBeenCalledTimes(1);
 });

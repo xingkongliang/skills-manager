@@ -27,11 +27,10 @@ import {
 } from "../lib/skillTags";
 import { AgentIcon } from "./AgentIcon";
 import { SkillPickerRow } from "./SkillPickerRow";
-import { ChannelPills } from "./ChannelPills";
-import { SourcePicker } from "./SourcePicker";
+import { FilterMenu } from "./FilterMenu";
 import { TagFilterPills } from "./TagFilterPills";
-import { channelLabel, channelsForSkills } from "../lib/skillChannels";
-import { getSkillSourceInfo, sourceCandidates } from "../lib/skillSource";
+import { channelLabel } from "../lib/skillChannels";
+import { getSkillSourceInfo } from "../lib/skillSource";
 
 const VISIBLE_TARGET_ICON_LIMIT = 5;
 
@@ -164,9 +163,6 @@ function AddSkillsSheetBody({ onClose, target, managedSkills, onInstalled }: Pro
     return Array.from(tags).sort((a, b) => a.localeCompare(b));
   }, [managedSkills]);
 
-  // Same list, same order as My Skills: the shared pills own both.
-  const channels = useMemo(() => channelsForSkills(managedSkills), [managedSkills]);
-
   const sourceLabel = useCallback((source: string) => channelLabel(t, source), [t]);
 
   const filtered = useMemo(() => {
@@ -185,9 +181,6 @@ function AddSkillsSheetBody({ onClose, target, managedSkills, onInstalled }: Pro
     });
   }, [managedSkills, search, channelFilters, tagFilters]);
 
-  // Candidates before the Source filter is applied, or picking one Source would
-  // remove the others from the menu needed to switch. Same rule as My Skills.
-  const sourceOptions = useMemo(() => sourceCandidates(filtered), [filtered]);
   const visible = useMemo(
     () =>
       sourceSelection.size === 0
@@ -277,15 +270,6 @@ function AddSkillsSheetBody({ onClose, target, managedSkills, onInstalled }: Pro
     }
     toggleSelect(skill.id);
     setAnchorId(skill.id);
-  };
-
-  const toggleChannelFilter = (channel: string) => {
-    setChannelFilters((prev) => {
-      const next = new Set(prev);
-      if (next.has(channel)) next.delete(channel);
-      else next.add(channel);
-      return next;
-    });
   };
 
   const toggleTagFilter = (tag: string) => {
@@ -595,35 +579,31 @@ function AddSkillsSheetBody({ onClose, target, managedSkills, onInstalled }: Pro
         </div>
 
         <div className="shrink-0 border-b border-border-subtle px-5 py-3">
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={t("addFromLibrary.searchPlaceholder")}
-              className="app-input w-full pl-9"
-              autoFocus
+          <div className="flex items-center gap-2">
+            <div className="relative min-w-0 flex-1">
+              <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={t("addFromLibrary.searchPlaceholder")}
+                className="app-input w-full pl-9"
+                autoFocus
+              />
+            </div>
+            <FilterMenu
+              skills={managedSkills}
+              channels={channelFilters}
+              sources={sourceSelection}
+              onChange={(channels, sources) => {
+                setChannelFilters(channels);
+                setSourceSelection(sources);
+              }}
+              align="right"
             />
           </div>
 
-          {/* Channels before tags, as My Skills lays them out: the two rows
-              never reorder between the page and the drawer. */}
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            <ChannelPills
-              channels={channels}
-              selected={channelFilters}
-              onToggle={toggleChannelFilter}
-              className="gap-1.5"
-            />
-            <SourcePicker
-              candidates={sourceOptions}
-              selected={sourceSelection}
-              onChange={setSourceSelection}
-            />
-          </div>
-
-          {(allTags.length > 0 || skillsHaveUntagged) && (
+          {allTags.length > 0 && (
             <TagFilterPills
               tags={allTags}
               selected={tagFilters}

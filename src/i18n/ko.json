@@ -492,7 +492,7 @@
     "cancel": "취소",
     "toast": {
       "installingAll": "스킬 {{count}}개 설치 중...",
-      "successAll": "스킬 {{count}}개를 설치했습니다",
+      "successMany": "스킬 {{count}}개를 설치했습니다",
       "nothingToInstall": "@{{source}}의 모든 스킬이 이미 설치되어 있습니다",
       "cloning": "저장소를 복제하는 중...",
       "installing": "{{name}} 설치 중...",

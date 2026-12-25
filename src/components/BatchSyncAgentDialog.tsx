@@ -14,6 +14,8 @@ interface Props {
   onClose: () => void;
   /** Syncs every selected skill that is not already on those agents. */
   onApply: (agentKeys: string[]) => Promise<void>;
+  /** Agents to start with checked. Keep the reference stable while open. */
+  initialAgents?: string[];
   /** Wording for a caller other than the library's batch bar. */
   title?: string;
   description?: string;
@@ -34,6 +36,7 @@ export function BatchSyncAgentDialog({
   tools,
   onClose,
   onApply,
+  initialAgents,
   title,
   description,
   header,
@@ -45,8 +48,8 @@ export function BatchSyncAgentDialog({
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    if (open) setSelected(new Set());
-  }, [open]);
+    if (open) setSelected(new Set(initialAgents));
+  }, [open, initialAgents]);
 
   useEffect(() => {
     if (!open || loading) return;

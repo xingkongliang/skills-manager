@@ -5,7 +5,7 @@ import type { ManagedSkill } from "../lib/tauri";
 import { cleanup, mount } from "../test-utils/mount";
 import { InstallSkills } from "./InstallSkills";
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn(), library: [] as unknown[] }));
+const mocks = vi.hoisted(() => ({ invoke: vi.fn(), deploy: vi.fn(), library: [] as unknown[] }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
@@ -26,6 +26,7 @@ vi.mock("../context/AppContext", () => ({
     refreshPresets: async () => {},
     refreshManagedSkills: async () => {},
     openSkillDetailById: vi.fn(),
+    setSkillsToDeploy: mocks.deploy,
   }),
 }));
 
@@ -57,6 +58,7 @@ beforeEach(() => {
       return { temp_dir: "/tmp/x", skills: ["a", "b", "c"].map((name) => ({ rel_path: name, name, description: null })) };
     }
     if (cmd === "get_managed_skills") return mocks.library;
+    if (cmd === "confirm_git_install") return ["b", "c"];
     return null;
   });
 });

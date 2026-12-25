@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { Sidebar } from "./Sidebar";
 import { StatusBanner } from "./StatusBanner";
@@ -15,6 +15,8 @@ export function Layout() {
   const navigate = useNavigate();
   const { pathname } = useLocation();
   useEffect(() => rememberWorkspace(pathname), [pathname]);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const openPalette = useCallback(() => setPaletteOpen(true), []);
 
   // Cmd+, to open Settings
   useEffect(() => {
@@ -45,7 +47,7 @@ export function Layout() {
           className="absolute inset-x-0 top-0 z-50 h-[28px] cursor-default select-none border-b border-border-subtle bg-bg-secondary"
         />
       )}
-      <Sidebar />
+      <Sidebar onSearch={openPalette} />
       <div className="relative flex min-w-[600px] flex-1 flex-col overflow-hidden">
         <div
           data-page
@@ -66,7 +68,7 @@ export function Layout() {
           </div>
         </div>
       </div>
-      <CommandPalette />
+      <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
     </div>
   );
 }

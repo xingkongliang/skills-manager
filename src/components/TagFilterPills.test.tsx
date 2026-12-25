@@ -16,7 +16,9 @@ vi.mock("../hooks/useRowOverflow", () => ({
 }));
 
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string, options?: { count: number }) => (options ? `${key}:${options.count}` : key),
+  }),
 }));
 
 const { TagFilterPills } = await import("./TagFilterPills");
@@ -120,14 +122,14 @@ describe("TagFilterPills", () => {
   it("folds the tail behind a control that says how many there are", () => {
     foldFrom(2);
     const shown = render();
-    expect(shown.foldControl()?.textContent).toBe("mySkills.tags.showAll");
+    expect(shown.foldControl()?.textContent).toBe("mySkills.tags.more:1");
     expect(shown.foldControl()?.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("folds only the clipped tail, leaving the visible chips usable", () => {
     foldFrom(2);
     const shown = render();
-    // alpha and beta are on the visible rows; gamma is the whole folded tail.
+    // alpha and beta are on the visible row; gamma is the whole folded tail.
     expect(shown.folded()?.contains(shown.chipNamed("gamma"))).toBe(true);
     expect(shown.folded()?.contains(shown.chipNamed("alpha"))).toBe(false);
     expect(shown.folded()?.contains(shown.chipNamed("beta"))).toBe(false);
@@ -147,15 +149,14 @@ describe("TagFilterPills", () => {
     foldFrom(2);
     const shown = render({ selected: new Set(["alpha", "gamma"]) });
     expect(shown.foldControl()?.textContent).toBe(
-      "mySkills.tags.showAll mySkills.tags.foldedSelected"
+      "mySkills.tags.more:1 · mySkills.tags.moreSelected:1"
     );
-    expect(shown.foldControl()?.textContent).not.toContain("two");
   });
 
   it("says nothing about selection when the folded tags are unselected", () => {
     foldFrom(2);
     const shown = render({ selected: new Set(["alpha"]) });
-    expect(shown.foldControl()?.textContent).toBe("mySkills.tags.showAll");
+    expect(shown.foldControl()?.textContent).toBe("mySkills.tags.more:1");
   });
 
   it("drops that note once expanded, since the tags are visible again", () => {

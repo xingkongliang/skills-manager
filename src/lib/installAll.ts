@@ -6,15 +6,13 @@ import type { GitSkillPreview, ManagedSkill, SkillInstallItem } from "./tauri";
 export const skillsFromSource = (library: ManagedSkill[], source: string) =>
   library.filter((skill) => getSkillSourceInfo(skill).key === `repo:github.com/${source.toLowerCase()}`);
 
-/** `owner/repo/<skill>`, lower case, for each skill installed from GitHub through the Git flow. */
-export function gitMarketRefs(library: ManagedSkill[]): string[] {
-  return library.flatMap((skill) => {
-    const { key } = getSkillSourceInfo(skill);
-    if (skill.source_type !== "git" || !key.startsWith("repo:github.com/")) return [];
-    const repo = key.slice("repo:github.com/".length);
-    const directory = skill.source_subpath?.split("/").pop();
-    return [directory, skill.name].flatMap((id) => (id ? [`${repo}/${id.toLowerCase()}`] : []));
-  });
+/** `owner/repo/<skill>`, lower case, as the marketplace may name a skill installed from GitHub through the Git flow. */
+export function gitMarketRefs(skill: ManagedSkill): string[] {
+  const { key } = getSkillSourceInfo(skill);
+  if (skill.source_type !== "git" || !key.startsWith("repo:github.com/")) return [];
+  const repo = key.slice("repo:github.com/".length);
+  const directory = skill.source_subpath?.split("/").pop();
+  return [directory, skill.name].flatMap((id) => (id ? [`${repo}/${id.toLowerCase()}`] : []));
 }
 
 /** The folder name the backend makes of a skill's name. */

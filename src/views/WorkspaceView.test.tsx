@@ -93,3 +93,19 @@ it("shows everything again when the picked folder is no longer read", async () =
   await click("globalWorkspace.selectMode");
   expect(cards()).toContain("own");
 });
+
+it("names a state only when it is not the normal one", async () => {
+  app.managedSkills = [{ id: "m", targets: [{ tool: "codex" }] }] as never;
+  const inSync = "globalWorkspace.localSkills.status.inSync";
+  const { node, cards } = await openAgent([
+    { ...skill("ours"), sync_status: "in_sync", center_skill_id: "m" },
+  ]);
+  expect(cards()).toEqual(["ours"]);
+  expect(node.textContent).not.toContain(inSync);
+  cleanup();
+
+  // The same files, but not put there by this app: the dot is not lit.
+  const other = await openAgent([{ ...skill("theirs"), sync_status: "in_sync", center_skill_id: "x" }]);
+  expect(other.node.textContent).toContain(inSync);
+  app.managedSkills = [];
+});
