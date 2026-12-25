@@ -13,8 +13,7 @@ interface Props {
 export function PresetAgentPicker({ agents, selected, onChange }: Props) {
   const { t } = useTranslation();
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
-      <span className="text-[12px] text-muted">{t("project.presetAgents")}</span>
+    <div className="flex flex-wrap items-center gap-1.5 p-1.5">
       <button
         type="button"
         aria-pressed={selected.length === 0}

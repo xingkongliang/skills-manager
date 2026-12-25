@@ -10,6 +10,8 @@ interface Options {
   /** Size of the menu in CSS px, to place it where it fits on the page. */
   width?: number;
   maxHeight?: number;
+  /** The edge of the trigger the menu lines up with, where there is room. */
+  align?: "left" | "right";
 }
 
 const MARGIN = 12;
@@ -19,11 +21,11 @@ const TOP_BAR = IS_MACOS ? 28 : 0;
 /**
  * Open state of a menu that closes on Escape or a click outside. `containerRef`
  * goes on the element that holds both the trigger and the menu; `menuClassName`
- * and `maxHeight` place the menu below it and to the left, or where it fits.
+ * and `maxHeight` place the menu below it, or where it fits.
  */
-export function usePopover({ onOpenChange, covered = false, width = 0, maxHeight = 0 }: Options = {}) {
+export function usePopover({ onOpenChange, covered = false, width = 0, maxHeight = 0, align = "right" }: Options = {}) {
   const [open, setOpen] = useState(false);
-  const [placement, setPlacement] = useState({ upward: false, rightward: false, maxHeight });
+  const [placement, setPlacement] = useState({ upward: false, rightward: align === "left", maxHeight });
   const containerRef = useRef<HTMLDivElement>(null);
   const openChangeRef = useRef(onOpenChange);
 
@@ -45,12 +47,14 @@ export function usePopover({ onOpenChange, covered = false, width = 0, maxHeight
       const upward = below < maxHeight && above > below;
       setPlacement({
         upward,
-        rightward: (rect.right - area.left) * px - MARGIN < width,
+        rightward: align === "left"
+          ? (area.right - rect.left) * px - MARGIN >= width
+          : (rect.right - area.left) * px - MARGIN < width,
         maxHeight: Math.min(maxHeight, Math.max(upward ? above : below, 0)),
       });
     }
     setOpen(next);
-  }, [maxHeight, width]);
+  }, [align, maxHeight, width]);
 
   // Only a menu that is open reports that it closes, also by unmounting:
   // another one may be the open one.

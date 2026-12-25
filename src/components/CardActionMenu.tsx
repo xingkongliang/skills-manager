@@ -50,31 +50,35 @@ export function CardActionMenu({ actions, label, className, onOpenChange, size =
           className="absolute right-0 top-full z-30 mt-1 min-w-[156px] rounded-lg border border-border bg-surface p-1 shadow-lg"
           onClick={(e) => e.stopPropagation()}
         >
-          {actions.map((action) => (
-            <button
-              key={action.key}
-              type="button"
-              disabled={action.disabled}
-              onClick={(e) => {
-                e.stopPropagation();
+          {actions.map(({ key, ...action }) => (
+            <MenuItem
+              key={key}
+              {...action}
+              onSelect={() => {
                 setOpen(false);
                 action.onSelect();
               }}
-              className={cn(
-                "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-40",
-                action.danger
-                  ? "text-danger hover:bg-danger-bg"
-                  : "text-secondary hover:bg-surface-hover"
-              )}
-            >
-              <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center opacity-70">
-                {action.icon}
-              </span>
-              {action.label}
-            </button>
+            />
           ))}
         </div>
       )}
     </div>
+  );
+}
+
+export function MenuItem({ label, icon, onSelect, danger, disabled }: Omit<CardAction, "key">) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onSelect}
+      className={cn(
+        "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-40",
+        danger ? "text-danger hover:bg-danger-bg" : "text-secondary hover:bg-surface-hover"
+      )}
+    >
+      <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center opacity-70">{icon}</span>
+      {label}
+    </button>
   );
 }

@@ -69,7 +69,7 @@
 - **统一技能库** — 从 Git 仓库、本地目录、`.zip` / `.skill` 文件或 [skills.sh](https://skills.sh) 市场安装技能，统一存放在 `~/.skills-manager`。
 - **技能市场** — 浏览市场上的热门 Skills，用关键词搜索找到需要的那个。
 - **让你的 Agent 管理 Skills** —— Claude Code、Codex、Grok Build 等可以替你装一个 skill、部署到另一个 agent、或报告哪个 agent 有什么，走的是驱动 Skills Manager 而不是绕过它直接写 agent 目录——来源、preset、更新追踪和各 agent 的状态都不会丢。技能库页面上一键完成设置，详见[让你的 Agent 来管理 Skills](#让你的-agent-来管理-skills)。
-- **Preset（预设）** — 将技能分组为命名 Preset。在 Agent 页或项目页点 **添加 Preset**，能看到每个 Preset 是否已添加，也能补齐或移除；在 Preset 自己的页面点 **添加到 Agent…**，可以一次加给多个 Agent。应用 Preset 是一次性复制，不是实时同步。
+- **Preset（预设）** — 将技能分组为命名 Preset。Agent 页和项目页上方列出每个 Preset 以及已添加多少，点开即可添加、补齐或移除；要一次加给多个 Agent，用 **全部 Agents** 页的 **添加 Preset**，或 Preset 自己页面的 **添加到 Agent…**。应用 Preset 是一次性复制，不是实时同步。
 - **全局工作区** — 每个 Agent 都有自己的页面，列出其全局目录里的所有 Skills（包括不是通过 Skills Manager 安装的），始终反映 Agent 实际看到的内容。可按 Agent 添加或移除 Skills，也可通过「全部 Agents」总览跨所有已安装 Agent 统一管理。
 - **项目工作区** — 查看并管理任意项目的本地 Skills 目录，支持与中央库双向同步。支持嵌套 Skill 目录和导出时按 Agent 分配。
 - **关联工作区** — 将任意目录指定为 Skills 根目录，适合管理不在默认 Agent 路径下的 Skills。作为独立工作区管理，不参与全局 Preset 同步。
@@ -114,8 +114,8 @@ scoop install extras/skills-manager
 
 1. 从本地目录、Git 仓库、压缩包或市场安装 Skills。
 2. 从侧边栏进入 **全局工作区**，选择一个 Agent（如 Claude Code）。
-3. 点 **添加 Preset** 选一个，把其中的 Skills 装给该 Agent；或点 **+ 添加 Skills** 从技能库挑选并即时切换目标 Agent。
-4. 如需管理项目本地 Skills，打开 **项目工作区**，同样使用 **添加 Preset**，或通过 **+ 添加 Skills** 弹层用多 Agent 目标选择器挑选。
+3. 点开上方的一个 Preset 并添加，把其中的 Skills 装给该 Agent；或点 **+ 添加 Skills** 从技能库挑选并即时切换目标 Agent。
+4. 如需管理项目本地 Skills，打开 **项目工作区**，用同样的方式添加 Preset，或通过 **+ 添加 Skills** 弹层用多 Agent 目标选择器挑选。
 5. 在 **设置** 中配置 Agent 路径、自定义工具、主题、语言、代理和 Git 偏好。
 6. 如果需要历史版本或多机同步，从 **设置** 或技能库工具栏打开 **备份** 页，点击 **使用 GitHub 登录**——之后备份和跨设备同步都会自动进行。
 

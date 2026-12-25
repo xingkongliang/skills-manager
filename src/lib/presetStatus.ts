@@ -1,3 +1,4 @@
+import type { TFunction } from "i18next";
 import type { ManagedSkill, Preset } from "./tauri";
 
 export type PresetStatus = "active" | "partial" | "inactive" | "empty";
@@ -33,4 +34,17 @@ export function computePresetStatus(
   // installed — but it is not absent either. Reporting it inactive would hide
   // a half-applied preset behind the same words as one that was never applied.
   return { status: anyCopy ? "partial" : "inactive", installed, total };
+}
+
+/** The same in words, for `agentCount` agents. */
+export function presetStatusText(
+  t: TFunction,
+  { status, installed, total }: PresetStatusResult,
+  agentCount: number
+): string {
+  if (status === "active") return t("presetActions.statusAll");
+  if (status === "inactive") return t("presetActions.statusNone");
+  if (agentCount === 1) return t("presetActions.statusSome", { installed, total });
+  if (installed === 0) return t("presetActions.statusSomeAgents");
+  return t("presetActions.statusEveryAgent", { installed, total, agents: agentCount });
 }

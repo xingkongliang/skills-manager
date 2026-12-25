@@ -39,8 +39,7 @@ import { SegmentedTabs } from "../components/SegmentedTabs";
 import { DetailEmptyPaper, DetailPaper } from "../components/DetailPaper";
 import { ToggleSwitch } from "../components/ToggleSwitch";
 import { AgentDots, type AgentDot } from "../components/AgentDots";
-import { PresetAgentPicker } from "../components/PresetAgentPicker";
-import { PresetMenu } from "../components/PresetMenu";
+import { PresetBar } from "../components/PresetBar";
 import { usePresetActions } from "../hooks/usePresetActions";
 import { SkillMarkdown } from "../components/SkillMarkdown";
 import { DocumentDiffViewer } from "../components/DocumentDiffViewer";
@@ -996,20 +995,6 @@ export function ProjectDetail() {
 
   if (!project) return null;
 
-  const presetMenu = presetAgentOptions.length > 0 && presets.some((preset) => preset.skill_count > 0) && (
-    <PresetMenu
-      key={id}
-      actions={presetActions}
-      header={(presetAgentOptions.length > 1 || pickedPresetAgents.length > 0) && (
-        <PresetAgentPicker
-          agents={presetAgentOptions}
-          selected={pickedPresetAgents}
-          onChange={(keys) => setPresetAgentPick({ projectId: id, keys })}
-        />
-      )}
-    />
-  );
-
   return (
     <div className="app-page">
       <div className="app-page-header flex flex-col gap-2.5 pb-3 pr-2">
@@ -1035,7 +1020,7 @@ export function ProjectDetail() {
           </div>
 
           <div className="flex min-w-0 flex-[2_1_560px] flex-wrap items-center justify-end gap-2">
-            <div className="relative w-full min-w-[220px] max-w-[300px]">
+            <div className="relative min-w-[220px] max-w-[320px] flex-1">
               <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
               <input
                 type="text"
@@ -1106,7 +1091,6 @@ export function ProjectDetail() {
               </button>
             </div>
 
-            {presetMenu}
             <div className="relative shrink-0">
               <button
                 onClick={() => {
@@ -1133,6 +1117,18 @@ export function ProjectDetail() {
             </div>
           </div>
         </div>
+
+        {presetAgentOptions.length > 0 && presets.some((preset) => preset.skill_count > 0) && (
+          <PresetBar
+            key={id}
+            actions={presetActions}
+            agentPicker={presetAgentOptions.length > 1 || pickedPresetAgents.length > 0 ? {
+              agents: presetAgentOptions,
+              selected: pickedPresetAgents,
+              onChange: (keys) => setPresetAgentPick({ projectId: id, keys }),
+            } : undefined}
+          />
+        )}
 
         {allTags.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1281,19 +1277,16 @@ export function ProjectDetail() {
             {groupedSkills.length === 0 ? t("project.noSkillsHint") : ""}
           </p>
           {groupedSkills.length === 0 && (
-            <div className="mt-4 flex items-center gap-2">
-              {presetMenu}
-              <button
-                onClick={() => {
-                  setShowExportDialog(true);
-                  dismissAddCallout();
-                }}
-                className="app-toolbar-button app-toolbar-button-primary"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                {t("project.addSkillsCta")}
-              </button>
-            </div>
+            <button
+              onClick={() => {
+                setShowExportDialog(true);
+                dismissAddCallout();
+              }}
+              className="mt-4 inline-flex items-center gap-1.5 rounded-md bg-accent px-4 py-2 text-[13px] font-medium text-white transition-colors hover:bg-accent-hover"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {t("project.addSkillsCta")}
+            </button>
           )}
         </div>
       ) : (

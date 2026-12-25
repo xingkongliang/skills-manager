@@ -1,22 +1,16 @@
-import type { ReactNode } from "react";
 import { Check, ChevronDown, Layers, Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../utils";
 import { usePopover } from "../hooks/usePopover";
 import type { PresetActions } from "../hooks/usePresetActions";
 import { getPresetIconOption } from "../lib/presetIcons";
-
-interface Props {
-  actions: PresetActions;
-  /** Shown above the presets, in place of the names of several agents. */
-  header?: ReactNode;
-}
+import { presetStatusText } from "../lib/presetStatus";
 
 const MENU_WIDTH = 340;
 const MENU_MAX_HEIGHT = 480;
 
-/** Button with a menu that adds presets to the agents of a page, or removes them. */
-export function PresetMenu({ actions, header }: Props) {
+/** All presets in one menu, for a page where a preset goes to many agents at once. */
+export function PresetMenu({ actions }: { actions: PresetActions }) {
   const { t } = useTranslation();
   const { agents, rows, busyId, covered, askAdd, askRemove } = actions;
   const { open, setOpen, containerRef, menuClassName, maxHeight } = usePopover({
@@ -25,15 +19,7 @@ export function PresetMenu({ actions, header }: Props) {
     covered,
   });
 
-  if (rows.length === 0 && !header) return null;
-
-  const statusText = ({ status, installed, total }: PresetActions["rows"][number]) => {
-    if (status === "active") return t("presetActions.statusAll");
-    if (status === "inactive") return t("presetActions.statusNone");
-    if (agents.length === 1) return t("presetActions.statusSome", { installed, total });
-    if (installed === 0) return t("presetActions.statusSomeAgents");
-    return t("presetActions.statusEveryAgent", { installed, total, agents: agents.length });
-  };
+  if (rows.length === 0) return null;
 
   return (
     <div ref={containerRef} className="relative shrink-0">
@@ -59,9 +45,9 @@ export function PresetMenu({ actions, header }: Props) {
           )}
           style={{ width: MENU_WIDTH, maxHeight }}
         >
-          {(header || agents.length > 1) && (
+          {agents.length > 1 && (
             <div className="mb-1.5 border-b border-border-faint px-2 pb-2 pt-1 text-[12px] leading-relaxed text-muted">
-              {header || t("presetActions.appliesTo", {
+              {t("presetActions.appliesTo", {
                 agents: agents.map((agent) => agent.display_name).join(", "),
               })}
             </div>
@@ -82,7 +68,7 @@ export function PresetMenu({ actions, header }: Props) {
                   <p className="truncate text-[13px] font-medium text-secondary">{preset.name}</p>
                   <p className="flex items-center gap-1 text-[12px] text-muted tabular-nums">
                     {status === "active" && <Check className="h-3 w-3 shrink-0 text-accent-light" />}
-                    {statusText(row)}
+                    {presetStatusText(t, row, agents.length)}
                   </p>
                 </div>
                 {status !== "active" && (

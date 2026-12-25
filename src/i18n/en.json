@@ -23,15 +23,15 @@
   "help": {
     "eyebrow": "Guide",
     "title": "Quick Start for Skills Manager",
-    "description": "Fastest path: install skills → open Global Workspace → pick one under Add Preset. Press ⌘K anytime for the command palette. Use Project Workspaces, Git backup, and Settings as needed.",
+    "description": "Fastest path: install skills → open Global Workspace → add a preset. Press ⌘K anytime for the command palette. Use Project Workspaces, Git backup, and Settings as needed.",
     "items": {
       "workflows": {
         "title": "Recommended Workflows",
-        "description": "Single-agent: install skills → open Global Workspace → pick one under Add Preset, or hit + Add Skills to pick from your library and toggle target agents inline. Multi-project: open a Project Workspace and use the same Add Preset menu or + Add Skills picker for that project's agents. Multi-machine: turn on Git Backup in Settings to sync your library across devices."
+        "description": "Single-agent: install skills → open Global Workspace → add a preset, or hit + Add Skills to pick from your library and toggle target agents inline. Multi-project: open a Project Workspace and add presets or use the + Add Skills picker for that project's agents. Multi-machine: turn on Git Backup in Settings to sync your library across devices."
       },
       "presets": {
         "title": "Presets",
-        "description": "Group skills into named presets; open one from the sidebar to pick its skills. On an agent's or a project's page, Add Preset lists every preset with what is already there, and adds the rest or removes it. On the preset's own page, Add to agents… adds it to several agents at once. Applying a preset is a one-time copy — not a live sync."
+        "description": "Group skills into named presets; open one from the sidebar to pick its skills. An agent's or a project's page lists every preset with how much of it is already there; click one to add it, add the rest, or remove it. To add one to several agents at once, use Add Preset under All Agents, or Add to agents… on the preset's own page. Applying a preset is a one-time copy — not a live sync."
       },
       "install": {
         "title": "Install Skills",
@@ -47,7 +47,7 @@
       },
       "projects": {
         "title": "Project Workspaces",
-        "description": "Link a project to browse per-agent local skill folders, compare with the central library, and import or export changes. Use Add Preset to add a group of skills, or open + Add Skills to pick from your library with a multi-agent target picker."
+        "description": "Link a project to browse per-agent local skill folders, compare with the central library, and import or export changes. Click a preset to add a group of skills, or open + Add Skills to pick from your library with a multi-agent target picker."
       },
       "backup": {
         "title": "Backup & Sync",
@@ -1107,6 +1107,7 @@
     "statusNone": "Not added",
     "statusSome": "{{installed}} of {{total}} skills added",
     "statusEveryAgent": "{{installed}} of {{total}} skills are on all {{agents}} agents",
+    "statusPart": "Partly",
     "statusSomeAgents": "On some of the agents only",
     "addTitle": "Add {{name}}",
     "addMessage": "{{count}} skill(s) will be added to the agents that lack them: {{agents}}.",

@@ -23,15 +23,15 @@
   "help": {
     "eyebrow": "Guía",
     "title": "Inicio rápido de Skills Manager",
-    "description": "Ruta más rápida: instala skills → abre el Espacio de trabajo global → elige uno en Añadir preset. Pulsa ⌘K en cualquier momento para la paleta de comandos. Usa los Espacios de trabajo de proyecto, la Copia de seguridad con Git y los Ajustes según lo necesites.",
+    "description": "Ruta más rápida: instala skills → abre el Espacio de trabajo global → añade un preset. Pulsa ⌘K en cualquier momento para la paleta de comandos. Usa los Espacios de trabajo de proyecto, la Copia de seguridad con Git y los Ajustes según lo necesites.",
     "items": {
       "workflows": {
         "title": "Flujos de trabajo recomendados",
-        "description": "Un solo agente: instala skills → abre el Espacio de trabajo global → elige uno en Añadir preset, o pulsa + Agregar skills para elegir desde tu biblioteca y cambiar los agentes de destino en línea. Varios proyectos: abre un Espacio de trabajo de proyecto y usa el mismo menú Añadir preset o el selector + Agregar skills para los agentes de ese proyecto. Varias máquinas: activa la Copia de seguridad con Git en Ajustes para sincronizar tu biblioteca entre dispositivos."
+        "description": "Un solo agente: instala skills → abre el Espacio de trabajo global → añade un preset, o pulsa + Agregar skills para elegir desde tu biblioteca y cambiar los agentes de destino en línea. Varios proyectos: abre un Espacio de trabajo de proyecto y añade presets o usa el selector + Agregar skills para los agentes de ese proyecto. Varias máquinas: activa la Copia de seguridad con Git en Ajustes para sincronizar tu biblioteca entre dispositivos."
       },
       "presets": {
         "title": "Presets",
-        "description": "Agrupa skills en presets con nombre. En la página de un agente o de un proyecto, Añadir preset muestra cada preset con lo que ya está añadido, y permite añadir el resto o quitarlo. En la página del propio preset, Añadir a agentes… lo añade a varios agentes a la vez. Aplicar un preset es una copia única, no una sincronización continua."
+        "description": "Agrupa skills en presets con nombre. La página de un agente o de un proyecto muestra cada preset con cuánto está ya añadido; haz clic en uno para añadirlo, añadir el resto o quitarlo. Para añadirlo a varios agentes a la vez, usa Añadir preset en Todos los agentes, o Añadir a agentes… en la página del propio preset. Aplicar un preset es una copia única, no una sincronización continua."
       },
       "install": {
         "title": "Instalar skills",
@@ -47,7 +47,7 @@
       },
       "projects": {
         "title": "Espacios de trabajo de proyecto",
-        "description": "Vincula un proyecto para explorar las carpetas locales de skills por agente, comparar con la biblioteca central e importar o exportar cambios. Usa Añadir preset para añadir un grupo de skills, o abre + Agregar skills para elegir desde tu biblioteca con un selector de destino multiagente."
+        "description": "Vincula un proyecto para explorar las carpetas locales de skills por agente, comparar con la biblioteca central e importar o exportar cambios. Haz clic en un preset para añadir un grupo de skills, o abre + Agregar skills para elegir desde tu biblioteca con un selector de destino multiagente."
       },
       "backup": {
         "title": "Copia de seguridad y sincronización",
@@ -1016,6 +1016,7 @@
     "statusNone": "No añadido",
     "statusSome": "{{installed}} de {{total}} skills añadidos",
     "statusEveryAgent": "{{installed}} de {{total}} skills están en los {{agents}} agentes",
+    "statusPart": "En parte",
     "statusSomeAgents": "Solo en algunos agentes",
     "addTitle": "Añadir {{name}}",
     "addMessage": "Se añadirán {{count}} skill(s) a los agentes que no los tienen: {{agents}}.",

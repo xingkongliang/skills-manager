@@ -28,6 +28,7 @@ import { cn, compactHomePath } from "../utils";
 import { useApp } from "../context/AppContext";
 import { useSkillViewMode } from "../hooks/useSkillViewMode";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { PresetBar } from "../components/PresetBar";
 import { PresetMenu } from "../components/PresetMenu";
 import { usePresetActions } from "../hooks/usePresetActions";
 import { AgentIcon } from "../components/AgentIcon";
@@ -793,7 +794,6 @@ export function WorkspaceView() {
     onRemoveSkill: handlePresetRemove,
     onComplete: handlePresetComplete,
   });
-  const presetMenu = <PresetMenu key={currentToolKey ?? category} actions={presetActions} />;
 
   const renderLocalSkillActions = (skill: ProjectSkill, variant: "grid" | "list") => {
     const uploadKey = `upload:${skill.relative_path}`;
@@ -932,7 +932,7 @@ export function WorkspaceView() {
                   ))}
                 </div>
               )}
-              {presetMenu}
+              <PresetMenu key={category} actions={presetActions} />
             </div>
           </div>
         </div>
@@ -1068,7 +1068,6 @@ export function WorkspaceView() {
               </button>
             </div>
 
-            {presetMenu}
             <button
               onClick={() => setAddDialogOpen(true)}
               className="app-toolbar-button app-toolbar-button-primary"
@@ -1078,6 +1077,8 @@ export function WorkspaceView() {
             </button>
           </div>
         </div>
+
+        <PresetBar key={currentToolKey} actions={presetActions} />
 
         {allLocalTags.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1191,16 +1192,13 @@ export function WorkspaceView() {
               : t("mySkills.noMatch")}
           </h3>
           {localSkills.length === 0 && (
-            <div className="mt-4 flex items-center gap-2">
-              {presetMenu}
-              <button
-                onClick={() => setAddDialogOpen(true)}
-                className="app-toolbar-button app-toolbar-button-primary"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                {t("globalWorkspace.addSkill")}
-              </button>
-            </div>
+            <button
+              onClick={() => setAddDialogOpen(true)}
+              className="mt-4 inline-flex items-center gap-1.5 rounded-md bg-accent px-4 py-2 text-[13px] font-medium text-white transition-colors hover:bg-accent-hover"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {t("globalWorkspace.addSkill")}
+            </button>
           )}
         </div>
       ) : (

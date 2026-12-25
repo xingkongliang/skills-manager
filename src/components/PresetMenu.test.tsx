@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from "react";
+import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PresetMenu } from "./PresetMenu";
@@ -32,13 +32,13 @@ const agents = (...keys: string[]) => keys.map((key) => ({ key, display_name: ke
 
 let container: HTMLDivElement;
 let root: Root;
-let props: PresetActionsOptions & { header?: ReactNode; menus?: number };
+let props: PresetActionsOptions;
 
-function Page({ header, menus = 1, ...options }: typeof props) {
+function Page(options: typeof props) {
   const actions = usePresetActions(options);
   return (
     <>
-      {Array.from({ length: menus }, (_, i) => <PresetMenu key={i} actions={actions} header={header} />)}
+      <PresetMenu actions={actions} />
       {actions.dialogs}
     </>
   );
@@ -325,18 +325,6 @@ describe("PresetMenu", () => {
     expect(props.onComplete).toHaveBeenCalledOnce();
   });
 
-  it("shares one state between the menus of a page", async () => {
-    props.menus = 2;
-    vi.mocked(props.onAddPreset).mockImplementationOnce(() => new Promise(() => {}));
-    await render();
-    const [first, second] = container.querySelectorAll<HTMLButtonElement>("button[aria-expanded]");
-    await click(first);
-    await click(addButton()!);
-    await click(second);
-    const adds = container.querySelectorAll<HTMLButtonElement>('[aria-label^="presetActions.addTitle"]');
-    expect(Array.from(adds, (b) => b.disabled)).toEqual([true, true]);
-  });
-
   it("names only those who read a folder that something is added to", async () => {
     props.agents = agents("codex", "claude_code");
     props.existsInWorkspace = (_, agent) => agent === "codex";
@@ -378,13 +366,5 @@ describe("PresetMenu", () => {
     else props.agents = [];
     await render();
     expect(container.querySelector("button")).toBeNull();
-  });
-
-  it("keeps the header reachable when the agents picked in it are gone", async () => {
-    props.agents = [];
-    props.header = <span>picker</span>;
-    await open();
-    expect(container.textContent).toContain("picker");
-    expect(addButton()).toBeNull();
   });
 });

@@ -23,15 +23,15 @@
   "help": {
     "eyebrow": "操作指南",
     "title": "快速上手 Skills Manager",
-    "description": "最快路径：安装 Skills → 打开全局工作区 → 点「添加 Preset」选一个。按 ⌘K 可随时呼出命令面板。按需使用项目工作区、Git 备份和设置。",
+    "description": "最快路径：安装 Skills → 打开全局工作区 → 选一个 Preset 添加。按 ⌘K 可随时呼出命令面板。按需使用项目工作区、Git 备份和设置。",
     "items": {
       "workflows": {
         "title": "推荐工作流",
-        "description": "单 Agent 用户：安装 Skills → 打开全局工作区 → 点「添加 Preset」选一个，或点 + 添加 Skills 从技能库挑选并即时切换目标 Agent。多项目用户：打开项目工作区，同样可用「添加 Preset」或 + 添加 Skills 弹层为该项目的 Agent 配置 Skills。多机用户：在设置页开启 Git 备份，把中央仓库在多台设备间同步。"
+        "description": "单 Agent 用户：安装 Skills → 打开全局工作区 → 选一个 Preset 添加，或点 + 添加 Skills 从技能库挑选并即时切换目标 Agent。多项目用户：打开项目工作区，同样可以添加 Preset，或用 + 添加 Skills 弹层为该项目的 Agent 配置 Skills。多机用户：在设置页开启 Git 备份，把中央仓库在多台设备间同步。"
       },
       "presets": {
         "title": "Preset",
-        "description": "把 Skills 组织成命名的 Preset，从侧边栏点开它即可挑选包含哪些 Skills。在 Agent 页或项目页点「添加 Preset」，菜单里能看到每个 Preset 是否已添加，也能补齐或移除；在 Preset 自己的页面点「添加到 Agent…」，可以一次加给多个 Agent。应用 Preset 是一次性操作，不会自动同步。"
+        "description": "把 Skills 组织成命名的 Preset，从侧边栏点开它即可挑选包含哪些 Skills。Agent 页和项目页上方列出每个 Preset 以及已添加多少，点开即可添加、补齐或移除；要一次加给多个 Agent，用「全部 Agents」页的「添加 Preset」，或 Preset 自己页面的「添加到 Agent…」。应用 Preset 是一次性操作，不会自动同步。"
       },
       "install": {
         "title": "安装 Skills",
@@ -47,7 +47,7 @@
       },
       "projects": {
         "title": "项目工作区",
-        "description": "关联项目后查看各 Agent 的本地 Skills 目录，对照中央仓库双向导入导出。点「添加 Preset」加入一组 Skills，或点 + 添加 Skills 通过多 Agent 目标选择器从技能库挑选。"
+        "description": "关联项目后查看各 Agent 的本地 Skills 目录，对照中央仓库双向导入导出。点开上方的 Preset 加入一组 Skills，或点 + 添加 Skills 通过多 Agent 目标选择器从技能库挑选。"
       },
       "backup": {
         "title": "备份与同步",
@@ -1107,6 +1107,7 @@
     "statusNone": "未添加",
     "statusSome": "已添加 {{installed}} / {{total}} 个 Skill",
     "statusEveryAgent": "{{installed}} / {{total}} 个 Skill 已在全部 {{agents}} 个 Agent 上",
+    "statusPart": "部分",
     "statusSomeAgents": "只在部分 Agent 上",
     "addTitle": "添加 {{name}}",
     "addMessage": "将把 {{count}} 个 Skill 添加到还没有它们的 Agent：{{agents}}。",

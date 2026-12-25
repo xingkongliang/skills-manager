@@ -40,7 +40,7 @@ interface Question {
 
 /**
  * Adding presets to the agents of a page and removing them. One per page, for
- * all its `PresetMenu`s. Render `dialogs` where no refresh can unmount it.
+ * whatever shows them. Render `dialogs` where no refresh can unmount it.
  */
 export function usePresetActions({
   scope,

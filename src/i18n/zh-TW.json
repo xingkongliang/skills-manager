@@ -23,15 +23,15 @@
   "help": {
     "eyebrow": "操作指南",
     "title": "快速上手 Skills Manager",
-    "description": "最快路徑：安裝 Skills → 開啟全域工作區 → 點「新增 Preset」選一個。按 ⌘K 可隨時呼出命令面板。按需使用專案工作區、Git 備份和設定。",
+    "description": "最快路徑：安裝 Skills → 開啟全域工作區 → 選一個 Preset 新增。按 ⌘K 可隨時呼出命令面板。按需使用專案工作區、Git 備份和設定。",
     "items": {
       "workflows": {
         "title": "推薦工作流程",
-        "description": "單一 Agent 用戶：安裝 Skills → 開啟全域工作區 → 點「新增 Preset」選一個，或點 + 新增 Skills 從技能庫挑選並即時切換目標 Agent。多專案用戶：開啟專案工作區，同樣可用「新增 Preset」或 + 新增 Skills 彈窗為該專案的 Agent 設定 Skills。多機用戶：在設定頁開啟 Git 備份，把中央倉庫在多台裝置間同步。"
+        "description": "單一 Agent 用戶：安裝 Skills → 開啟全域工作區 → 選一個 Preset 新增，或點 + 新增 Skills 從技能庫挑選並即時切換目標 Agent。多專案用戶：開啟專案工作區，同樣可以新增 Preset，或用 + 新增 Skills 彈窗為該專案的 Agent 設定 Skills。多機用戶：在設定頁開啟 Git 備份，把中央倉庫在多台裝置間同步。"
       },
       "presets": {
         "title": "Preset",
-        "description": "把 Skills 組織成命名的 Preset。在 Agent 頁或專案頁點「新增 Preset」，選單裡能看到每個 Preset 是否已新增，也能補齊或移除；在 Preset 自己的頁面點「新增到 Agent…」，可以一次加給多個 Agent。套用 Preset 是一次性操作，不會自動同步。"
+        "description": "把 Skills 組織成命名的 Preset。Agent 頁和專案頁上方列出每個 Preset 以及已新增多少，點開即可新增、補齊或移除；要一次加給多個 Agent，用「全部 Agents」頁的「新增 Preset」，或 Preset 自己頁面的「新增到 Agent…」。套用 Preset 是一次性操作，不會自動同步。"
       },
       "install": {
         "title": "安裝 Skills",
@@ -47,7 +47,7 @@
       },
       "projects": {
         "title": "專案工作區",
-        "description": "關聯專案後，可以檢視專案內各 Agent 的本地 Skills 目錄、對照中央倉庫，並依需求雙向匯入或匯出。點「新增 Preset」加入一組 Skills，或點 + 新增 Skills 透過多 Agent 目標選擇器從技能庫挑選。"
+        "description": "關聯專案後，可以檢視專案內各 Agent 的本地 Skills 目錄、對照中央倉庫，並依需求雙向匯入或匯出。點開上方的 Preset 加入一組 Skills，或點 + 新增 Skills 透過多 Agent 目標選擇器從技能庫挑選。"
       },
       "backup": {
         "title": "備份與同步",
@@ -1035,6 +1035,7 @@
     "statusNone": "未新增",
     "statusSome": "已新增 {{installed}} / {{total}} 個 Skill",
     "statusEveryAgent": "{{installed}} / {{total}} 個 Skill 已在全部 {{agents}} 個 Agent 上",
+    "statusPart": "部分",
     "statusSomeAgents": "只在部分 Agent 上",
     "addTitle": "新增 {{name}}",
     "addMessage": "將把 {{count}} 個 Skill 新增到還沒有它們的 Agent：{{agents}}。",
