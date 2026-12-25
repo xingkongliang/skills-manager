@@ -1055,6 +1055,8 @@ pub fn run() {
             commands::scan::scan_local_skills,
             commands::scan::import_existing_skill,
             commands::scan::import_all_discovered,
+            // Document diff
+            commands::document_diff::diff_documents,
             // Browse
             commands::browse::fetch_leaderboard,
             commands::browse::search_skillssh,

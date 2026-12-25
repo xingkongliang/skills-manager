@@ -256,6 +256,50 @@ export const setCustomToolIcon = (key: string, icon: string | null) =>
 export const removeCustomTool = (key: string) =>
   invoke<void>("remove_custom_tool", { key });
 
+// ── Document diff ──
+
+/** One run of a line's text, marked when it differs from the other side. */
+export interface DiffSegment {
+  text: string;
+  changed: boolean;
+}
+
+/** `modified`: a removed line beside the added line that replaced it. */
+export type DiffRowKind = "context" | "removed" | "added" | "modified";
+
+export interface DiffRow {
+  kind: DiffRowKind;
+  left_number: number | null;
+  right_number: number | null;
+  left_content: string;
+  right_content: string;
+  /** Set only on a modified row whose words were compared; null keeps the
+   * whole-line tint. */
+  left_segments: DiffSegment[] | null;
+  right_segments: DiffSegment[] | null;
+}
+
+export interface DiffHunk {
+  left_start: number;
+  left_count: number;
+  right_start: number;
+  right_count: number;
+  rows: DiffRow[];
+}
+
+export interface DocumentDiff {
+  /** Over the size the view renders; `hunks` is then empty. */
+  too_large: boolean;
+  /** At least one run of replaced lines was too large (or too slow) to pair
+   * by similarity, so its lines may not sit beside their replacements. */
+  alignment_cut_short: boolean;
+  /** Empty when nothing changed. */
+  hunks: DiffHunk[];
+}
+
+export const diffDocuments = (original: string, updated: string) =>
+  invoke<DocumentDiff>("diff_documents", { original, updated });
+
 // ── Skills ──
 
 export const getManagedSkills = () =>
