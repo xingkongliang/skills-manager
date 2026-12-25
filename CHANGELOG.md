@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.51.0] - 2026-12-25
+
+### Release Overview
+- Add a new skill to your agents right after installing it, and find skills faster: one row of filters that are remembered while the app runs, and a search that also finds agents.
+
+### User-facing
+- **Add to agents right after installing** — The notice after an install has a button for it. The agents you picked last time are already checked, and nothing is added until you confirm. Installed skills on the leaderboard have the same button (#814).
+- **Filters take one row** — How a skill was installed and where it comes from are now in one **Filter** menu, with counts. Tags stay on one row and expand on demand. Next to the title you see how many skills are shown, and one click clears the filters (#813).
+- **Search and filters are remembered** — They are still there when you come back to the page, separately for the Library and each preset, until you quit the app (#813).
+- **Descriptions show two lines** — To add or edit a note, use the **⋯** menu on the card (#813).
+- **⌘K / Ctrl+K also finds agents and the Backup page** — Skills whose name matches come first. A new icon next to the app's title opens it too (#815).
+- **Agent and project pages label only what needs attention** — Skills that are in sync no longer say so (#815).
+- **Removing a skill from an agent has its own icon** — It used to look the same as deleting files (#815).
+
+### Developer & Governance
+- The app's install commands return the ids of the installed skills. The CLI is unchanged (#814).
+- The README pictures show the current interface, with demo data.
+
 ## [1.50.0] - 2026-12-25
 
 ### Release Overview
