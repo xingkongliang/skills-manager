@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { ConfirmDialog } from "../components/ConfirmDialog";
@@ -22,9 +22,18 @@ export function usePresetAdd(onComplete: () => Promise<void>, scope: string) {
     retry: () => Promise<void>;
   } | null>(null);
 
-  useEffect(() => () => setBlocked(null), [scope]);
+  // What the page shows now; null once it is gone.
+  const shown = useRef<string | null>(null);
+  useEffect(() => {
+    shown.current = scope;
+    return () => {
+      shown.current = null;
+      setBlocked(null);
+    };
+  }, [scope]);
 
   const add = useCallback((preset: Preset, write: () => Promise<string[]>) => {
+    const askedOn = shown.current;
     // A retry runs the same `write`: the page may show other agents by then.
     const run = async () => {
       setAddingId(preset.id);
@@ -38,7 +47,8 @@ export function usePresetAdd(onComplete: () => Promise<void>, scope: string) {
           // Nothing was written, so there is nothing to refresh. A refresh
           // could take away the part of the page that shows `dialog`.
           setAddingId(null);
-          setBlocked({ preset, paths, retry: run });
+          if (shown.current === askedOn) setBlocked({ preset, paths, retry: run });
+          else toast.error(`${t("presetActions.blockedTitle", { name: preset.name })} — ${compactHomePath(paths[0])}`);
           return;
         }
         toast.error(getErrorMessage(error, t("common.error")));

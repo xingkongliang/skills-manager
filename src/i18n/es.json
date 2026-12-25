@@ -873,6 +873,7 @@
     }
   },
   "project": {
+    "presetAgents": "Usar presets para",
     "addCallout": "También puedes añadir varios skills a la vez: filtra por etiqueta en el diálogo de añadir skills.",
     "addLinkedHint": "Vincula una raíz de skills externa. Se gestionará solo como espacio de trabajo y no participará en la sincronización global de presets.",
     "addLinkedWorkspace": "Vincular espacio de trabajo",

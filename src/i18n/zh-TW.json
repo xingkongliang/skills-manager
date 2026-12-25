@@ -889,6 +889,7 @@
     }
   },
   "project": {
+    "presetAgents": "Preset 用於",
     "title": "專案 Skills",
     "path": "專案路徑",
     "workspaceHint": "管理此倉庫中各 Agent 的本機 Skills，並與 Skills 中心雙向同步。",

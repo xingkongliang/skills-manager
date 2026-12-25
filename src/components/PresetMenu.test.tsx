@@ -296,6 +296,19 @@ describe("PresetMenu", () => {
     expect(container.querySelector(".fixed")).toBeNull();
   });
 
+  it("does not bring up a blocked add on a page opened meanwhile, but says so", async () => {
+    let block!: (error: unknown) => void;
+    vi.mocked(props.onAddPreset).mockImplementation(() => new Promise((_, reject) => { block = reject; }));
+    await open();
+    await click(addButton()!);
+    props.scope = "claude_code";
+    await render();
+    await act(async () => block(conflict));
+    expect(container.querySelector(".fixed")).toBeNull();
+    expect(messages.error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("/fixture/agent/design"));
+    expect(addButton()!.disabled).toBe(false);
+  });
+
   it("closes on Escape while removing, without the page behind noticing", async () => {
     props.existsInWorkspace = () => true;
     vi.mocked(props.onRemoveSkill).mockImplementation(() => new Promise(() => {}));

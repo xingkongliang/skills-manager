@@ -73,7 +73,7 @@ export function MenuItem({ label, icon, onSelect, danger, disabled }: Omit<CardA
       disabled={disabled}
       onClick={onSelect}
       className={cn(
-        "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-40",
+        "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40",
         danger ? "text-danger hover:bg-danger-bg" : "text-secondary hover:bg-surface-hover"
       )}
     >

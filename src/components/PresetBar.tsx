@@ -25,11 +25,10 @@ export function PresetBar({ actions, agentPicker }: Props) {
 
   if (rows.length === 0 && !agentPicker) return null;
 
-  // A picked agent that was turned off since has no name left, but must not read
-  // as "all of them".
-  const picked = agentPicker?.selected.map(
-    (key) => agentPicker.agents.find((agent) => agent.key === key)?.display_name ?? key
-  );
+  // Presets go to those picked that are still in use. With none left it says
+  // whom the choice was for: it must not read as "all of them".
+  const inUse = agentPicker?.agents.filter(({ key }) => agentPicker.selected.includes(key)) ?? [];
+  const picked = inUse.length > 0 ? inUse.map((agent) => agent.display_name) : agentPicker?.selected;
 
   return (
     <div className="flex flex-wrap items-center gap-1.5">
@@ -39,6 +38,7 @@ export function PresetBar({ actions, agentPicker }: Props) {
       {agentPicker && (
         <BarMenu
           width={300}
+          maxHeight={320}
           trigger={
             <span className="max-w-[200px] truncate">
               {picked?.join(", ") || t("globalWorkspace.allAgents")}
@@ -73,7 +73,8 @@ function PresetChip({ row, actions }: { row: PresetActions["rows"][number]; acti
           <span className="inline-flex items-center gap-0.5 text-[12px] font-normal tabular-nums">
             {status === "active" && <Check className="h-3 w-3 text-accent-light" />}
             {status === "partial"
-              ? installed > 0 ? `${installed}/${total}` : t("presetActions.statusPart")
+              // Of several agents each may have other skills: the menu says more.
+              ? agents.length === 1 ? `${installed}/${total}` : t("presetActions.statusPart")
               : t(status === "active" ? "presetActions.statusAll" : "presetActions.statusNone")}
           </span>
         </>
@@ -106,29 +107,37 @@ function PresetChip({ row, actions }: { row: PresetActions["rows"][number]; acti
   );
 }
 
-function BarMenu({ trigger, title, width, children }: {
+function BarMenu({ trigger, title, width, maxHeight = 160, children }: {
   trigger: ReactNode;
   title?: string;
   width: number;
+  maxHeight?: number;
   children: (close: () => void) => ReactNode;
 }) {
-  const { open, setOpen, containerRef, menuClassName } = usePopover({ width, maxHeight: 160, align: "left" });
+  const { open, setOpen, containerRef, menuClassName, maxHeight: room } = usePopover({ width, maxHeight, align: "left" });
   return (
-    <div ref={containerRef} className="relative">
+    <div
+      ref={containerRef}
+      className="relative"
+      // Tabbing on to the next one: their menus would cover each other.
+      onBlur={(e) => {
+        if (open && e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setOpen(false);
+      }}
+    >
       <button
         type="button"
         title={title}
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className={cn("app-toolbar-button app-toolbar-button-secondary h-[34px]", open && "bg-surface-hover text-secondary")}
+        className={cn("app-toolbar-button app-toolbar-button-secondary h-[34px] focus-visible:ring-2 focus-visible:ring-accent", open && "bg-surface-hover text-secondary")}
       >
         {trigger}
         <ChevronDown className="h-3 w-3 shrink-0" />
       </button>
       {open && (
         <div
-          className={cn(menuClassName, "rounded-lg border border-border bg-surface p-1 shadow-lg")}
-          style={{ width }}
+          className={cn(menuClassName, "overflow-y-auto rounded-lg border border-border bg-surface p-1 shadow-lg")}
+          style={{ width, maxHeight: room }}
         >
           {children(() => setOpen(false))}
         </div>
