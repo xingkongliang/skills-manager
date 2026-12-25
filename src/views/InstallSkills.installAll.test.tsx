@@ -1,0 +1,108 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { ManagedSkill } from "../lib/tauri";
+import { cleanup, mount } from "../test-utils/mount";
+import { InstallSkills } from "./InstallSkills";
+
+const mocks = vi.hoisted(() => ({ invoke: vi.fn(), library: [] as unknown[] }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+vi.mock("../lib/openUrl", () => ({ openUrl: vi.fn() }));
+vi.mock("react-i18next", () => {
+  const t = (key: string) => key;
+  return { useTranslation: () => ({ t }) };
+});
+vi.mock("react-router-dom", () => {
+  const params = [new URLSearchParams(), vi.fn()];
+  const location = { key: "k", state: null };
+  const navigate = vi.fn();
+  return { useSearchParams: () => params, useLocation: () => location, useNavigate: () => navigate };
+});
+vi.mock("../context/AppContext", () => ({
+  useApp: () => ({
+    managedSkills: mocks.library,
+    refreshPresets: async () => {},
+    refreshManagedSkills: async () => {},
+    openSkillDetailById: vi.fn(),
+  }),
+}));
+
+const url = "https://github.com/o/r.git";
+const installed = (name: string) =>
+  ({
+    id: name,
+    name,
+    source_type: "git",
+    source_ref: url,
+    source_ref_resolved: url,
+    source_subpath: `skills/${name}`,
+  }) as ManagedSkill;
+const listed = (skill_id: string) => ({ id: skill_id, skill_id, name: skill_id, source: "o/r", installs: 1 });
+const calls = (cmd: string) => mocks.invoke.mock.calls.filter(([name]) => name === cmd);
+// Skips the source pills' hidden copies, which only measure their width.
+const button = (node: HTMLElement, text: string) =>
+  [...node.querySelectorAll("button")].find((b) => b.tabIndex >= 0 && b.textContent?.includes(text));
+const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+beforeEach(() => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  mocks.invoke.mockReset();
+  mocks.library = [installed("a")];
+  mocks.invoke.mockImplementation(async (cmd: string) => {
+    if (cmd === "fetch_leaderboard") return [listed("a"), listed("gone")];
+    if (cmd === "preview_git_install") {
+      return { temp_dir: "/tmp/x", skills: ["a", "b", "c"].map((name) => ({ rel_path: name, name, description: null })) };
+    }
+    return null;
+  });
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+async function openSource() {
+  const node = mount(<InstallSkills />);
+  await settle();
+  expect(button(node, "install.installAll")).toBeUndefined();
+  act(() => button(node, "@o/r")!.click());
+  return node;
+}
+
+it("installs what the repository holds and the library lacks, in one click", async () => {
+  const node = await openSource();
+  act(() => button(node, "install.installAll")!.click());
+  await settle();
+
+  expect(calls("preview_git_install")).toEqual([["preview_git_install", { repoUrl: url }]]);
+  expect(calls("confirm_git_install")).toEqual([[
+    "confirm_git_install",
+    { repoUrl: url, tempDir: "/tmp/x", items: [{ rel_path: "b", name: "b" }, { rel_path: "c", name: "c" }] },
+  ]]);
+
+  mocks.library = ["a", "b", "c"].map(installed);
+  mount(<InstallSkills />);
+  expect(button(node, "install.installAll")).toBeUndefined();
+
+  mocks.library = ["a", "b"].map(installed);
+  mount(<InstallSkills />);
+  expect(button(node, "install.installAll")).toBeDefined();
+});
+
+it("installs nothing when the download is cancelled", async () => {
+  const node = await openSource();
+  let reject!: (error: unknown) => void;
+  mocks.invoke.mockImplementation((cmd: string) =>
+    cmd === "preview_git_install" ? new Promise((_, fail) => { reject = fail; }) : Promise.resolve(null)
+  );
+  act(() => button(node, "install.installAll")!.click());
+  await settle();
+  act(() => button(node, "install.cancel")!.click());
+  expect(calls("cancel_install")).toHaveLength(1);
+  reject({ kind: "cancelled", message: "" });
+  await settle();
+  expect(calls("confirm_git_install")).toEqual([]);
+  expect(button(node, "install.installAll")).toBeDefined();
+});
