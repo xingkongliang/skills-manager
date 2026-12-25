@@ -380,6 +380,8 @@ const UNREACHABLE_REMOTE_MARKERS: &[&str] = &[
     "empty reply from server",
     "early eof",
     "http2 framing",
+    // Reported by git when a local proxy is reachable but its upstream is not.
+    "connect tunnel failed",
     // 5xx only — a dead proxy or an overloaded remote answers with these.
     // 4xx ("repository not found", auth challenges) is deliberately absent,
     // per the doc comment above.
@@ -393,11 +395,64 @@ fn looks_like_unreachable_remote(stderr: &str) -> bool {
         .any(|marker| lower.contains(marker))
 }
 
+/// Serve the cached copy after a fetch that could not reach the remote, by
+/// resetting the worktree to the local remote-tracking ref for the requested
+/// revision first.
+///
+/// The cache slot is shared across every branch of a repository, so the
+/// worktree is whatever the previous request left behind — not necessarily the
+/// branch this request asked for. A missing local ref means the cache cannot
+/// prove it holds the requested revision, so it is discarded (returning
+/// `Ok(false)`) and the caller re-clones once the network is back; serving
+/// another branch's snapshot would install the wrong content under the
+/// requested name.
+fn serve_cached_snapshot(
+    cached: &Path,
+    branch: Option<&str>,
+    proxy_url: Option<&str>,
+    cancel: Option<&Arc<AtomicBool>>,
+    on_progress: &Option<ProgressCallback>,
+) -> Result<bool> {
+    let target = match branch {
+        Some(b) => format!("origin/{b}"),
+        None => "origin/HEAD".to_string(),
+    };
+    match run_git_watched_at(
+        cached,
+        &["reset", "--hard", &target],
+        proxy_url,
+        cancel,
+        &None,
+    ) {
+        Ok(()) => {
+            report_stale_cache_use(on_progress);
+            Ok(true)
+        }
+        Err(e) => {
+            if is_cancellation(&e) {
+                bail!("Installation cancelled");
+            }
+            log::warn!(
+                "{}",
+                log_sanitize::sanitize(&format!(
+                    "cached repo at {} cannot be reset to {} while the remote \
+                     is unreachable, discarding the cache",
+                    cached.display(),
+                    target
+                ))
+            );
+            let _ = std::fs::remove_dir_all(cached);
+            Ok(false)
+        }
+    }
+}
+
 /// Try to update an existing cached repo via fetch + reset.
-/// Returns Ok(true) if the cache is usable — freshly refreshed, or left at its
-/// last synced snapshot because the remote could not be reached — and Ok(false)
-/// if it should be re-cloned (no cache, a different remote URL, or a fetch
-/// failure that does not look like an unreachable remote).
+/// Returns Ok(true) if the cache is usable — freshly refreshed, or reset to the
+/// locally cached revision for this request because the remote could not be
+/// reached — and Ok(false) if it should be re-cloned (no cache, a different
+/// remote URL, a fetch failure that does not look like an unreachable remote,
+/// or a cached revision that cannot serve what was asked for).
 fn try_update_cached_repo(
     cached: &Path,
     url: &str,
@@ -476,18 +531,25 @@ fn try_update_cached_repo(
                             // snapshot the last successful refresh left behind
                             // — and re-cloning over a dead network would only
                             // destroy it (the proxy bug documented above was
-                            // this same pattern at larger scale). Serve the
-                            // snapshot, one refresh behind.
+                            // this same pattern at larger scale). The slot is
+                            // shared by every branch, though, so the snapshot
+                            // can only be served after putting the worktree
+                            // back on the requested revision.
                             log::warn!(
                                 "{}",
                                 log_sanitize::sanitize(&format!(
                                     "repo cache refresh failed for {url}, \
-                                     serving the cached copy: {}",
+                                     remote unreachable: {}",
                                     stderr_buf.lines().next().unwrap_or("").trim()
                                 ))
                             );
-                            report_stale_cache_use(on_progress);
-                            return Ok(true);
+                            return serve_cached_snapshot(
+                                cached,
+                                branch,
+                                proxy_url,
+                                cancel,
+                                on_progress,
+                            );
                         }
                         // Anything else may be wrong with the cache itself — a
                         // git lock left by a killed run, a corrupt object
@@ -516,18 +578,21 @@ fn try_update_cached_repo(
                         // worktree file — the same state the cancellation
                         // branch above already relies on leaving behind. If
                         // the kill left git locks in the cache, the next
-                        // refresh classifies them as a local failure and
-                        // discards, self-healing.
+                        // reset fails and the cache is discarded, self-healing.
                         log::warn!(
                             "{}",
                             log_sanitize::sanitize(&format!(
                                 "repo cache refresh timed out after \
-                                 {CLONE_TIMEOUT_SECS}s for {url}, serving the \
-                                 cached copy"
+                                 {CLONE_TIMEOUT_SECS}s for {url}"
                             ))
                         );
-                        report_stale_cache_use(on_progress);
-                        return Ok(true);
+                        return serve_cached_snapshot(
+                            cached,
+                            branch,
+                            proxy_url,
+                            cancel,
+                            on_progress,
+                        );
                     }
                     std::thread::sleep(Duration::from_millis(200));
                 }
@@ -2580,6 +2645,25 @@ mod tests {
         run_git_ok(cached, &["config", "core.autocrlf", "false"]);
     }
 
+    fn write_skill(dir: &Path, marker: &str) {
+        fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: demo\n---\n{marker}\n"),
+        )
+        .unwrap();
+    }
+
+    fn current_branch(dir: &Path) -> String {
+        let out = git_command()
+            .arg("-C")
+            .arg(dir)
+            .args(["rev-parse", "--abbrev-ref", "HEAD"])
+            .output()
+            .expect("git must be runnable");
+        assert!(out.status.success(), "no current branch in fixture");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
     fn set_remote_url(cached: &Path, url: &str) {
         run_git_ok(cached, &["remote", "set-url", "origin", url]);
     }
@@ -2619,6 +2703,7 @@ mod tests {
             "fatal: the remote end hung up unexpectedly",
             "ssh: connect to host github.com port 22: Connection refused",
             "kex_exchange_identification: read: Connection reset by peer",
+            "fatal: unable to access 'https://github.com/acme/skills.git/': CONNECT tunnel failed, response 502",
         ] {
             assert!(
                 looks_like_unreachable_remote(unreachable),
@@ -2710,6 +2795,150 @@ mod tests {
             "---\nname: demo\nversion: 2\n---\n",
             "the refresh must move the cache to the new commit"
         );
+    }
+
+    /// The cache slot is shared by every branch, so an offline refresh must put
+    /// the worktree back on the revision this request asked for. Serving
+    /// whatever the previous request left behind would install the default
+    /// branch under the requested name.
+    #[test]
+    fn unreachable_remote_resets_the_cache_to_the_requested_branch() {
+        let tmp = tempdir().unwrap();
+        let origin = tmp.path().join("origin");
+        let cached = tmp.path().join("cached");
+        fs::create_dir_all(&origin).unwrap();
+        init_origin_repo(&origin);
+        let default_branch = current_branch(&origin);
+
+        // A second branch with different content so the two snapshots are
+        // distinguishable after the reset.
+        run_git_ok(&origin, &["checkout", "--quiet", "-b", "dev"]);
+        write_skill(&origin, "dev");
+        commit_all(&origin, "dev content");
+        run_git_ok(&origin, &["checkout", "--quiet", &default_branch]);
+
+        // Clone the default branch, then bring in the dev ref the way a
+        // previous `clone --branch dev` request would have. The worktree is
+        // still on the default branch — the shared-slot state the old code
+        // served verbatim.
+        clone_fixture(tmp.path(), &origin, &cached);
+        run_git_ok(
+            &cached,
+            &[
+                "fetch",
+                "--quiet",
+                "--depth",
+                "1",
+                "origin",
+                "+refs/heads/dev:refs/remotes/origin/dev",
+            ],
+        );
+
+        set_remote_url(&cached, "https://skills-manager-tests.invalid/acme/skills");
+        let stored_url = remote_url(&cached);
+
+        let reused =
+            try_update_cached_repo(&cached, &stored_url, Some("dev"), None, None, &None).unwrap();
+
+        assert!(reused, "the cached dev snapshot must be served");
+        assert!(
+            fs::read_to_string(cached.join("SKILL.md"))
+                .unwrap()
+                .contains("dev"),
+            "the worktree must be reset to origin/dev, not left on the default branch"
+        );
+    }
+
+    /// The reverse direction of the same bug: a cache left on `dev` must not be
+    /// served for an unpinned (default branch) request.
+    #[test]
+    fn unreachable_remote_resets_the_cache_to_origin_head_for_the_default_branch() {
+        let tmp = tempdir().unwrap();
+        let origin = tmp.path().join("origin");
+        let cached = tmp.path().join("cached");
+        fs::create_dir_all(&origin).unwrap();
+        init_origin_repo(&origin);
+        let default_branch = current_branch(&origin);
+
+        run_git_ok(&origin, &["checkout", "--quiet", "-b", "dev"]);
+        write_skill(&origin, "dev");
+        commit_all(&origin, "dev content");
+        run_git_ok(&origin, &["checkout", "--quiet", &default_branch]);
+
+        clone_fixture(tmp.path(), &origin, &cached);
+        run_git_ok(
+            &cached,
+            &[
+                "fetch",
+                "--quiet",
+                "--depth",
+                "1",
+                "origin",
+                "+refs/heads/dev:refs/remotes/origin/dev",
+            ],
+        );
+        // What a previous dev request left behind in the shared slot.
+        run_git_ok(&cached, &["reset", "--quiet", "--hard", "origin/dev"]);
+
+        set_remote_url(&cached, "https://skills-manager-tests.invalid/acme/skills");
+        let stored_url = remote_url(&cached);
+
+        let reused = try_update_cached_repo(&cached, &stored_url, None, None, None, &None).unwrap();
+
+        assert!(reused, "the cached default-branch snapshot must be served");
+        assert_eq!(
+            fs::read_to_string(cached.join("SKILL.md")).unwrap(),
+            "---\nname: demo\n---\n",
+            "the worktree must be reset to origin/HEAD, not left on dev"
+        );
+    }
+
+    /// A branch the cache never fetched locally has no snapshot to serve. The
+    /// cache is discarded instead of installing another branch's content under
+    /// the requested name.
+    #[test]
+    fn unreachable_remote_discards_the_cache_when_the_requested_branch_is_missing() {
+        let tmp = tempdir().unwrap();
+        let origin = tmp.path().join("origin");
+        let cached = tmp.path().join("cached");
+        fs::create_dir_all(&origin).unwrap();
+        init_origin_repo(&origin);
+        clone_fixture(tmp.path(), &origin, &cached);
+
+        set_remote_url(&cached, "https://skills-manager-tests.invalid/acme/skills");
+        let stored_url = remote_url(&cached);
+
+        let reused = try_update_cached_repo(
+            &cached,
+            &stored_url,
+            Some("never-fetched"),
+            None,
+            None,
+            &None,
+        )
+        .unwrap();
+
+        assert!(!reused, "no local ref means there is no snapshot to serve");
+        assert!(!cached.exists(), "the cache must be discarded, not served");
+    }
+
+    /// A fetch failure that is not a transport problem (a leftover git lock
+    /// here) must keep the old discard-and-re-clone behavior.
+    #[test]
+    fn non_network_fetch_failure_still_discards_the_cache() {
+        let tmp = tempdir().unwrap();
+        let origin = tmp.path().join("origin");
+        let cached = tmp.path().join("cached");
+        fs::create_dir_all(&origin).unwrap();
+        init_origin_repo(&origin);
+        clone_fixture(tmp.path(), &origin, &cached);
+        fs::write(cached.join(".git/shallow.lock"), "").unwrap();
+        let url = remote_url(&cached);
+
+        let reused = try_update_cached_repo(&cached, &url, None, None, None, &None).unwrap();
+
+        assert!(!reused, "a local git lock must not be masked by the cache");
+        assert!(!cached.exists(), "the broken cache must be discarded");
     }
 
     /// The one deletion that must stay: a cache fetched from a different
