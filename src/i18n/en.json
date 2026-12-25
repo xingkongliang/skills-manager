@@ -23,15 +23,15 @@
   "help": {
     "eyebrow": "Guide",
     "title": "Quick Start for Skills Manager",
-    "description": "Fastest path: install skills → open Global Workspace → click a Preset pill to activate. Press ⌘K anytime for the command palette. Use Project Workspaces, Git backup, and Settings as needed.",
+    "description": "Fastest path: install skills → open Global Workspace → add a preset. Press ⌘K anytime for the command palette. Use Project Workspaces, Git backup, and Settings as needed.",
     "items": {
       "workflows": {
         "title": "Recommended Workflows",
-        "description": "Single-agent: install skills → open Global Workspace → click a Preset pill to activate, or hit + Add Skills to pick from your library and toggle target agents inline. Multi-project: open a Project Workspace and use the same Preset pills or + Add Skills picker for that project's agents. Multi-machine: turn on Git Backup in Settings to sync your library across devices."
+        "description": "Single-agent: install skills → open Global Workspace → add a preset, or hit + Add Skills to pick from your library and toggle target agents inline. Multi-project: open a Project Workspace and add presets or use the + Add Skills picker for that project's agents. Multi-machine: turn on Git Backup in Settings to sync your library across devices."
       },
       "presets": {
         "title": "Presets",
-        "description": "Group skills into named presets; open one from the sidebar to pick its skills. In any workspace, click a Preset pill to add the skills the current agent scope is missing, or the × next to it to remove them. Active presets show ✓; partially installed ones show a count. Applying a preset is a one-time copy — not a live sync."
+        "description": "Group skills into named presets; open one from the sidebar to pick its skills. An agent's or a project's page lists every preset with how much of it is already there; click one to add it, add the rest, or remove it. To add one to several agents at once, use Add Preset under All Agents, or Add to agents… on the preset's own page. Applying a preset is a one-time copy — not a live sync."
       },
       "install": {
         "title": "Install Skills",
@@ -39,7 +39,7 @@
       },
       "sync": {
         "title": "Library",
-        "description": "Browse all installed skills with bulk tag editing and per-agent sync toggles. Filter by source or tag — including an Untagged pill to surface skills missing labels. Click an agent icon on any skill card to install or remove that skill for that agent in one click; the always-visible delete button removes a skill from the central library. Click the card itself to view docs, version history, and agent sync details."
+        "description": "Browse all installed skills with bulk tag editing and per-agent sync toggles. Filter by source or tag — including an Untagged pill to surface skills missing labels. A card shows the agents that have the skill; the + after them switches it on or off for each agent. Deleting a skill from the library is in the card's ⋯ menu. Click the card itself to view docs, version history, and agent sync details."
       },
       "global": {
         "title": "Global Workspace",
@@ -47,7 +47,7 @@
       },
       "projects": {
         "title": "Project Workspaces",
-        "description": "Link a project to browse per-agent local skill folders, compare with the central library, and import or export changes. Use Preset pills to activate skill groups, or open + Add Skills to pick from your library with a multi-agent target picker."
+        "description": "Link a project to browse per-agent local skill folders, compare with the central library, and import or export changes. Click a preset to add a group of skills, or open + Add Skills to pick from your library with a multi-agent target picker."
       },
       "backup": {
         "title": "Backup & Sync",
@@ -262,7 +262,7 @@
     "notInPreset": "Not enabled in current preset",
     "deployed": "Deployed globally",
     "notDeployed": "Not deployed globally to any agent",
-    "presetHint": "Switch on the skills this preset should contain. Deploy it to agents from a workspace.",
+    "presetHint": "Switch on the skills this preset should contain, then use Add to agents… to install them.",
     "remove": "Remove from preset",
     "moreActions": "More actions",
     "dragToReorder": "Drag to reorder",
@@ -287,8 +287,6 @@
     "unsyncNothingToDo": "This skill is not synced to any agent yet",
     "syncCompleted": "{{name}} synced to {{count}} agents",
     "unsyncCompleted": "{{name}} unsynced from {{count}} agents",
-    "targetClickInstall": "Click to install",
-    "targetClickUninstall": "Click to uninstall",
     "targetInstalled": "{{name}} installed to {{agent}}",
     "targetUninstalled": "{{name}} uninstalled from {{agent}}",
     "gitRepoSync": "Sync",
@@ -363,6 +361,7 @@
     "agentCount": "{{count}} agents",
     "ready": "Ready",
     "standby": "Standby",
+    "agentToggleUnavailable": "Unavailable",
     "agentToggleNotInstalled": "Not installed",
     "agentToggleDisabledGlobally": "Disabled in Settings",
     "agentUnavailableCount": "{{count}} unavailable",
@@ -494,7 +493,7 @@
     "batchSyncFailed": "{{count}} targets failed to sync",
     "batchSyncDialog": {
       "title": "Sync {{count}} skills to agents",
-      "description": "Pick the target agents. Only skills that are not there yet are added — unsync one at a time from the agent dots on a card.",
+      "description": "Pick the target agents. Only skills that are not there yet are added — unsync one at a time with the + on a card.",
       "apply": "Sync {{count}}",
       "noAgents": "No installed and enabled agents.",
       "allSynced": "Every selected skill is already on this agent"
@@ -502,7 +501,6 @@
     "detail": {
       "preset": "Preset",
       "agents": "Agents",
-      "deployedTo": "Deployed to",
       "source": "Source",
       "neverChecked": "Not checked yet",
       "copyPath": "Copy path",
@@ -1053,8 +1051,6 @@
     "customAssignment": "{{assigned}} / {{total}} agents",
     "agentAdded": "\"{{name}}\" added to {{agent}}",
     "agentRemoved": "\"{{name}}\" removed from {{agent}}",
-    "agentClickAdd": "Click to add",
-    "agentClickRemove": "Click to remove",
     "agentAddRequiresCenter": "{{agent}} can only be added after this skill is synced to the Skills Center",
     "noSkillsToExport": "No skills available to add to this project",
     "import": "Add",
@@ -1097,50 +1093,35 @@
     "batchTagScopeNote": "Tags live in the central library, so edits affect every project using these skills. Project-only local skills are left untouched.",
     "revealInFileManager": "Open in {{app}}"
   },
+  "agentDots": {
+    "choose": "Choose agents",
+    "add": "Add to agent"
+  },
   "presetActions": {
-    "button": "Apply Preset",
-    "applyToProject": "Apply Preset to This Project",
-    "applyToGlobal": "Apply Preset to Global Workspace",
-    "preset": "Preset",
-    "action": "Action",
-    "addMissing": "Add missing skills",
-    "removeMatching": "Remove",
-    "removePreset": "Remove {{name}} from this workspace",
-    "agents": "Agents",
-    "selectAgents": "Select at least one agent",
-    "noPresets": "No presets available",
-    "noPresetSkills": "This preset has no skills",
-    "addHelp": "Adds missing skills only. Existing skills are skipped.",
-    "removeHelp": "Removes selected matching skills from the selected agents only.",
-    "addSummary": "{{count}} skill-agent additions ready; {{skipped}} existing will be skipped.",
-    "removeSummary": "{{count}} installed skill-agent matches selected.",
-    "willAddToAgents": "Add to {{count}} agent(s)",
-    "alreadyInSelectedAgents": "Already in selected agents",
-    "installedInAgents": "Installed in {{count}} agent(s)",
-    "notInstalled": "Not installed",
-    "addButton": "Add missing ({{count}})",
-    "removeButton": "Remove selected ({{count}})",
-    "addedToast": "Added {{added}} skill-agent item(s), skipped {{skipped}} existing.",
-    "removedToast": "Removed {{removed}} skill-agent item(s).",
-    "partialFailedToast": "{{count}} operation(s) failed",
-    "nothingToAdd": "No missing skills to add",
-    "nothingToRemove": "No matching skills to remove",
-    "sharedTitle": "Add {{name}}",
+    "menu": "Add Preset",
+    "appliesTo": "Goes to: {{agents}}",
+    "add": "Add",
+    "addRest": "Add the rest",
+    "remove": "Remove",
+    "statusAll": "Added",
+    "statusNone": "Not added",
+    "statusSome": "{{installed}} of {{total}} skills added",
+    "statusEveryAgent": "{{installed}} of {{total}} skills are on all {{agents}} agents",
+    "statusPart": "Partly",
+    "statusSomeAgents": "On some of the agents only",
+    "addTitle": "Add {{name}}",
+    "addMessage": "{{count}} skill(s) will be added to the agents that lack them: {{agents}}.",
     "sharedMessage": "These agents read the same folder and will get the skills too: {{agents}}.",
     "blockedTitle": "{{name}} was not added",
     "blockedMessage": "Something else is already at the paths below. Nothing was changed. Add it to your library or move it away, then retry.",
     "removeTitle": "Remove {{name}}",
-    "removeMessage": "{{count}} skill(s) will be removed from this workspace. Your library keeps them.",
-    "statusActive": "Active",
-    "statusPartial": "{{installed}} / {{total}}",
-    "statusInactive": "Not added",
-    "activate": "Activate",
-    "deactivate": "Deactivate"
-  },
-  "presetBar": {
-    "shiftClickHint": "{{name}} · Shift+click to toggle",
-    "skillCount": "{{count}} skills",
-    "deactivateConfirm": "Remove all {{count}} installed skills from \"{{name}}\"?"
+    "removeMessage": "{{count}} skill(s) will be removed from: {{agents}}. Your library keeps them.",
+    "addedToast": "Added {{name}}",
+    "removedToast": "Removed {{name}}",
+    "partialFailedToast": "{{count}} operation(s) failed",
+    "addToAgents": "Add to agents…",
+    "addToAgentsTitle": "Add {{name}} to agents",
+    "addToAgentsDescription": "Pick the agents. Each gets the skills of this preset that it does not have yet."
   },
   "globalWorkspace": {
     "title": "Global Workspace",

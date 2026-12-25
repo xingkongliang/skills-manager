@@ -29,6 +29,8 @@ import { useApp } from "../context/AppContext";
 import { useSkillViewMode } from "../hooks/useSkillViewMode";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { PresetBar } from "../components/PresetBar";
+import { PresetMenu } from "../components/PresetMenu";
+import { usePresetActions } from "../hooks/usePresetActions";
 import { AgentIcon } from "../components/AgentIcon";
 import { DetailSheet } from "../components/DetailSheet";
 import { SegmentedTabs } from "../components/SegmentedTabs";
@@ -338,10 +340,11 @@ export function WorkspaceView() {
   // Falling back to the raw URL `agentKey` would let a stale deep link (a
   // bookmarked route for a since-disabled or uninstalled agent) mutate the
   // hidden agent while the overview is shown.
-  const presetBarAgentKeys = useMemo(
-    () => (currentTool ? [currentTool.key] : overviewTools.map((t) => t.key)),
+  const presetAgents = useMemo(
+    () => (currentTool ? [currentTool] : overviewTools),
     [currentTool, overviewTools]
   );
+  const presetAgentKeys = useMemo(() => presetAgents.map((t) => t.key), [presetAgents]);
   const currentToolKey = currentTool?.key ?? null;
 
   const localSkillsRequestRef = useRef(0);
@@ -762,15 +765,11 @@ export function WorkspaceView() {
   );
 
   const handlePresetAdd = useCallback(
-    (preset: Preset) => api.addPresetToAgents(preset.id, presetBarAgentKeys),
-    [presetBarAgentKeys]
-  );
-  const presetAlsoAffects = useMemo(
-    () => alsoReadBy(presetBarAgentKeys, tools),
-    [presetBarAgentKeys, tools]
+    (preset: Preset) => api.addPresetToAgents(preset.id, presetAgentKeys),
+    [presetAgentKeys]
   );
 
-  // PresetBar has named the other readers, and reports the first failure's
+  // usePresetActions has named the other readers, and reports the first failure's
   // message; an edited copy is kept, and this says so in the user's language.
   const handlePresetRemove = useCallback(async (skill: ManagedSkill, agentK: string) => {
     try {
@@ -783,6 +782,18 @@ export function WorkspaceView() {
   const handlePresetComplete = useCallback(async () => {
     await Promise.all([refreshManagedSkills(), refreshTools(), loadLocalSkills()]);
   }, [loadLocalSkills, refreshManagedSkills, refreshTools]);
+
+  const presetActions = usePresetActions({
+    scope: currentToolKey ?? category,
+    presets,
+    managedSkills,
+    agents: presetAgents,
+    existsInWorkspace: existsInGlobal,
+    onAddPreset: handlePresetAdd,
+    alsoReadBy: (keys) => alsoReadBy(keys, tools),
+    onRemoveSkill: handlePresetRemove,
+    onComplete: handlePresetComplete,
+  });
 
   const renderLocalSkillActions = (skill: ProjectSkill, variant: "grid" | "list") => {
     const uploadKey = `upload:${skill.relative_path}`;
@@ -906,34 +917,24 @@ export function WorkspaceView() {
                 <span className="app-badge">{overviewTools.length}</span>
               </h1>
             </div>
-            {hasBothCategories && (
-              <div className="app-segmented shrink-0">
-                {(["coding", "lobster"] as const).map((key) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => setCategory(key)}
-                    className={cn("app-segmented-button", category === key && "app-segmented-button-active")}
-                  >
-                    {t(`globalWorkspace.categories.${key}`)}
-                  </button>
-                ))}
-              </div>
-            )}
+            <div className="flex items-center gap-2">
+              {hasBothCategories && (
+                <div className="app-segmented app-toolbar-segmented shrink-0">
+                  {(["coding", "lobster"] as const).map((key) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setCategory(key)}
+                      className={cn("app-segmented-button", category === key && "app-segmented-button-active")}
+                    >
+                      {t(`globalWorkspace.categories.${key}`)}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <PresetMenu key={category} actions={presetActions} />
+            </div>
           </div>
-
-          {presets.length > 0 && (
-            <PresetBar
-              presets={presets}
-              managedSkills={managedSkills}
-              agentKeys={presetBarAgentKeys}
-              existsInWorkspace={existsInGlobal}
-              onAddPreset={handlePresetAdd}
-              alsoAffects={presetAlsoAffects}
-              onRemoveSkill={handlePresetRemove}
-              onComplete={handlePresetComplete}
-            />
-          )}
         </div>
 
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
@@ -959,6 +960,7 @@ export function WorkspaceView() {
             );
           })}
         </div>
+        {presetActions.dialogs}
       </div>
     );
   }
@@ -1008,7 +1010,7 @@ export function WorkspaceView() {
           </div>
 
           <div className="flex min-w-0 flex-[2_1_520px] flex-wrap items-center justify-end gap-2">
-            <div className="relative w-full min-w-[220px] max-w-[320px]">
+            <div className="relative min-w-[220px] max-w-[320px] flex-1">
               <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
               <input
                 type="text"
@@ -1075,6 +1077,8 @@ export function WorkspaceView() {
             </button>
           </div>
         </div>
+
+        <PresetBar key={currentToolKey} actions={presetActions} />
 
         {allLocalTags.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1172,20 +1176,6 @@ export function WorkspaceView() {
             </div>
           );
         })()}
-
-        {/* Preset bar */}
-        {presets.length > 0 && (
-          <PresetBar
-            presets={presets}
-            managedSkills={managedSkills}
-            agentKeys={presetBarAgentKeys}
-            existsInWorkspace={existsInGlobal}
-            onAddPreset={handlePresetAdd}
-            alsoAffects={presetAlsoAffects}
-            onRemoveSkill={handlePresetRemove}
-            onComplete={handlePresetComplete}
-          />
-        )}
       </div>
 
       {localSkillsLoading ? (
@@ -1204,7 +1194,7 @@ export function WorkspaceView() {
           {localSkills.length === 0 && (
             <button
               onClick={() => setAddDialogOpen(true)}
-              className="mt-4 inline-flex items-center gap-1.5 rounded-md bg-accent px-4 py-2 text-[13px] font-medium text-white transition-colors hover:bg-accent-hover"
+              className="app-toolbar-button app-toolbar-button-primary mt-4"
             >
               <Plus className="h-3.5 w-3.5" />
               {t("globalWorkspace.addSkill")}
@@ -1389,6 +1379,7 @@ export function WorkspaceView() {
         )}
       </DetailSheet>
 
+      {presetActions.dialogs}
       <ConfirmDialog
         open={!!uploadConfirmSkill}
         title={t("globalWorkspace.localSkills.uploadConfirmTitle")}

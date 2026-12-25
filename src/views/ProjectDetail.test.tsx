@@ -39,9 +39,23 @@ async function open() {
 }
 const button = (node: HTMLElement, name: string) =>
   Array.from(node.querySelectorAll("button")).find((b) => b.textContent === name)!;
-async function press(node: HTMLElement, name: string) {
+/** The row of presets: the choice of agents comes first, then "Docs". */
+const menuButton = (node: HTMLElement, index: number) =>
+  node.querySelectorAll<HTMLButtonElement>(".app-page-header button[aria-expanded]")[index];
+async function press(node: HTMLElement, index: number, name: string) {
+  if (menuButton(node, index).getAttribute("aria-expanded") === "false") {
+    await act(async () => { menuButton(node, index).click(); });
+  }
   await act(async () => { button(node, name).click(); });
   await act(async () => {});
+}
+const pick = (node: HTMLElement, agent: string) => press(node, 0, agent);
+/** Add the preset "Docs", and agree when asked about several agents. */
+async function addDocs(node: HTMLElement) {
+  await press(node, 1, "presetActions.add");
+  const confirm = Array.from(node.querySelectorAll<HTMLElement>(".fixed button"))
+    .find((b) => b.textContent === "presetActions.add");
+  if (confirm) await act(async () => { confirm.click(); });
 }
 /** The agents the last applied preset was sent to. */
 const sentTo = () =>
@@ -49,34 +63,36 @@ const sentTo = () =>
 
 it("applies a preset to every agent in use, or only to those picked", async () => {
   const node = await open();
+  await act(async () => { menuButton(node, 0).click(); });
+  expect(button(node, "codex")).toBeDefined();
   expect(button(node, "amp")).toBeUndefined();
-  await press(node, "Docs");
+  await addDocs(node);
   expect(sentTo()).toEqual(["claude_code", "codex", "cursor"]);
 
-  await press(node, "codex");
-  await press(node, "Docs");
+  await pick(node, "codex");
+  await addDocs(node);
   expect(sentTo()).toEqual(["codex"]);
-  await press(node, "cursor");
-  await press(node, "Docs");
+  await pick(node, "cursor");
+  await addDocs(node);
   expect(sentTo()).toEqual(["codex", "cursor"]);
 
-  await press(node, "globalWorkspace.allAgents");
-  await press(node, "Docs");
+  await pick(node, "globalWorkspace.allAgents");
+  await addDocs(node);
   expect(sentTo()).toEqual(["claude_code", "codex", "cursor"]);
 });
 
 it("does not carry the picked agents over to another project", async () => {
   const node = await open();
-  await press(node, "codex");
+  await pick(node, "codex");
   route.id = "two";
   await open();
-  await press(node, "Docs");
+  await addDocs(node);
   expect(sentTo()).toEqual(["claude_code", "codex", "cursor"]);
 });
 
 it("does not widen to the other agents when the picked one is turned off", async () => {
   const node = await open();
-  await press(node, "codex");
+  await pick(node, "codex");
   mocks.invoke.mockImplementation(async (cmd: string) =>
     cmd === "get_project_agent_targets"
       ? targets.map((target) => target.key === "codex" ? { ...target, enabled: false } : target)
@@ -85,9 +101,9 @@ it("does not widen to the other agents when the picked one is turned off", async
     route.id = id;
     await open();
   }
-  expect(button(node, "codex")).toBeUndefined();
-  expect(button(node, "Docs")).toBeUndefined();
-  await press(node, "globalWorkspace.allAgents");
-  await press(node, "Docs");
+  expect(menuButton(node, 0).textContent).toBe("codex"); // not "all agents"
+  expect(menuButton(node, 1)).toBeUndefined();
+  await pick(node, "globalWorkspace.allAgents");
+  await addDocs(node);
   expect(sentTo()).toEqual(["claude_code", "cursor"]);
 });

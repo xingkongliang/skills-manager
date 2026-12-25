@@ -30,14 +30,25 @@ export function ConfirmDialog({
   const { t } = useTranslation();
   const [loading, setLoading] = useState(false);
 
-  // Escape closes the dialog, except while the confirmed action is running.
+  // Escape closes the dialog, except while the confirmed action is running. It
+  // is marked as handled before anyone else sees it, so that it does nothing
+  // else on the page behind (multi-select would drop the selection).
   useEffect(() => {
-    if (!open || loading) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+    if (!open) return;
+    const claim = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.isComposing) e.preventDefault();
     };
+    // Closing waits for the last phase: what is covered starts to listen as
+    // soon as the dialog is gone, and must not get this same key press.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.isComposing && !loading) onClose();
+    };
+    window.addEventListener("keydown", claim, true);
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", claim, true);
+      window.removeEventListener("keydown", onKey);
+    };
   }, [open, loading, onClose]);
 
   if (!open) return null;

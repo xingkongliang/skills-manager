@@ -67,11 +67,11 @@
 - **Unified skill library** — Install skills from Git repos, local folders, `.zip` / `.skill` archives, or the [skills.sh](https://skills.sh) marketplace. Everything goes into one central repo, which defaults to `~/.skills-manager` and can be customized in **Settings**.
 - **Marketplace** — Browse popular skills from the marketplace and find them with keyword search.
 - **Your agents can manage skills** — Claude Code, Codex, Grok Build and the rest can install a skill, deploy it to another agent, or report what is where, by driving Skills Manager instead of writing into an agent's folder behind its back — so sources, presets, update tracking and per-agent state stay intact. The library page sets this up in one click; see [Let your agents manage skills](#let-your-agents-manage-skills).
-- **Presets** — Group skills into named presets. In any workspace, click a preset pill to add the skills the current agent scope is missing, or the × next to it to remove them. Applying a preset is a one-time copy, not a live sync. The sidebar lists all presets for quick access.
+- **Presets** — Group skills into named presets. An agent's or a project's page lists them with how much of each is already there; click one to add it, add the rest, or remove it. To add one to several agents at once, use **Add Preset** under **All Agents**, or **Add to agents…** on the preset's own page. Applying a preset is a one-time copy, not a live sync. The sidebar lists all presets for quick access.
 - **Global Workspace** — Each agent gets its own page listing every skill in its global folder — including ones installed outside Skills Manager — so the view always reflects what the agent actually sees. Add or remove skills per agent, or use the All Agents overview to manage every installed agent at once.
 - **Project Workspaces** — View and manage project-local skill folders for supported agents, compare them with your central library, and sync changes in either direction. Supports nested skill directories and per-agent assignment when exporting.
 - **Linked Workspaces** — Point to any directory as a skills root — useful for skills that live outside the default agent paths. Managed as a standalone workspace without participating in global preset sync.
-- **Multi-tool sync** — Sync skills to any supported tool via symlink or copy with a single click. Every skill card shows an agent icon badge per enabled agent — click a badge to install or remove that skill for that agent right from the card, with the badge reflecting live sync state.
+- **Multi-tool sync** — Sync skills to any supported tool via symlink or copy with a single click. Every skill card shows the agents that have the skill, and the + after them opens a switch per agent.
 - **Add from Library sheet** — In any workspace, click **+ Add Skills** to open a unified picker: search your central library, toggle target agents with always-visible chips (with select-all/clear), and batch-add multiple skills in one click.
 - **Batch operations** — Multi-select skills for bulk enable/disable, export, or delete. Project Workspaces also support bulk enable/disable for project-local skills.
 - **Skill tagging and filters** — Tag skills, use tags to group similar skills, and filter by source or tag — including an **Untagged** pill to quickly find skills missing labels.
@@ -112,8 +112,8 @@ Every installer ships the CLI inside the app — see [Where the binary lives](#w
 
 1. Install skills from local folders, Git repositories, archives, or the marketplace.
 2. Open **Global Workspace** from the sidebar and pick an agent (e.g. Claude Code).
-3. Click a **Preset** pill to activate its skills for that agent, or use **+ Add Skills** to pick from your library and toggle target agents inline. Active presets show a ✓; partial installs show a count badge.
-4. To manage project-local skills, open a **Project Workspace** and use the same preset pills or the **+ Add Skills** picker with its multi-agent target selector.
+3. Click a preset at the top and add it to give that agent its skills, or use **+ Add Skills** to pick from your library and toggle target agents inline.
+4. To manage project-local skills, open a **Project Workspace** and add presets the same way, or use the **+ Add Skills** picker with its multi-agent target selector.
 5. Configure agent paths, custom tools, theme, language, proxy, and Git preferences in **Settings**.
 6. If you want history or multi-machine sync, open **Backup** from **Settings** or the library toolbar and click **Sign in with GitHub** — backup and cross-device sync run automatically from then on.
 
@@ -121,7 +121,7 @@ Every installer ships the CLI inside the app — see [Where the binary lives](#w
 
 Claude Code, Codex, Grok Build and the rest can install a skill, deploy it to another agent, or report what is where — by driving Skills Manager rather than writing into an agent's folder behind its back. That is what keeps source metadata, preset membership, update tracking and cross-agent deployment state intact.
 
-The library page offers a one-time setup: pick the agents that should be able to do it, and the app installs the [`manage-skills`](skills/manage-skills/SKILL.md) skill and deploys it to exactly those. Afterwards it is an ordinary library skill — adding or removing an agent is the agent badge row on its own card. No PATH setup is involved: the app publishes a copy of its CLI where agents look for it.
+The library page offers a one-time setup: pick the agents that should be able to do it, and the app installs the [`manage-skills`](skills/manage-skills/SKILL.md) skill and deploys it to exactly those. Afterwards it is an ordinary library skill — adding or removing an agent is the + on its own card. No PATH setup is involved: the app publishes a copy of its CLI where agents look for it.
 
 It is also an ordinary published skill, so it can be installed without the app:
 

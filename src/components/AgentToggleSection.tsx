@@ -90,7 +90,7 @@ export function AgentToggleSection({
   );
 }
 
-function AgentToggleRow({
+export function AgentToggleRow({
   item,
   loading,
   onToggle,

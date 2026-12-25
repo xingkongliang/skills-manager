@@ -5,6 +5,7 @@ import { cn } from "../utils";
 import { AgentIcon } from "./AgentIcon";
 import type { ManagedSkill, ToolInfo } from "../lib/tauri";
 import { isDeployedTo } from "../lib/deployMissing";
+import { alsoReadBy } from "../lib/sharedFolders";
 
 interface Props {
   open: boolean;
@@ -19,6 +20,7 @@ interface Props {
   /** Shown between the description and the agents. */
   header?: ReactNode;
   cancelLabel?: string;
+  applyLabel?: string;
 }
 
 /**
@@ -36,6 +38,7 @@ export function BatchSyncAgentDialog({
   description,
   header,
   cancelLabel,
+  applyLabel,
 }: Props) {
   const { t } = useTranslation();
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -88,6 +91,7 @@ export function BatchSyncAgentDialog({
   const chosen = rows
     .filter((row) => selected.has(row.key) && row.missing > 0)
     .map((row) => row.key);
+  const alsoAffects = alsoReadBy(chosen, tools);
 
   const handleApply = async () => {
     if (chosen.length === 0) return;
@@ -102,7 +106,7 @@ export function BatchSyncAgentDialog({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
+      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={loading ? undefined : onClose} />
       <div className="relative w-full max-w-[440px] rounded-xl border border-border bg-surface p-5 shadow-2xl">
         <div className="mb-4 flex items-center justify-between">
           <h2 className="flex items-center gap-2 text-[13px] font-semibold text-primary">
@@ -111,7 +115,8 @@ export function BatchSyncAgentDialog({
           </h2>
           <button
             onClick={onClose}
-            className="rounded-md p-1 text-muted outline-none transition-colors hover:text-secondary"
+            disabled={loading}
+            className="rounded-md p-1 text-muted outline-none transition-colors hover:text-secondary disabled:opacity-50"
           >
             <X className="h-4 w-4" />
           </button>
@@ -125,7 +130,7 @@ export function BatchSyncAgentDialog({
         {rows.length === 0 ? (
           <p className="text-[12px] text-faint">{t("mySkills.batchSyncDialog.noAgents")}</p>
         ) : (
-          <div className="grid gap-1.5 md:grid-cols-2">
+          <div className="grid max-h-[calc(45vh/var(--app-scale))] gap-1.5 overflow-y-auto">
             {rows.map((row) => {
               const allSynced = row.missing === 0;
               // A row that has everything is disabled, so it must not show as
@@ -166,10 +171,17 @@ export function BatchSyncAgentDialog({
           </div>
         )}
 
+        {alsoAffects.length > 0 && (
+          <p className="pt-3 text-[12px] leading-relaxed text-amber-600 dark:text-amber-400">
+            {t("presetActions.sharedMessage", { agents: alsoAffects.join(", ") })}
+          </p>
+        )}
+
         <div className="flex justify-end gap-2 pt-5">
           <button
             onClick={onClose}
-            className="rounded-lg px-3 py-1.5 text-[13px] font-medium text-tertiary outline-none transition-colors hover:bg-surface-hover hover:text-secondary"
+            disabled={loading}
+            className="rounded-lg px-3 py-1.5 text-[13px] font-medium text-tertiary outline-none transition-colors hover:bg-surface-hover hover:text-secondary disabled:opacity-50"
           >
             {cancelLabel ?? t("common.cancel")}
           </button>
@@ -180,7 +192,7 @@ export function BatchSyncAgentDialog({
           >
             {loading
               ? t("common.loading")
-              : t("mySkills.batchSyncDialog.apply", { count: pendingCount })}
+              : applyLabel ?? t("mySkills.batchSyncDialog.apply", { count: pendingCount })}
           </button>
         </div>
       </div>

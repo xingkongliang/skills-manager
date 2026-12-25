@@ -38,6 +38,7 @@ import { useApp } from "../context/AppContext";
 import { useSkillViewMode } from "../hooks/useSkillViewMode";
 import { useMultiSelect } from "../hooks/useMultiSelect";
 import { useGuardedRemoval } from "../hooks/useGuardedRemoval";
+import { usePresetAdd } from "../hooks/usePresetAdd";
 import { alsoReadBy, readersOf } from "../lib/sharedFolders";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { TagRenameDialog } from "../components/TagRenameDialog";
@@ -48,7 +49,7 @@ import { AgentControlSetupCard } from "../components/AgentControlSetupCard";
 import { NewRepoSkillsNotice } from "../components/NewRepoSkillsNotice";
 import { BatchTagDialog } from "../components/BatchTagDialog";
 import { BatchSyncAgentDialog } from "../components/BatchSyncAgentDialog";
-import { SyncDots } from "../components/SyncDots";
+import { AgentDots, type AgentDot } from "../components/AgentDots";
 import { ToggleSwitch } from "../components/ToggleSwitch";
 import { CardActionMenu, type CardAction } from "../components/CardActionMenu";
 import { SkillTagEditor } from "../components/SkillTagEditor";
@@ -70,7 +71,7 @@ import { channelsForSkills } from "../lib/skillChannels";
 import { ChannelPills } from "../components/ChannelPills";
 import { SourcePicker } from "../components/SourcePicker";
 import { TagFilterPills } from "../components/TagFilterPills";
-import { deployMissing } from "../lib/deployMissing";
+import { deployMissing, isDeployedTo } from "../lib/deployMissing";
 import {
   buildSourceGroups,
   getSkillSourceInfo,
@@ -235,6 +236,7 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
   const [gitRemoteConfig, setGitRemoteConfig] = useState("");
   const [tagEditSkillId, setTagEditSkillId] = useState<string | null>(null);
   const [menuSkillId, setMenuSkillId] = useState<string | null>(null);
+  const [agentsMenuSkillId, setAgentsMenuSkillId] = useState<string | null>(null);
   const [skillToDelete, setSkillToDelete] = useState<ManagedSkill | null>(null);
   const [tagInput, setTagInput] = useState("");
   const [noteEditSkillId, setNoteEditSkillId] = useState<string | null>(null);
@@ -468,6 +470,16 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
     return skill ? [{ id, name: skillDisplayNames.get(id) || skill.name }] : [];
   });
 
+  const [presetToAdd, setPresetToAdd] = useState<Preset | null>(null);
+  const refreshDeployments = useCallback(async () => {
+    await Promise.all([refreshManagedSkills(), refreshTools()]);
+  }, [refreshManagedSkills, refreshTools]);
+  const {
+    add: addPreset,
+    addingId: addingPresetId,
+    dialog: presetBlockedDialog,
+  } = usePresetAdd(refreshDeployments, viewedPreset?.id ?? "");
+
   const {
     isMultiSelect, setIsMultiSelect,
     selectedIds,
@@ -495,7 +507,7 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
     ]),
     escapeEnabled:
       !batchTagDialogOpen && !batchSyncDialogOpen && !batchDeleteConfirm &&
-      heldBackSkills.length === 0 && !pendingRemoval,
+      heldBackSkills.length === 0 && !pendingRemoval && !presetToAdd && !presetBlockedDialog,
   });
 
   // Selected skills with no row on screen: the skills of a Source collapsed
@@ -1163,6 +1175,15 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
     });
   }, [skills, selectedIds, viewedPreset, anyDisabled]);
 
+  const agentsOf = (skill: ManagedSkill): AgentDot[] =>
+    tools
+      .filter((tool) => tool.installed && tool.enabled)
+      .map((tool) => ({
+        key: tool.key,
+        displayName: tool.display_name,
+        deployed: isDeployedTo(skill, tool.key),
+      }));
+
   const sourceTypeLabel = (skill: ManagedSkill) =>
     skill.source_type === "skillssh" ? "skills.sh" : skill.source_type;
 
@@ -1266,6 +1287,19 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
             </p>
           )}
         </div>
+        {viewedPreset && (
+          <button
+            type="button"
+            onClick={() => setPresetToAdd(viewedPreset)}
+            disabled={viewedPreset.skill_count === 0 || addingPresetId !== null}
+            className="app-toolbar-button app-toolbar-button-primary disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {addingPresetId
+              ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              : <Plus className="h-3.5 w-3.5" />}
+            {t("presetActions.addToAgents")}
+          </button>
+        )}
       </div>
 
       {!viewedPreset && (
@@ -1631,7 +1665,7 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
                   id={skill.id}
                   disabled={!canDrag}
                   className={
-                    tagEditSkillId === skill.id || menuSkillId === skill.id
+                    [tagEditSkillId, menuSkillId, agentsMenuSkillId].includes(skill.id)
                       ? "relative z-30"
                       : undefined
                   }
@@ -1796,10 +1830,9 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
                         </>
                       )}
                     </div>
-                    <SyncDots
+                    <AgentDots
                       className="shrink-0"
-                      skill={skill}
-                      tools={tools}
+                      agents={agentsOf(skill)}
                       limit={6}
                       onToggle={
                         isMultiSelect
@@ -1807,6 +1840,8 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
                           : (tool, enabled) => handleToggleSkillTarget(skill, tool, enabled)
                       }
                       pendingKey={togglingTarget?.skillId === skill.id ? togglingTarget.tool : null}
+                      covered={removalDialog !== null}
+                      onOpenChange={(open) => setAgentsMenuSkillId(open ? skill.id : null)}
                     />
                   </div>
                 </div>
@@ -1820,7 +1855,7 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
                 key={skill.id}
                 id={skill.id}
                 disabled={!canDrag}
-                className={menuSkillId === skill.id ? "relative z-30" : undefined}
+                className={[menuSkillId, agentsMenuSkillId].includes(skill.id) ? "relative z-30" : undefined}
                 handleTitle={t("mySkills.dragToReorder")}
                 handleClassName="absolute inset-0 flex cursor-grab items-center justify-center rounded-md text-faint opacity-0 transition-opacity hover:text-muted group-hover:opacity-100 focus:opacity-100 active:cursor-grabbing"
               >
@@ -1910,9 +1945,8 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
                       {badge.label}
                     </span>
                   )}
-                  <SyncDots
-                    skill={skill}
-                    tools={tools}
+                  <AgentDots
+                    agents={agentsOf(skill)}
                     limit={6}
                     size="sm"
                     onToggle={
@@ -1921,6 +1955,8 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
                         : (tool, enabled) => handleToggleSkillTarget(skill, tool, enabled)
                     }
                     pendingKey={togglingTarget?.skillId === skill.id ? togglingTarget.tool : null}
+                    covered={removalDialog !== null}
+                    onOpenChange={(open) => setAgentsMenuSkillId(open ? skill.id : null)}
                   />
                   <span className="inline-flex items-center gap-1 text-[13px] text-muted">
                     {sourceIcon(skill.source_type)}
@@ -2148,6 +2184,19 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
         onClose={() => setBatchSyncDialogOpen(false)}
         onApply={handleBatchSyncAgents}
       />
+      <BatchSyncAgentDialog
+        open={presetToAdd !== null}
+        skills={skills.filter((s) => presetToAdd && s.preset_ids.includes(presetToAdd.id))}
+        tools={tools}
+        title={t("presetActions.addToAgentsTitle", { name: presetToAdd?.name })}
+        description={t("presetActions.addToAgentsDescription")}
+        applyLabel={t("presetActions.add")}
+        onClose={() => setPresetToAdd(null)}
+        onApply={async (agentKeys) => {
+          if (presetToAdd) await addPreset(presetToAdd, () => api.addPresetToAgents(presetToAdd.id, agentKeys));
+        }}
+      />
+      {presetBlockedDialog}
       {removalDialog}
     </div>
   );

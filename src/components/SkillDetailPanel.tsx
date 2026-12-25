@@ -44,7 +44,6 @@ import { DetailSheet } from "./DetailSheet";
 import { SkillMarkdown } from "./SkillMarkdown";
 import { AgentToggleSection, type AgentToggleItem } from "./AgentToggleSection";
 import { SkillProjectsSection } from "./SkillProjectsSection";
-import { SyncDots } from "./SyncDots";
 import { SegmentedTabs, type SegmentedTab } from "./SegmentedTabs";
 import { CardActionMenu, type CardAction } from "./CardActionMenu";
 import { SkillTagEditor } from "./SkillTagEditor";
@@ -428,19 +427,14 @@ function SkillDetailPanelContent({
         <h3 className="app-section-title">{t("mySkills.detail.agents")}</h3>
         {/* What is deployed where, whatever preset is viewed: the switch
             deploys or undeploys this skill for that agent and nothing else. */}
-        {tools && onToggleTool ? (
+        {tools && onToggleTool && (
           <AgentToggleSection
             className="mt-2"
             items={toggleItems}
             togglingKey={togglingTool}
             onToggle={onToggleTool}
           />
-        ) : tools ? (
-          <div className="mt-2">
-            <div className="text-[12px] text-muted">{t("mySkills.detail.deployedTo")}</div>
-            <SyncDots className="mt-1.5 flex-wrap" skill={skill} tools={tools} includeOrphan />
-          </div>
-        ) : null}
+        )}
       </section>
 
       {projects && projects.length > 0 && (
