@@ -202,7 +202,7 @@ function WorkspaceSkillCard({
         )}
       </div>
       <div className="px-3.5 pb-3">
-        <p className="truncate text-[13px] leading-[18px] text-muted">
+        <p className="line-clamp-2 text-[13px] leading-[18px] text-muted">
           {description || "-"}
         </p>
         {tags.length > 0 && (

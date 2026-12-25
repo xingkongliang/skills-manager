@@ -35,8 +35,9 @@ export function usePopover({ onOpenChange, covered = false, width = 0, maxHeight
 
   const setOpenState = useCallback((next: boolean) => {
     const container = containerRef.current;
-    const page = container?.closest<HTMLElement>("[data-page]");
-    if (next && container && page) {
+    // A dialog or a drawer is outside the page and has the window to itself.
+    const page = container?.closest<HTMLElement>("[data-page]") ?? document.body;
+    if (next && container) {
       const rect = container.getBoundingClientRect();
       const area = page.getBoundingClientRect();
       // The text size setting zooms the page; whether rects include that

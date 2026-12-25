@@ -23,7 +23,11 @@ interface Props {
 
 /** Overflow "…" menu for low-frequency card actions (see UI spec in CLAUDE.md). */
 export function CardActionMenu({ actions, label, className, onOpenChange, size = "sm" }: Props) {
-  const { open, setOpen, containerRef } = usePopover({ onOpenChange });
+  const { open, setOpen, containerRef, menuClassName } = usePopover({
+    onOpenChange,
+    width: 156,
+    maxHeight: actions.length * 32 + 10,
+  });
 
   if (actions.length === 0) return null;
 
@@ -47,7 +51,7 @@ export function CardActionMenu({ actions, label, className, onOpenChange, size =
       </button>
       {open && (
         <div
-          className="absolute right-0 top-full z-30 mt-1 min-w-[156px] rounded-lg border border-border bg-surface p-1 shadow-lg"
+          className={cn(menuClassName, "min-w-[156px] rounded-lg border border-border bg-surface p-1 shadow-lg")}
           onClick={(e) => e.stopPropagation()}
         >
           {actions.map(({ key, ...action }) => (

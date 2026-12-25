@@ -7,6 +7,7 @@ import i18n from "../i18n";
 import { warnKeptCopies } from "../lib/keptCopies";
 import { singleFlight } from "../lib/singleFlight";
 import { applyTextSize } from "../lib/textScale";
+import { forgetSessionState, LIBRARY_FILTERS } from "../hooks/useSessionState";
 import { toast } from "sonner";
 
 interface HeldBack {
@@ -159,6 +160,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const unlistenPromise = listen("tray-open-updates", () => {
       setDetailSkillId(null);
+      forgetSessionState(LIBRARY_FILTERS);
       if (!window.location.pathname.endsWith("/my-skills")) {
         window.history.pushState(null, "", "/my-skills");
         window.dispatchEvent(new PopStateEvent("popstate"));
@@ -202,6 +204,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const openLibrary = useCallback(() => {
     setDetailSkillId(null);
+    forgetSessionState(LIBRARY_FILTERS);
     if (!window.location.pathname.endsWith("/my-skills")) {
       window.history.pushState(null, "", "/my-skills");
       window.dispatchEvent(new PopStateEvent("popstate"));

@@ -276,6 +276,8 @@
     "installNew": "安装新 Skills",
     "noMatch": "没有符合当前搜索或筛选条件的 Skills",
     "clearFilters": "清除筛选",
+    "shownOf": "{{shown}} / {{total}}",
+    "clearSearch": "清空搜索",
     "noPreset": "当前还没有可用 Preset",
     "presetCount": "{{count}} 个 Preset",
     "syncCoverage": "同步覆盖",
@@ -412,12 +414,15 @@
       "website": "网站"
     },
     "groupBySource": "按来源分组",
-    "sourcePicker": {
-      "label": "来源",
-      "clear": "清除来源筛选",
+    "filterMenu": {
+      "label": "筛选",
+      "channel": "安装方式",
+      "source": "来源",
+      "clear": "清除这里的选择",
       "unknownSource": "未分类"
     },
     "notePlaceholder": "添加备注…",
+    "editNote": "编辑备注…",
     "noteLocalOnly": "备注只保存在本机，不会进入 Git 备份。",
     "tags": {
       "filter": "标签",
@@ -430,9 +435,9 @@
       "renameTag": "重命名标签",
       "deleteTag": "删除标签",
       "tagName": "标签名称",
-      "showAll": "展开全部 {{count}} 个",
+      "more": "更多 {{count}}",
+      "moreSelected": "已选 {{count}}",
       "showFewer": "收起",
-      "foldedSelected": "（其中 {{count}} 个已选）",
       "manageHint": "右键重命名或删除",
       "tagRenamed": "标签已重命名",
       "tagDeleted": "标签已删除",
