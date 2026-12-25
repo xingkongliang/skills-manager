@@ -11,7 +11,14 @@
     "newPreset": "새 프리셋",
     "projects": "프로젝트 워크스페이스",
     "addProject": "프로젝트 연결",
-    "settings": "설정"
+    "settings": "설정",
+    "health": {
+      "diverged": "{{count}}개가 양쪽에서 변경됨",
+      "projectNewer": "{{count}}개는 프로젝트가 최신",
+      "libraryNewer": "{{count}}개는 라이브러리가 최신",
+      "projectOnly": "{{count}}개는 프로젝트에만 있음",
+      "inSync": "모두 라이브러리와 일치"
+    }
   },
   "help": {
     "eyebrow": "가이드",
