@@ -27,12 +27,13 @@ import {
   Trash2,
   Download,
   Plus,
+  X,
 } from "lucide-react";
 import { open as dialogOpen } from "@tauri-apps/plugin-dialog";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { cn } from "../utils";
+import { cn, keepAvailable } from "../utils";
 import { warnKeptCopies } from "../lib/keptCopies";
 import { useApp } from "../context/AppContext";
 import { useSkillViewMode } from "../hooks/useSkillViewMode";
@@ -67,15 +68,13 @@ import { getPresetIconOption } from "../lib/presetIcons";
 import { normalizeSkillSearch, skillSearchMatches } from "../lib/skillSearch";
 import { countHiddenSelected, hiddenSelectionTexts } from "../lib/selectionVisibility";
 import { buildSkillRows, renderedSkillIds, type SkillListRow } from "../lib/skillRows";
-import { channelsForSkills } from "../lib/skillChannels";
-import { ChannelPills } from "../components/ChannelPills";
-import { SourcePicker } from "../components/SourcePicker";
+import { FilterMenu } from "../components/FilterMenu";
+import { filtersOf, useSessionState } from "../hooks/useSessionState";
 import { TagFilterPills } from "../components/TagFilterPills";
 import { deployMissing, isDeployedTo } from "../lib/deployMissing";
 import {
   buildSourceGroups,
   getSkillSourceInfo,
-  sourceCandidates,
 } from "../lib/skillSource";
 import {
   DndContext,
@@ -195,12 +194,15 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
   // keeps its default: a group of one starts open, since collapsing it by
   // default would hide the only skill it holds without saving a row.
   const [groupOpen, setGroupOpen] = useState<Record<string, boolean>>({});
-  const [sourceSelection, setSourceSelection] = useState<Set<string>>(new Set());
-  const [filterMode, setFilterMode] = useState<"all" | "enabled" | "available">("all");
+  // What the page is searched and filtered by comes back with the user, each
+  // preset's page and the library for themselves.
+  const page = filtersOf(viewedPreset?.id);
+  const [sourceSelection, setSourceSelection] = useSessionState<Set<string>>(`${page}sources`, new Set());
+  const [filterMode, setFilterMode] = useSessionState<"all" | "enabled" | "available">(`${page}mode`, "all");
   // Which channel (`source_type`) a skill came through — git, skills.sh, a
   // site, a local install, an import. Distinct from the Source grouping below.
-  const [channelFilters, setChannelFilters] = useState<Set<string>>(new Set());
-  const [updatesOnly, setUpdatesOnly] = useState(false);
+  const [channelFilters, setChannelFilters] = useSessionState<Set<string>>(`${page}channels`, new Set());
+  const [updatesOnly, setUpdatesOnly] = useSessionState(`${page}updates`, false);
   /** The update the user has been asked to confirm, and what it would remove. */
   const [pendingRemoval, setPendingRemoval] = useState<{
     skill: ManagedSkill;
@@ -212,14 +214,14 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
   } | null>(null);
   const pendingRemovalOverwrites =
     pendingRemoval?.removals.some((r) => r.kind === "overwritten") ?? false;
-  const [tagFilters, setTagFilters] = useState<Set<string>>(new Set());
+  const [tagFilters, setTagFilters] = useSessionState<Set<string>>(`${page}tags`, new Set());
   const [allTags, setAllTags] = useState<string[]>([]);
   // Tag management from the filter bar (#233): right-click a tag pill to
   // rename (dialog) or delete (confirm). Left-click stays "filter only".
   const [tagMenu, setTagMenu] = useState<{ tag: string; x: number; y: number } | null>(null);
   const [tagToRename, setTagToRename] = useState<string | null>(null);
   const [tagToDelete, setTagToDelete] = useState<string | null>(null);
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useSessionState(`${page}search`, "");
   const [deletingIds, setDeletingIds] = useState<Set<string>>(new Set());
   const refreshAfterDeleteRef = useRef<number | null>(null);
   const [batchDeleteConfirm, setBatchDeleteConfirm] = useState(false);
@@ -279,19 +281,22 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
     refreshAllTags();
   }, [skills]);
 
-  // Prune tag filters whose pill disappeared (e.g. its last skill was deleted),
+  // Prune filters whose control disappeared (e.g. its last skill was deleted),
   // otherwise a stale filter silently hides everything. An empty skill list
-  // says nothing about which tags are valid, so wait for one before pruning.
+  // says nothing about which are valid, so wait for one before pruning.
   // A tag still carried by a loaded skill counts as available even when it is
   // missing from `allTags`: that list is refetched asynchronously and lags
   // `skills`, and in that window a rename would otherwise drop the filter that
   // `replaceTagInFilters` just moved onto the new name.
   useEffect(() => {
     if (skills.length === 0) return;
-    const hasUntagged = skills.some((skill) => skill.tags.length === 0);
     const available = [...allTags, ...skills.flatMap((skill) => skill.tags)];
+    // Without any tag there is no tag row to show "untagged" on.
+    const hasUntagged = available.length > 0 && skills.some((skill) => skill.tags.length === 0);
     setTagFilters((prev) => pruneStaleTagFilters(prev, available, hasUntagged));
-  }, [allTags, skills]);
+    setChannelFilters((prev) => keepAvailable(prev, skills.map((skill) => skill.source_type)));
+    setSourceSelection((prev) => keepAvailable(prev, skills.map((skill) => getSkillSourceInfo(skill).key)));
+  }, [allTags, skills, setTagFilters, setChannelFilters, setSourceSelection]);
 
   // Close the tag context menu on Escape (click-outside is handled by its backdrop).
   useEffect(() => {
@@ -309,10 +314,6 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
     else next.add(value);
     return next;
   };
-
-  // The Channel pills: the known channels always, plus any this build does not
-  // name, so a skill is never unreachable by the filter that claims to list it.
-  const channels = useMemo(() => channelsForSkills(skills), [skills]);
 
   // Whether the untagged pill has anything to filter: an empty pill would lie.
   const hasUntaggedSkill = useMemo(() => skills.some((s) => s.tags.length === 0), [skills]);
@@ -380,7 +381,7 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
     [heldOrder, presetOrder]
   );
 
-  const { filtered, sourceOptions, preSelectionSourceGroups } = useMemo(() => {
+  const { filtered, preSelectionSourceGroups } = useMemo(() => {
     const result = skills.filter((skill) => {
       const displayName = skillDisplayNames.get(skill.id) || skill.name;
       const matchesSearch = skillSearchMatches(normalizedQuery, [
@@ -417,20 +418,16 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
       result.sort((a, b) => rankOf(a) - rankOf(b));
     }
 
-    // Candidates, and the grouping to reuse below, come from the result
-    // *before* the source selection is applied. Otherwise picking a source
-    // would remove the others from the menu the user needs in order to switch
-    // sources.
+    // The grouping to reuse below comes from the result *before* the source
+    // selection is applied.
     const groups = buildSourceGroups(result);
-    const candidates = sourceCandidates(result);
 
     if (sourceSelection.size === 0) {
-      return { filtered: result, sourceOptions: candidates, preSelectionSourceGroups: groups };
+      return { filtered: result, preSelectionSourceGroups: groups };
     }
 
     return {
       filtered: result.filter((skill) => sourceSelection.has(getSkillSourceInfo(skill).key)),
-      sourceOptions: candidates,
       preSelectionSourceGroups: groups,
     };
   }, [skills, skillDisplayNames, normalizedQuery, updatesOnly, channelFilters, tagFilters, sourceSelection, filterMode, viewedPreset, pageOrder]);
@@ -1220,6 +1217,28 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
     },
   ];
 
+  /** For the menu of a card or a row; the detail sheet has a field for it. */
+  const noteAction = (skill: ManagedSkill): CardAction => ({
+    key: "note",
+    label: skill.note ? t("mySkills.editNote") : t("mySkills.notePlaceholder"),
+    icon: <Pencil className="h-3.5 w-3.5" />,
+    onSelect: () => { setNoteEditSkillId(skill.id); setNoteInput(skill.note ?? ""); },
+  });
+
+  const noteEditor = (skill: ManagedSkill, className?: string) => (
+    <SkillNoteEditor
+      className={className}
+      note={skill.note ?? ""}
+      placeholder={t("mySkills.notePlaceholder")}
+      editing={noteEditSkillId === skill.id}
+      value={noteInput}
+      onValueChange={setNoteInput}
+      onStartEditing={() => { setNoteEditSkillId(skill.id); setNoteInput(skill.note ?? ""); }}
+      onStopEditing={() => { setNoteEditSkillId(null); setNoteInput(""); }}
+      onCommit={(value) => { void handleSaveNote(skill, value); }}
+    />
+  );
+
   const statusBadge = (skill: ManagedSkill) => {
     if (skill.update_status === "update_available") {
       return {
@@ -1280,6 +1299,17 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
             <span className="app-badge">
               {viewedPreset ? viewedPreset.skill_count : skills.length}
             </span>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={clearFilters}
+                className="shrink-0 rounded-md px-1.5 py-0.5 text-[12px] font-medium tracking-normal tabular-nums text-accent-light transition-colors hover:bg-accent-bg"
+              >
+                {t("mySkills.shownOf", { shown: filtered.length, total: skills.length })}
+                {" · "}
+                {t("mySkills.clearFilters")}
+              </button>
+            )}
           </h1>
           {viewedPreset && (
             <p className="app-page-subtitle">
@@ -1311,19 +1341,39 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
 
       <div className="app-toolbar">
         <div className="flex flex-1 items-center gap-3">
-          <div className="relative w-full min-w-[200px] max-w-[280px]">
+          <div className="relative w-full min-w-[150px] max-w-[280px]">
             <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={t("mySkills.searchPlaceholder")}
-              className="app-input w-full pl-9 font-medium"
+              className="app-input w-full px-9 font-medium"
               autoCapitalize="none"
               autoCorrect="off"
               spellCheck={false}
             />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch("")}
+                title={t("mySkills.clearSearch")}
+                aria-label={t("mySkills.clearSearch")}
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted transition-colors hover:bg-surface-hover hover:text-secondary"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
+          <FilterMenu
+            skills={skills}
+            channels={channelFilters}
+            sources={sourceSelection}
+            onChange={(channels, sources) => {
+              setChannelFilters(channels);
+              setSourceSelection(sources);
+            }}
+          />
 
           {viewedPreset && (
             <div className="app-segmented app-toolbar-segmented shrink-0">
@@ -1435,37 +1485,25 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-1 px-1 -mt-2 -mb-3">
-        {/* Stays while it is on: updating the last one must not strand the filter. */}
-        {(availableUpdateCount > 0 || updatesOnly) && (
-          <button
-            type="button"
-            aria-pressed={updatesOnly}
-            onClick={() => setUpdatesOnly(!updatesOnly)}
-            className={cn(
-              "rounded-full px-2.5 py-0.5 text-[12px] font-medium tabular-nums transition-colors",
-              updatesOnly
-                ? "bg-accent text-white dark:bg-accent dark:text-white"
-                : "bg-surface-hover text-muted hover:text-secondary"
-            )}
-          >
-            {t("mySkills.updatesOnly", { count: availableUpdateCount })}
-          </button>
-        )}
-        <ChannelPills
-          channels={channels}
-          selected={channelFilters}
-          onToggle={(channel) => setChannelFilters(toggleFilter(channelFilters, channel))}
-          className="gap-1"
-        />
-        <SourcePicker
-          candidates={sourceOptions}
-          selected={sourceSelection}
-          onChange={setSourceSelection}
-        />
-        {(allTags.length > 0 || hasUntaggedSkill) && (
-          <>
-            <span className="mx-0.5 h-3 w-px bg-border-subtle" />
+      {(availableUpdateCount > 0 || updatesOnly || allTags.length > 0) && (
+        <div className="-mb-3 -mt-2 flex items-start gap-1.5 px-1">
+          {/* Stays while it is on: updating the last one must not strand the filter. */}
+          {(availableUpdateCount > 0 || updatesOnly) && (
+            <button
+              type="button"
+              aria-pressed={updatesOnly}
+              onClick={() => setUpdatesOnly(!updatesOnly)}
+              className={cn(
+                "mt-px shrink-0 rounded-full px-2.5 py-0.5 text-[12px] font-medium tabular-nums transition-colors",
+                updatesOnly
+                  ? "bg-accent text-white dark:bg-accent dark:text-white"
+                  : "bg-surface-hover text-muted hover:text-secondary"
+              )}
+            >
+              {t("mySkills.updatesOnly", { count: availableUpdateCount })}
+            </button>
+          )}
+          {allTags.length > 0 && (
             <TagFilterPills
               tags={allTags}
               selected={tagFilters}
@@ -1479,11 +1517,10 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
                   y: Math.min(event.clientY, window.innerHeight - 90),
                 })
               }
-              className="gap-1"
             />
-          </>
-        )}
-      </div>
+          )}
+        </div>
+      )}
 
       {isMultiSelect && (
         <MultiSelectToolbar
@@ -1590,7 +1627,7 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
           >
           {sourceRows.map((row) => {
             if (row.kind === "group") {
-              const label = row.group.label || t("mySkills.sourcePicker.unknownSource");
+              const label = row.group.label || t("mySkills.filterMenu.unknownSource");
               const header = (
                 <>
                   {row.expanded ? (
@@ -1729,7 +1766,7 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
                               ? "opacity-100"
                               : "opacity-0 group-hover:opacity-100"
                           )}
-                          actions={skillMenuActions(skill)}
+                          actions={[noteAction(skill), ...skillMenuActions(skill)]}
                         />
                         {viewedPreset && (
                           <ToggleSwitch
@@ -1743,19 +1780,10 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
                   </div>
 
                   <div className="px-3.5 pb-3">
-                    <p className="text-[13px] leading-[18px] text-muted truncate">
+                    <p className="line-clamp-2 text-[13px] leading-[18px] text-muted">
                       {skill.description || "—"}
                     </p>
-                    <SkillNoteEditor
-                      note={skill.note ?? ""}
-                      placeholder={t("mySkills.notePlaceholder")}
-                      editing={noteEditSkillId === skill.id}
-                      value={noteInput}
-                      onValueChange={setNoteInput}
-                      onStartEditing={() => { setNoteEditSkillId(skill.id); setNoteInput(skill.note ?? ""); }}
-                      onStopEditing={() => { setNoteEditSkillId(null); setNoteInput(""); }}
-                      onCommit={(value) => { void handleSaveNote(skill, value); }}
-                    />
+                    {(skill.note || noteEditSkillId === skill.id) && noteEditor(skill)}
                     {((badge && !hasUpdate) || conflictIds.has(skill.id)) && (
                       <div className="mt-2 flex flex-wrap items-center gap-1.5">
                         {conflictIds.has(skill.id) && (
@@ -1904,12 +1932,14 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
                   {displayName}
                 </h3>
 
-                <p
-                  className="min-w-0 flex-1 truncate text-[13px] text-muted"
-                  title={skill.note ? skill.description ?? undefined : undefined}
-                >
-                  {skill.note || skill.description || "—"}
-                </p>
+                {noteEditSkillId === skill.id ? noteEditor(skill, "-my-1.5 min-w-0 flex-1") : (
+                  <p
+                    className="min-w-0 flex-1 truncate text-[13px] text-muted"
+                    title={skill.note ? skill.description ?? undefined : undefined}
+                  >
+                    {skill.note || skill.description || "—"}
+                  </p>
+                )}
 
                 <div className="flex shrink-0 items-center gap-1.5">
                   {skill.tags.map((tag) => (
@@ -2002,7 +2032,7 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
                           ? "opacity-100"
                           : "opacity-0 group-hover:opacity-100"
                       )}
-                      actions={skillMenuActions(skill)}
+                      actions={[noteAction(skill), ...skillMenuActions(skill)]}
                     />
                     {viewedPreset && (
                       <ToggleSwitch

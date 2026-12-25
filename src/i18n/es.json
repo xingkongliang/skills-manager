@@ -543,7 +543,7 @@
     "title": "Instalar skills",
     "toast": {
       "installingAll": "Instalando {{count}} skill(s)...",
-      "successAll": "{{count}} skill(s) instalados",
+      "successMany": "{{count}} skill(s) instalados",
       "nothingToInstall": "Todos los skills de @{{source}} ya están instalados",
       "cancelled": "Instalación cancelada",
       "cloning": "Clonando repositorio...",

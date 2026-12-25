@@ -59,7 +59,7 @@ const sourceRepoUrl = (source: string) => `https://github.com/${source}.git`;
 
 export function InstallSkills() {
   const { t } = useTranslation();
-  const { refreshPresets, refreshManagedSkills, managedSkills, openSkillDetailById } = useApp();
+  const { refreshPresets, refreshManagedSkills, managedSkills, openSkillDetailById, setSkillsToDeploy } = useApp();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState<"market" | "local" | "git">("market");
@@ -115,20 +115,23 @@ export function InstallSkills() {
     setSourceFocusedIndex(-1);
   }, []);
 
-  const managedSkillsRef = useRef(managedSkills);
-  managedSkillsRef.current = managedSkills;
-
-  const goToSkill = useCallback((skillName: string) => {
-    // Use ref to get the latest managedSkills after refresh
-    const skills = managedSkillsRef.current;
-    const skill = skills.find(
-      (s) => s.name === skillName || s.source_ref === skillName
-    );
-    if (skill) {
-      openSkillDetailById(skill.id);
-    }
-    navigate("/my-skills");
-  }, [navigate, openSkillDetailById]);
+  /** What to do next with skills that are in the library now, on their toast. */
+  const nextSteps = (skillIds: string[]) => ({
+    duration: 10_000,
+    action: {
+      label: t("presetActions.addToAgents"),
+      onClick: () => setSkillsToDeploy(skillIds),
+    },
+    ...(skillIds.length === 1 && {
+      cancel: {
+        label: t("install.toast.view"),
+        onClick: () => {
+          openSkillDetailById(skillIds[0]);
+          navigate("/my-skills");
+        },
+      },
+    }),
+  });
 
   const pruneMarketSearchCache = useCallback(() => {
     const now = Date.now();
@@ -153,17 +156,19 @@ export function InstallSkills() {
     }
   }, []);
 
-  const installedSourceRefs = useMemo(() => {
-    const set = new Set(gitMarketRefs(managedSkills));
+  /** The library's skill for each entry of the leaderboard that is installed. */
+  const installedBySourceRef = useMemo(() => {
+    const ids = new Map<string, string>();
     for (const skill of managedSkills) {
+      for (const ref of gitMarketRefs(skill)) ids.set(ref, skill.id);
       if (skill.source_type === "skillssh" && skill.source_ref) {
-        set.add(skill.source_ref.toLowerCase());
+        ids.set(skill.source_ref.toLowerCase(), skill.id);
       } else if (skill.source_type === "well-known" && skill.source_ref) {
         const site = skill.source_ref.match(SKILLS_SH_SITE_REF);
-        if (site) set.add(`${site[1]}/${site[2]}`.toLowerCase());
+        if (site) ids.set(`${site[1]}/${site[2]}`.toLowerCase(), skill.id);
       }
     }
-    return set;
+    return ids;
   }, [managedSkills]);
 
   const findInstalledByGitUrl = useCallback((url: string) => {
@@ -338,13 +343,7 @@ export function InstallSkills() {
     warnRejected(results, "post-install refresh");
     toast.success(t("install.toast.success", { name: installed.name }), {
       id: toastId,
-      action: {
-        label: t("install.toast.view"),
-        onClick: () => {
-          openSkillDetailById(installed.skill_id);
-          navigate("/my-skills");
-        },
-      },
+      ...nextSteps([installed.skill_id]),
     });
   };
 
@@ -403,31 +402,34 @@ export function InstallSkills() {
       const result: BatchImportResult = await api.batchImportFolder(
         selected as string
       );
+      // First: the notice offers the new skills, so the library has to have them.
+      await Promise.allSettled([refreshPresets(), refreshManagedSkills()]);
 
+      if (result.imported > 0) {
+        toast.success(
+          t("install.local.batchSuccess", {
+            imported: result.imported,
+            skipped: result.skipped,
+          }),
+          { id: toastId, ...nextSteps(result.skill_ids) }
+        );
+      } else if (result.errors.length === 0) {
+        toast.info(
+          t("install.local.batchAllSkipped", { skipped: result.skipped }),
+          { id: toastId }
+        );
+      }
       if (result.errors.length > 0) {
         const previewErrors = result.errors.slice(0, 3).join("; ");
         const remaining = result.errors.length - 3;
         const detail = remaining > 0 ? `${previewErrors}; +${remaining} more` : previewErrors;
         toast.error(
           `${t("install.local.batchErrors", { count: result.errors.length })}: ${detail}`,
-          { id: toastId }
-        );
-      } else if (result.imported === 0) {
-        toast.info(
-          t("install.local.batchAllSkipped", { skipped: result.skipped }),
-          { id: toastId }
-        );
-      } else {
-        toast.success(
-          t("install.local.batchSuccess", {
-            imported: result.imported,
-            skipped: result.skipped,
-          }),
-          { id: toastId }
+          // Next to what did get in, or in place of the progress.
+          result.imported > 0 ? undefined : { id: toastId }
         );
       }
 
-      await Promise.all([refreshPresets(), refreshManagedSkills()]);
       runScan();
     } catch (error: unknown) {
       const message = getErrorMessage(error, t("common.error"));
@@ -462,14 +464,11 @@ export function InstallSkills() {
           }
         }
       );
-      await api.installFromSkillssh(skill.source, skill.skill_id);
+      const installedId = await api.installFromSkillssh(skill.source, skill.skill_id);
       await Promise.all([refreshPresets(), refreshManagedSkills()]);
       toast.success(t("install.toast.success", { name: displayName }), {
         id: toastId,
-        action: {
-          label: t("install.toast.view"),
-          onClick: () => goToSkill(displayName),
-        },
+        ...nextSteps([installedId]),
       });
     } catch (error: unknown) {
       if (getErrorKind(error) === "cancelled") {
@@ -508,11 +507,12 @@ export function InstallSkills() {
       // Asked for again: the library may have changed during the download.
       const library = await api.getManagedSkills();
       const items = missingItems(preview.skills, library, source);
+      let installedIds: string[] = [];
       if (items.length > 0) {
         toast.loading(t("install.toast.installingAll", { count: items.length }), { id: toastId });
         checkout = null; // Installing removes it.
         try {
-          await api.confirmGitInstall(url, preview.temp_dir, items);
+          installedIds = await api.confirmGitInstall(url, preview.temp_dir, items);
         } finally {
           // Also after a failure: the skills before it are installed.
           await Promise.all([refreshPresets(), refreshManagedSkills()]);
@@ -525,9 +525,9 @@ export function InstallSkills() {
       setCompleteSources((prev) => ({ ...prev, [source]: skillsFromSource(library, source).length + items.length }));
       toast.success(
         items.length > 0
-          ? t("install.toast.successAll", { count: items.length })
+          ? t("install.toast.successMany", { count: items.length })
           : t("install.toast.nothingToInstall", { source }),
-        { id: toastId }
+        { id: toastId, ...(installedIds.length > 0 && nextSteps(installedIds)) }
       );
     } catch (error: unknown) {
       if (getErrorKind(error) === "cancelled") {
@@ -643,19 +643,26 @@ export function InstallSkills() {
     if (selected.length === 0) return;
     setGitConfirmLoading(true);
     try {
-      await api.confirmGitInstall(
+      const installedIds = await api.confirmGitInstall(
         repoUrl,
         gitPreview.temp_dir,
         selected.map((s) => ({ rel_path: s.rel_path, name: s.name }))
       );
       await Promise.all([refreshPresets(), refreshManagedSkills()]);
-      toast.success(t("install.toast.success", { name: selected.map((s) => s.name).join(", ") }));
+      toast.success(
+        selected.length === 1
+          ? t("install.toast.success", { name: selected[0].name })
+          : t("install.toast.successMany", { count: selected.length }),
+        nextSteps(installedIds)
+      );
       setGitUrl("");
       setGitPreview(null);
       setGitPreviewRepoUrl(null);
       setGitSelections([]);
     } catch (error: unknown) {
       toast.error(getErrorMessage(error, t("common.error")));
+      // The ones before the one that failed are in the library.
+      void refreshManagedSkills();
     } finally {
       setGitConfirmLoading(false);
     }
@@ -1204,7 +1211,7 @@ export function InstallSkills() {
                       const showSkillId = skill.skill_id.trim() !== displayName.trim();
                       const owner = skill.source.split("/")[0];
                       const sourceRef = `${skill.source}/${skill.skill_id}`;
-                      const isInstalled = installedSourceRefs.has(sourceRef.toLowerCase());
+                      const installedId = installedBySourceRef.get(sourceRef.toLowerCase());
 
                       return (
                       <div
@@ -1248,7 +1255,7 @@ export function InstallSkills() {
                             >
                               <ExternalLink className="h-3.5 w-3.5" />
                             </button>
-                            {isInstalled ? (
+                            {installedId ? (
                               <span
                                 className="rounded-md border border-emerald-500/20 bg-emerald-500/10 p-1 text-emerald-600 dark:text-emerald-400"
                                 title={t("install.installed")}
@@ -1280,14 +1287,14 @@ export function InstallSkills() {
                           </div>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-1">
+                        <div className="flex items-center gap-1">
                           <button
                             type="button"
                             onClick={() => setMarketSourceFilter(skill.source)}
                             disabled={marketSourceFilter === skill.source}
-                            title={t("install.onlyThisContributor")}
+                            title={`@${skill.source} · ${t("install.onlyThisContributor")}`}
                             className={cn(
-                              "rounded-full bg-accent-bg px-1.5 py-0.5 text-[13px] leading-4 font-medium text-accent-light transition-colors",
+                              "min-w-0 truncate rounded-full bg-accent-bg px-1.5 py-0.5 text-[13px] leading-4 font-medium text-accent-light transition-colors",
                               marketSourceFilter === skill.source
                                 ? "cursor-default opacity-90"
                                 : "hover:bg-accent-bg/80"
@@ -1296,7 +1303,7 @@ export function InstallSkills() {
                             @{skill.source}
                           </button>
                           {marketTab === "alltime" && skill.installs > 0 && (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-border-subtle bg-background px-1.5 py-0.5 text-[13px] leading-4 text-muted">
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border-subtle bg-background px-1.5 py-0.5 text-[13px] leading-4 text-muted">
                               <DownloadCloud className="h-3 w-3" />
                               {skill.installs >= 1_000_000
                                 ? `${(skill.installs / 1_000_000).toFixed(1)}M`
@@ -1305,11 +1312,17 @@ export function InstallSkills() {
                                   : skill.installs}
                             </span>
                           )}
-                          {isInstalled ? (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-1.5 py-0.5 text-[13px] leading-4 font-medium text-emerald-600 dark:text-emerald-400">
-                              <Check className="h-3 w-3" />
-                              {t("install.installed")}
-                            </span>
+                          {installedId ? (
+                            <button
+                              type="button"
+                              onClick={() => setSkillsToDeploy([installedId])}
+                              title={t("presetActions.addToAgents")}
+                              aria-label={t("presetActions.addToAgents")}
+                              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-border-subtle px-1.5 py-0.5 text-[13px] leading-4 font-medium text-secondary transition-colors hover:bg-surface-hover"
+                            >
+                              <Plus className="h-3 w-3" />
+                              {t("install.addToAgents.short")}
+                            </button>
                           ) : null}
                         </div>
                       </div>

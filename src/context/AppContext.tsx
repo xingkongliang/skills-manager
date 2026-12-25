@@ -7,6 +7,7 @@ import i18n from "../i18n";
 import { warnKeptCopies } from "../lib/keptCopies";
 import { singleFlight } from "../lib/singleFlight";
 import { applyTextSize } from "../lib/textScale";
+import { forgetSessionState, LIBRARY_FILTERS } from "../hooks/useSessionState";
 import { toast } from "sonner";
 
 interface HeldBack {
@@ -31,6 +32,9 @@ interface AppState {
   /** Skills a batch update left alone, while the user is going through them. */
   heldBack: HeldBack;
   setHeldBack: Dispatch<SetStateAction<HeldBack>>;
+  /** Installed skills the user is choosing agents for; empty is nobody asked. */
+  skillsToDeploy: string[];
+  setSkillsToDeploy: Dispatch<SetStateAction<string[]>>;
   refreshAppData: () => Promise<void>;
   refreshPresets: () => Promise<void>;
   refreshTools: () => Promise<void>;
@@ -66,6 +70,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [detailSkillId, setDetailSkillId] = useState<string | null>(null);
   const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null);
   const [heldBack, setHeldBack] = useState<HeldBack>({ ids: [], presetId: null });
+  const [skillsToDeploy, setSkillsToDeploy] = useState<string[]>([]);
   const skillUpdateCheckedRef = useRef(false);
   const appUpdateCheckedRef = useRef(false);
   const lastUpdateNotificationRef = useRef<string | null>(null);
@@ -159,6 +164,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const unlistenPromise = listen("tray-open-updates", () => {
       setDetailSkillId(null);
+      forgetSessionState(LIBRARY_FILTERS);
       if (!window.location.pathname.endsWith("/my-skills")) {
         window.history.pushState(null, "", "/my-skills");
         window.dispatchEvent(new PopStateEvent("popstate"));
@@ -202,6 +208,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const openLibrary = useCallback(() => {
     setDetailSkillId(null);
+    forgetSessionState(LIBRARY_FILTERS);
     if (!window.location.pathname.endsWith("/my-skills")) {
       window.history.pushState(null, "", "/my-skills");
       window.dispatchEvent(new PopStateEvent("popstate"));
@@ -418,6 +425,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         appUpdate,
         refreshAppUpdate,
         heldBack,
+        skillsToDeploy,
+        setSkillsToDeploy,
         setHeldBack,
         refreshAppData,
         refreshPresets,

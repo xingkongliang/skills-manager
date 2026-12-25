@@ -1575,7 +1575,7 @@ pub async fn install_from_skillssh(
     store: State<'_, Arc<SkillStore>>,
     cancel_registry: State<'_, Arc<InstallCancelRegistry>>,
     app_handle: tauri::AppHandle,
-) -> Result<(), AppError> {
+) -> Result<String, AppError> {
     let store = store.inner().clone();
     let proxy_url = store.proxy_url();
     let registry = cancel_registry.inner().clone();
@@ -1611,9 +1611,9 @@ pub async fn install_from_skillssh(
                 &cancel,
             );
             log_install_outcome(&store, "well-known", outcome.as_ref());
-            outcome?;
+            let (installed_id, _) = outcome?;
             emit_progress("done");
-            return Ok(());
+            return Ok(installed_id);
         }
 
         let outcome = (|| -> Result<(String, String), AppError> {
@@ -1677,10 +1677,10 @@ pub async fn install_from_skillssh(
         })();
 
         log_install_outcome(&store, "skillssh", outcome.as_ref());
-        outcome?;
+        let (installed_id, _) = outcome?;
 
         emit_progress("done");
-        Ok(())
+        Ok(installed_id)
     })
     .await?
 }
@@ -1833,28 +1833,29 @@ pub async fn confirm_git_install(
     temp_dir: String,
     items: Vec<SkillInstallItem>,
     store: State<'_, Arc<SkillStore>>,
-) -> Result<(), AppError> {
+) -> Result<Vec<String>, AppError> {
     let store = store.inner().clone();
     let proxy_url = store.proxy_url();
     tauri::async_runtime::spawn_blocking(move || {
         if well_known::is_site_ref(&repo_url) {
             let temp_path = validate_clone_temp_path(&temp_dir)?;
-            let result: Result<(), AppError> = (|| {
+            let result: Result<Vec<String>, AppError> = (|| {
                 if items.is_empty() {
-                    return Ok(());
+                    return Ok(vec![]);
                 }
                 let skill_dir = well_known::skill_dir_from_temp(&temp_path)
                     .map_err(|error| AppError::invalid_input(error.to_string()))?;
                 let all_dirs = collect_git_skill_dirs(&skill_dir);
                 let _lock = RepoLock::acquire_foreground("confirm website skill install")
                     .map_err(AppError::db)?;
+                let mut installed_ids = Vec::new();
                 for dir in &all_dirs {
                     let rel_key = skill_rel_key(&skill_dir, dir);
                     let item = match items.iter().find(|item| item.rel_path == rel_key) {
                         Some(item) => item,
                         None => continue,
                     };
-                    install_site_skill_dir(
+                    let (installed_id, _) = install_site_skill_dir(
                         &store,
                         &repo_url,
                         dir,
@@ -1863,17 +1864,18 @@ pub async fn confirm_git_install(
                         None,
                         None,
                     )?;
+                    installed_ids.push(installed_id);
                 }
-                Ok(())
+                Ok(installed_ids)
             })();
             well_known::cleanup_temp(&temp_path);
             return result;
         }
         let temp_path = validate_clone_temp_path(&temp_dir)?;
 
-        let result: Result<(), AppError> = (|| {
+        let result: Result<Vec<String>, AppError> = (|| {
             if items.is_empty() {
-                return Ok(());
+                return Ok(vec![]);
             }
 
             let parsed = git_fetcher::parse_git_source_resolved(&repo_url, proxy_url.as_deref());
@@ -1883,6 +1885,7 @@ pub async fn confirm_git_install(
             let _lock =
                 RepoLock::acquire_foreground("confirm git install").map_err(AppError::db)?;
 
+            let mut installed_ids = Vec::new();
             for dir in &all_dirs {
                 let rel_key = skill_rel_key(&skill_dir, dir);
                 let item = match items.iter().find(|i| i.rel_path == rel_key) {
@@ -1908,9 +1911,11 @@ pub async fn confirm_git_install(
                     remote_revision: Some(revision.clone()),
                     update_status: "up_to_date".to_string(),
                 };
-                store_installed_skill_unlocked(&store, &result, &metadata, None)?;
+                installed_ids.push(store_installed_skill_unlocked(
+                    &store, &result, &metadata, None,
+                )?);
             }
-            Ok(())
+            Ok(installed_ids)
         })();
 
         // Always clean up temp directory, regardless of success or failure.
@@ -4197,6 +4202,8 @@ pub async fn cancel_install(
 
 #[derive(Debug, Serialize)]
 pub struct BatchImportResult {
+    /// The skills that were imported.
+    pub skill_ids: Vec<String>,
     pub imported: usize,
     pub skipped: usize,
     pub errors: Vec<String>,
@@ -4229,6 +4236,7 @@ pub async fn batch_import_folder(
 
         if skill_dirs.is_empty() {
             return Ok(BatchImportResult {
+                skill_ids: vec![],
                 imported: 0,
                 skipped: 0,
                 errors: vec![],
@@ -4236,7 +4244,7 @@ pub async fn batch_import_folder(
         }
 
         let total = skill_dirs.len();
-        let mut imported = 0usize;
+        let mut skill_ids = Vec::new();
         let mut skipped = 0usize;
         let mut errors = Vec::new();
 
@@ -4281,13 +4289,14 @@ pub async fn batch_import_folder(
             })();
 
             match install_result {
-                Ok(_) => imported += 1,
+                Ok(skill_id) => skill_ids.push(skill_id),
                 Err(e) => errors.push(format!("{}: {}", name, e)),
             }
         }
 
         Ok(BatchImportResult {
-            imported,
+            imported: skill_ids.len(),
+            skill_ids,
             skipped,
             errors,
         })

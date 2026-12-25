@@ -7,6 +7,9 @@
 export const IS_MACOS = navigator.userAgent.includes("Mac");
 export const IS_WINDOWS = navigator.userAgent.includes("Windows");
 
+/** What to write before the letter of a shortcut. */
+export const MOD_KEY = IS_MACOS ? "⌘" : "Ctrl+";
+
 export type FileManagerPlatform = "finder" | "explorer" | "linux";
 
 /**

@@ -406,9 +406,7 @@
       "renameTag": "重新命名標籤",
       "deleteTag": "刪除標籤",
       "tagName": "標籤名稱",
-      "showAll": "展開全部 {{count}} 個",
       "showFewer": "收合",
-      "foldedSelected": "（其中 {{count}} 個已選）",
       "manageHint": "右鍵重新命名或刪除",
       "tagRenamed": "標籤已重新命名",
       "tagDeleted": "標籤已刪除",
@@ -499,7 +497,7 @@
     "cancel": "取消",
     "toast": {
       "installingAll": "正在安裝 {{count}} 個 Skill...",
-      "successAll": "已安裝 {{count}} 個 Skill",
+      "successMany": "已安裝 {{count}} 個 Skill",
       "nothingToInstall": "@{{source}} 的全部 Skill 都已安裝",
       "cloning": "正在複製倉庫...",
       "installing": "正在安裝 {{name}}...",

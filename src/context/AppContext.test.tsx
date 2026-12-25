@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mount, cleanup } from "../test-utils/mount";
 import type { ManagedSkill } from "../lib/tauri";
+import { LIBRARY_FILTERS, useSessionState } from "../hooks/useSessionState";
 import { AppProvider, useApp } from "./AppContext";
 
 const mocks = vi.hoisted(() => ({
@@ -156,4 +157,23 @@ it("opens the library on what an automatic update left alone", async () => {
   act(() => action.onClick());
   expect(node.querySelector("p")!.textContent).toBe("alpha");
   expect(window.location.pathname).toBe("/my-skills");
+});
+
+it("shows the library unfiltered from the tray, also when it is already open", async () => {
+  window.history.replaceState(null, "", "/my-skills");
+  const Library = () => {
+    const [search, setSearch] = useSessionState(`${LIBRARY_FILTERS}search`, "");
+    const [other, setOther] = useSessionState("filters:some-preset:search", "");
+    return <button onClick={() => { setSearch("a"); setOther("b"); }}>{`[${search}][${other}]`}</button>;
+  };
+  const node = mount(
+    <AppProvider>
+      <Library />
+    </AppProvider>
+  );
+  await advance(300);
+  act(() => node.querySelector("button")!.click());
+  expect(node.textContent).toBe("[a][b]");
+  act(() => mocks.listeners.get("tray-open-updates")!());
+  expect(node.textContent).toBe("[][b]");
 });
