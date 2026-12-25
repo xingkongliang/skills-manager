@@ -9,7 +9,7 @@ use app_lib::commands::{
 };
 use app_lib::core::{
     app_state, audit_log::AuditDraft, central_repo, error::AppError, git_backup, git_fetcher,
-    installer, merge, path_guard, repo_lock::RepoLock, scenario_service, skill_metadata,
+    installer, merge, path_guard, repo_lock::RepoLock, scanner, scenario_service, skill_metadata,
     skill_store::SkillStore, skillssh_api, sync_engine, sync_metadata, tool_adapters, tool_service,
     well_known,
 };
@@ -149,10 +149,13 @@ enum SkillsCommand {
     ///
     /// `deployed_to` is checked on disk: a copy deleted by hand, or left in a
     /// folder the agent no longer reads, is not listed. `enabled` is a legacy
-    /// field and says nothing about deployment. A whole library is a lot of
-    /// text, mostly descriptions: filter it, or pick the fields you need.
+    /// field and says nothing about deployment. `children` names the skills
+    /// nested inside a bundle's folder, and is absent when there are none; they
+    /// are not library skills, so other commands take the bundle's name. A whole
+    /// library is a lot of text, mostly descriptions: filter it, or pick the
+    /// fields you need.
     List {
-        /// Match in name or description
+        /// Match in name, description or `children`
         #[arg(long)]
         query: Option<String>,
         /// Repeat to require several
@@ -793,6 +796,10 @@ struct SkillSummary {
     preset_ids: Vec<String>,
     presets: Vec<String>,
     deployed_to: Vec<String>,
+    /// Skills nested inside this one's folder. They belong to the bundle and
+    /// are not library entries of their own.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    children: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1460,6 +1467,7 @@ fn list_skills(store: &SkillStore) -> anyhow::Result<Vec<SkillSummary>> {
             .collect();
         deployed_to.sort();
         deployed_to.dedup();
+        let children = bundle_children(Path::new(&skill.central_path));
         items.push(SkillSummary {
             id: skill.id.clone(),
             name: skill.name.clone(),
@@ -1472,6 +1480,7 @@ fn list_skills(store: &SkillStore) -> anyhow::Result<Vec<SkillSummary>> {
             preset_ids,
             presets: preset_names,
             deployed_to,
+            children,
         });
     }
     Ok(items)
@@ -1522,6 +1531,10 @@ fn list_skills_filtered(
                         .unwrap_or_default()
                         .to_lowercase()
                         .contains(needle)
+                    || skill
+                        .children
+                        .iter()
+                        .any(|child| child.to_lowercase().contains(needle))
             })
         })
         .filter(|skill| wanted_tags.iter().all(|tag| skill.tags.contains(tag)))
@@ -2118,6 +2131,33 @@ fn collect_files(root: &Path) -> anyhow::Result<Vec<String>> {
     collect_files_inner(root, root, &mut out)?;
     out.sort();
     Ok(out)
+}
+
+/// Names of the skills nested inside a skill's folder, sorted. Empty for an
+/// ordinary skill. Links are not followed: one can lead back to the bundle, or
+/// into the rest of the library.
+fn bundle_children(root: &Path) -> Vec<String> {
+    let mut names: Vec<String> = walkdir::WalkDir::new(root)
+        .min_depth(1)
+        .into_iter()
+        .filter_entry(|entry| {
+            entry.file_type().is_dir()
+                && !scanner::RECURSIVE_SCAN_SKIP_DIRS
+                    .iter()
+                    .any(|skip| entry.file_name() == *skip)
+        })
+        .flatten()
+        .filter(|entry| skill_metadata::is_valid_skill_dir(entry.path()))
+        .map(|entry| {
+            skill_metadata::parse_skill_md(entry.path())
+                .name
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| entry.file_name().to_string_lossy().into_owned())
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 fn collect_files_inner(root: &Path, current: &Path, out: &mut Vec<String>) -> anyhow::Result<()> {
@@ -4973,6 +5013,24 @@ mod tests {
     }
 
     #[test]
+    fn a_search_for_a_nested_skill_finds_its_bundle() {
+        let tmp = tempdir().unwrap();
+        let (store, _) = sync_mode_fixture(tmp.path(), "copy");
+        let nested = tmp.path().join("central/demo/parts/tokens");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("SKILL.md"), "---\nname: design:tokens\n---\n").unwrap();
+        let search = |query| {
+            list_skills_filtered(&store, Some(query), &[], None, None, false, false, None).unwrap()
+        };
+
+        let found = search("Design:Tokens");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "demo");
+        assert_eq!(found[0].children, ["design:tokens"]);
+        assert!(search("no-such-skill").is_empty());
+    }
+
+    #[test]
     fn an_unknown_agent_error_names_the_installed_ones() {
         let tmp = tempdir().unwrap();
         let (store, _) = sync_mode_fixture(tmp.path(), "copy");
@@ -6937,5 +6995,41 @@ mod project_tests {
         let again = deploy_to_project(&fx.store, &repo, &["demo".into()], None, &["test_agent".into()], false).unwrap();
         assert_eq!(again.targets[0].result, "already_deployed");
         assert_eq!(again.changed_pairs, 0);
+    }
+
+    #[test]
+    fn bundle_children_lists_nested_skills_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("ckw-design");
+        fs::create_dir_all(root.join("design-system")).unwrap();
+        fs::create_dir_all(root.join("nested/deep")).unwrap();
+        fs::write(root.join("SKILL.md"), "---\nname: ckw-design\ndescription: entry\n---\n# entry\n")
+            .unwrap();
+        fs::write(
+            root.join("design-system/SKILL.md"),
+            "---\nname: design-system\ndescription: sys\n---\n",
+        )
+        .unwrap();
+        fs::write(root.join("nested/deep/skill.md"), "no frontmatter here").unwrap();
+        fs::write(root.join("README.md"), "not a skill").unwrap();
+        // A dependency's own skill is not part of the bundle.
+        fs::create_dir_all(root.join("node_modules/dep")).unwrap();
+        fs::write(root.join("node_modules/dep/SKILL.md"), "---\nname: dep\n---\n").unwrap();
+        // Neither is what a link leads to: here the bundle itself and its
+        // neighbours.
+        let other = dir.path().join("other");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("SKILL.md"), "---\nname: other\n---\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("..", root.join("up")).unwrap();
+
+        let children = bundle_children(&root);
+        assert_eq!(children, vec!["deep".to_string(), "design-system".to_string()]);
+
+        // A plain single skill folder has no children.
+        let plain = dir.path().join("plain");
+        fs::create_dir_all(&plain).unwrap();
+        fs::write(plain.join("SKILL.md"), "---\nname: plain\n---\n").unwrap();
+        assert!(bundle_children(&plain).is_empty());
     }
 }
