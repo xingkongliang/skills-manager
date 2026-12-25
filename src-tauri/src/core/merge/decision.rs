@@ -270,7 +270,7 @@ fn merge_components(b: &SkillObj, o: &SkillObj, t: &SkillObj) -> ComponentOutcom
 
     let content = pick(&b.content, &o.content, &t.content);
     let path = pick(&b.meta.path, &o.meta.path, &t.meta.path);
-    // attrs are one component: enabled + tags + source move together.
+    // attrs are one component: name + enabled + tags + source move together.
     let attrs_changed_o = !attrs_eq(&b.meta, &o.meta);
     let attrs_changed_t = !attrs_eq(&b.meta, &t.meta);
     let attrs: Option<(&SkillMetaFile, bool)> = match (attrs_changed_o, attrs_changed_t) {
@@ -292,6 +292,7 @@ fn merge_components(b: &SkillObj, o: &SkillObj, t: &SkillObj) -> ComponentOutcom
             let meta = SkillMetaFile {
                 schema_version: attrs_src.schema_version,
                 skill_id: o.meta.skill_id.clone(),
+                name: attrs_src.name.clone(),
                 path: path.clone(),
                 path_key: path_key(path),
                 enabled: attrs_src.enabled,
@@ -501,6 +502,7 @@ mod tests {
             meta: SkillMetaFile {
                 schema_version: 1,
                 skill_id: id.to_string(),
+                name: None,
                 path: path.to_string(),
                 path_key: path_key(path),
                 enabled,
@@ -612,6 +614,22 @@ mod tests {
         assert_eq!(s.meta.path_key, path_key("new-name"));
         assert!(plan.new_conflicts.is_empty());
         assert_eq!(plan.updated_from_theirs, vec!["s"]);
+    }
+
+    #[test]
+    fn installed_name_merges_with_content_changes() {
+        let original = skill("s", "p", 1, true, &[]);
+        let mut named = original.clone();
+        named.meta.name = Some("my-custom-name".to_string());
+        let edited = skill("s", "p", 2, true, &[]);
+        let base = snap(vec![original]);
+        // A legacy device edits content while the other upgrades metadata.
+        for (ours, theirs) in [(edited.clone(), named.clone()), (named, edited)] {
+            let plan = decide_simple(&base, &snap(vec![ours]), &snap(vec![theirs]));
+            assert!(plan.new_conflicts.is_empty());
+            assert_eq!(plan.skills["s"].content, Some(oid(2)));
+            assert_eq!(plan.skills["s"].meta.name.as_deref(), Some("my-custom-name"));
+        }
     }
 
     #[test]

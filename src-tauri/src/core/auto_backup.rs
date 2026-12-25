@@ -222,13 +222,15 @@ pub(crate) fn run_round_blocking(store: &SkillStore) -> Outcome {
     if git_backup::ensure_no_interrupted_git_operation(&skills_dir).is_err() {
         return Outcome::Skipped("interrupted git operation");
     }
-
-    // See the true remote state (3d-γ): rounds are debounced, so one quiet
-    // fetch per round is cheap; offline it just leaves the refs stale.
+    // Fetch under the lock: a lockless fetch into this directory races
+    // clone/reclone, which replace the directory outright. The killable
+    // runner (300s deadline) bounds the hang, and the off-lock
+    // `ls-remote` batch checks in `commands/skills.rs` Phase A already keep
+    // "check all" off the shared lock, so the status read below sees the
+    // true remote state.
     if let Err(e) = git_backup::fetch_remote(&skills_dir) {
         log::debug!("auto backup: fetch failed (continuing offline): {e:#}");
     }
-
     let status = match git_backup::get_status(&skills_dir) {
         Ok(status) => status,
         Err(e) => return Outcome::Failed(format!("{e:#}")),
@@ -253,12 +255,21 @@ pub(crate) fn run_round_blocking(store: &SkillStore) -> Outcome {
 
     let mut committed = false;
     match git_backup::has_uncommitted_changes(&skills_dir) {
-        Ok(true) => {
-            if let Err(e) = git_backup::commit_all_unlocked(&skills_dir, AUTO_COMMIT_MESSAGE) {
-                return Outcome::Failed(format!("{e:#}"));
-            }
-            committed = true;
-        }
+        Ok(true) => match git_backup::commit_all_unlocked(&skills_dir, AUTO_COMMIT_MESSAGE) {
+            Ok(()) => committed = true,
+            // With `core.autocrlf=true` (Git for Windows' default) a checkout
+            // leaves metadata in CRLF and the projection above rewrites it in
+            // LF: status reports it modified until `git add` normalizes it back
+            // and finds nothing to commit. Same case as the pre-merge step in
+            // `merge::apply` (#681). A clean tree after staging is not a failure.
+            Err(e) => match git_backup::has_uncommitted_changes(&skills_dir) {
+                Ok(false) => {
+                    log::info!("auto backup: changes were line endings only; nothing to commit")
+                }
+                Ok(true) => return Outcome::Failed(format!("{e:#}")),
+                Err(e) => return Outcome::Failed(format!("{e:#}")),
+            },
+        },
         Ok(false) => {}
         Err(e) => return Outcome::Failed(format!("{e:#}")),
     }
@@ -477,6 +488,31 @@ mod tests {
         assert_eq!(run_round_blocking(&env.store), Outcome::UpToDate);
     }
 
+    /// Git for Windows defaults to `core.autocrlf=true`, so a checkout writes the
+    /// metadata files in CRLF. The round's projection rewrites them in LF; status
+    /// reports them modified, `git add` normalizes them back and the commit finds
+    /// nothing to commit. That must not fail the round (#681 fixed the same case
+    /// in the pre-merge step).
+    #[test]
+    fn line_ending_only_changes_do_not_fail_the_round() {
+        let env = test_env();
+        // First round puts the metadata files under version control.
+        assert_eq!(run_round_blocking(&env.store), Outcome::BackedUp);
+
+        // Check the tree out again the way Git for Windows would.
+        git(&env.skills_dir, &["config", "core.autocrlf", "true"]);
+        git(&env.skills_dir, &["rm", "-r", "-q", "--cached", "."]);
+        git(&env.skills_dir, &["reset", "-q", "--hard"]);
+        let schema = std::fs::read(env.skills_dir.join(".skills-manager/schema.json")).unwrap();
+        assert!(
+            schema.windows(2).any(|w| w == b"\r\n"),
+            "metadata is checked out in CRLF"
+        );
+
+        assert_eq!(run_round_blocking(&env.store), Outcome::UpToDate);
+        assert_eq!(env.store.get_setting(SETTING_LAST_ERROR).unwrap(), None);
+    }
+
     #[test]
     fn a_reftable_repo_fails_the_round_visibly_instead_of_skipping() {
         let env = test_env();
@@ -581,6 +617,7 @@ mod tests {
             let meta = crate::core::sync_metadata::SkillMetaFile {
                 schema_version: 1,
                 skill_id: "skill-1".to_string(),
+                name: None,
                 path: "alpha".to_string(),
                 path_key: "alpha".to_string(),
                 enabled: true,

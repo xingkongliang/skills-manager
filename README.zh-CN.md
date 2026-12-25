@@ -13,13 +13,21 @@
 </p>
 
 <p align="center">
-  🎬 <a href="https://www.bilibili.com/video/BV1845F6REUu/">视频介绍（Bilibili）</a>
+  🎬 <a href="https://www.bilibili.com/video/BV1cdpc6PExG/">1.5 分钟介绍（Bilibili）</a>
   &nbsp;·&nbsp;
-  <a href="https://www.youtube.com/watch?v=wfbCrfNASVU">Video intro (YouTube)</a>
+  <a href="https://www.bilibili.com/video/BV1845F6REUu/">完整功能演示（9 分钟）</a>
+  &nbsp;·&nbsp;
+  <a href="https://www.youtube.com/watch?v=DJ9RIX8nbow">Video intro (YouTube)</a>
 </p>
 
 <p align="center">
   <a href="./README.md">English</a>
+  &nbsp;·&nbsp;
+  作者 Jay.TL：<a href="https://space.bilibili.com/234125543">B 站</a>
+  &nbsp;·&nbsp;
+  <a href="#关注作者">公众号「Jay.TL」</a>
+  &nbsp;·&nbsp;
+  <a href="https://x.com/JayTL00">X @JayTL00</a>
 </p>
 
 <p align="center">
@@ -93,6 +101,13 @@ brew install --cask skills-manager
 
 从 [最新 Release](https://github.com/xingkongliang/skills-manager/releases/latest) 下载对应平台的安装包：Windows 为 `.exe` 或 `.msi`，Linux 为 `.AppImage`、`.deb` 或 `.rpm`（提供 x64 和 arm64）。
 
+Windows 也可以用 [Scoop](https://scoop.sh) 安装：
+
+```powershell
+scoop bucket add extras
+scoop install extras/skills-manager
+```
+
 所有安装包都自带 CLI，位置见 [二进制放在哪](#二进制放在哪)。
 
 ## 快速上手
@@ -143,9 +158,9 @@ npx skills add xingkongliang/skills-manager
 
 ## 支持的工具
 
-开箱支持 54 个 Agent，包括：
+开箱支持 56 个 Agent，包括：
 
-Claude Code · Codex · Cursor · GitHub Copilot · Gemini CLI · GitLab Duo · OpenCode · OpenClaw · Hermes Agent · OpenHands · Cline · Goose · Windsurf · Continue · Grok · Antigravity · Qwen Code · ZCode · Crush · Kilo Code · Roo Code · Amp · Kiro CLI · Droid · TRAE IDE · Warp · Qoder · CodeBuddy
+Claude Code · Codex · Cursor · GitHub Copilot · Gemini CLI · GitLab Duo · OpenCode · OpenClaw · Hermes Agent · OpenHands · Cline · Goose · Windsurf · Continue · Grok · Antigravity · Qwen Code · ZCode · Crush · Kilo Code · Roo Code · Amp · Kiro CLI · Droid · TRAE IDE · Warp · Qoder · CodeBuddy · MiniMax Code
 
 **设置**页会列出全部，并优先展示在你机器上检测到的那些。你也可以在那里添加自定义工具，以相同方式管理其 Skills。
 
@@ -268,6 +283,16 @@ npm run cli:build
   <a href="https://github.com/xingkongliang/star-history-svg">
     <img src="assets/star-history.svg" width="800" alt="xingkongliang/skills-manager 的 Star History 图" />
   </a>
+</p>
+
+## 关注作者
+
+<p align="center">
+  <img src="assets/wechat-oa-qrcode.jpg" width="180" alt="公众号「Jay.TL」二维码" />
+  <br />
+  微信扫码关注公众号「Jay.TL」
+  <br />
+  分享 AI 工具与 Agent 实测、独立开发复盘与真实踩坑记录。
 </p>
 
 ## License

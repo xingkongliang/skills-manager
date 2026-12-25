@@ -29,6 +29,7 @@ import {
   ChevronDown,
   ChevronRight,
   GripVertical,
+  Sparkles,
 } from "lucide-react";
 import {
   DndContext,
@@ -47,6 +48,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { listen } from "@tauri-apps/api/event";
 import { writeText as clipboardWriteText } from "@tauri-apps/plugin-clipboard-manager";
@@ -57,14 +59,15 @@ import { cn, compactHomePath } from "../utils";
 import { useApp } from "../context/AppContext";
 import { useThemeContext } from "../context/ThemeContext";
 import { AgentIcon } from "../components/AgentIcon";
+import { AgentIconPicker } from "../components/AgentIconPicker";
 import { ToggleSwitch } from "../components/ToggleSwitch";
+import { WhatsNewDialog } from "../components/WhatsNewDialog";
+import { loadChangelog, selectWhatsNew, type ChangelogEntry } from "../lib/changelog";
 import * as api from "../lib/tauri";
 import { applyTextSize } from "../lib/textScale";
 import { getErrorMessage } from "../lib/error";
+import { IS_MACOS, IS_WINDOWS } from "../lib/platform";
 import type { Theme } from "../hooks/useTheme";
-
-const IS_WINDOWS = navigator.userAgent.includes("Windows");
-const IS_MACOS = navigator.userAgent.includes("Mac");
 
 /** Platforms whose updater artifact can replace the running install.
  *
@@ -104,7 +107,7 @@ function SortableAgentCard({ agentKey, dragLabel, children }: SortableAgentCardP
       ref={setActivatorNodeRef}
       {...listeners}
       onClick={(e) => e.stopPropagation()}
-      className="mt-0.5 flex shrink-0 cursor-grab items-center justify-center rounded text-faint outline-none transition-colors hover:text-muted active:cursor-grabbing"
+      className="mt-0.5 flex shrink-0 cursor-grab items-center justify-center rounded-md text-faint outline-none transition-colors hover:text-muted active:cursor-grabbing"
       title={dragLabel}
       aria-label={dragLabel}
     >
@@ -151,10 +154,11 @@ function AgentGroupDnd({ items, sensors, dragLabel, onDragEnd, renderAgentCard }
 export function Settings() {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
-  const { tools, refreshTools, openHelp, appUpdate, refreshAppUpdate } = useApp();
+  const { tools, refreshTools, refreshManagedSkills, openHelp, appUpdate, refreshAppUpdate } = useApp();
   const [togglingTools, setTogglingTools] = useState<Set<string>>(new Set());
   const { theme, setTheme } = useThemeContext();
   const [syncMode, setSyncMode] = useState("symlink");
+  const [savingSyncMode, setSavingSyncMode] = useState(false);
   const [closeAction, setCloseAction] = useState("");
   const [showTrayIcon, setShowTrayIcon] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -172,6 +176,10 @@ export function Settings() {
   const [savingCentralRepoPath, setSavingCentralRepoPath] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installing, setInstalling] = useState(false);
+  const [appVersion, setAppVersion] = useState("");
+  // This version's "What's new"; empty hides the entry point.
+  const [currentRelease, setCurrentRelease] = useState<ChangelogEntry[]>([]);
+  const [whatsNewOpen, setWhatsNewOpen] = useState(false);
   const [gitRemoteInput, setGitRemoteInput] = useState("");
   const [gitRemoteSaving, setGitRemoteSaving] = useState(false);
   const [gitRemoteDisconnecting, setGitRemoteDisconnecting] = useState(false);
@@ -195,7 +203,9 @@ export function Settings() {
   const [customName, setCustomName] = useState("");
   const [customPath, setCustomPath] = useState("");
   const [customProjectPath, setCustomProjectPath] = useState("");
+  const [customIcon, setCustomIcon] = useState<string | null>(null);
   const [addingCustom, setAddingCustom] = useState(false);
+  const [editingIconFor, setEditingIconFor] = useState<string | null>(null);
   const [showMoreAgents, setShowMoreAgents] = useState(false);
 
   const GITHUB_URL = "https://github.com/xingkongliang/skills-manager";
@@ -289,17 +299,40 @@ export function Settings() {
     const trimKey = generateCustomAgentKey(trimName);
     setAddingCustom(true);
     try {
-      await api.addCustomTool(trimKey, trimName, trimPath, trimProjectPath || undefined);
+      await api.addCustomTool(trimKey, trimName, trimPath, trimProjectPath || undefined, customIcon);
       await refreshTools();
       toast.success(t("settings.customAgentAdded"));
       setShowAddCustom(false);
       setCustomName("");
       setCustomPath("");
       setCustomProjectPath("");
+      setCustomIcon(null);
     } catch (e) {
       toast.error(String(e));
     } finally {
       setAddingCustom(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!editingIconFor) return;
+    const handlePointer = (e: MouseEvent) => {
+      if (!(e.target as HTMLElement).closest("[data-icon-picker-root]")) {
+        setEditingIconFor(null);
+      }
+    };
+    document.addEventListener("mousedown", handlePointer);
+    return () => document.removeEventListener("mousedown", handlePointer);
+  }, [editingIconFor]);
+
+  const handleChangeAgentIcon = async (key: string, icon: string | null) => {
+    try {
+      await api.setCustomToolIcon(key, icon);
+      await refreshTools();
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setEditingIconFor(null);
     }
   };
 
@@ -318,7 +351,21 @@ export function Settings() {
   useEffect(() => {
     api.checkLastPanic().then(setLastPanic).catch(() => {});
     api.getCentralRepoWarnings().then(setRepoWarnings).catch(() => {});
+    getVersion().then(setAppVersion).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (!appVersion) return;
+    let cancelled = false;
+    loadChangelog(i18n.language)
+      .then((entries) => {
+        if (!cancelled) setCurrentRelease(selectWhatsNew(entries, appVersion, null));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [appVersion, i18n.language]);
 
   useEffect(() => {
     api.getSettings("sync_mode").then((v) => { if (v) setSyncMode(v); });
@@ -393,8 +440,19 @@ export function Settings() {
   };
 
   const handleSyncModeChange = async (mode: string) => {
+    if (savingSyncMode) return;
     setSyncMode(mode);
-    await api.setSettings("sync_mode", mode);
+    setSavingSyncMode(true);
+    try {
+      // Saving the mode also converts the deployments made in the old mode
+      // (#654), so a failure here names what is still on the old mode.
+      await api.setSettings("sync_mode", mode);
+    } catch (e) {
+      toast.error(getErrorMessage(e, t("common.error")));
+    } finally {
+      setSavingSyncMode(false);
+      await refreshManagedSkills();
+    }
   };
 
   const handleCloseActionChange = async (action: string) => {
@@ -489,10 +547,27 @@ export function Settings() {
       toast.success(t("settings.repoPathSaved"));
       if (pending) toast.info(t("settings.repoPathRestartNotice"));
     } catch (error) {
-      toast.error(String(error));
+      toast.error(centralRepoPathError(error));
     } finally {
       setSavingCentralRepoPath(false);
     }
+  };
+
+  // The backend refuses a move the next launch could not make as
+  // "<CODE>: <folder>" (`central_repo.rs`). Match the code exactly: the folder
+  // name itself may contain either code.
+  const centralRepoPathError = (error: unknown) => {
+    const message = getErrorMessage(error, t("common.error"));
+    const separator = message.indexOf(": ");
+    const code = separator === -1 ? "" : message.slice(0, separator);
+    const path = compactHomePath(message.slice(separator + 2));
+    if (code === "REPO_TARGET_NOT_EMPTY") {
+      return t("settings.repoPathTargetNotEmpty", { path });
+    }
+    if (code === "REPO_TARGET_INSIDE_LIBRARY") {
+      return t("settings.repoPathTargetInsideLibrary", { path });
+    }
+    return message;
   };
 
   const handleResetCentralRepoPath = async () => {
@@ -507,7 +582,7 @@ export function Settings() {
       toast.success(t("settings.repoPathReset"));
       if (pending) toast.info(t("settings.repoPathRestartNotice"));
     } catch (error) {
-      toast.error(String(error));
+      toast.error(centralRepoPathError(error));
     } finally {
       setSavingCentralRepoPath(false);
     }
@@ -840,11 +915,39 @@ export function Settings() {
     >
       <div className="flex items-start gap-2.5">
         {dragHandle}
-        <AgentIcon
-          agentKey={agent.key}
-          displayName={agent.display_name}
-          className="mt-px h-6 w-6 shrink-0 rounded-md"
-        />
+        {agent.is_custom ? (
+          <div className="relative mt-px shrink-0" data-icon-picker-root>
+            <button
+              type="button"
+              onClick={() =>
+                setEditingIconFor((current) => (current === agent.key ? null : agent.key))
+              }
+              title={t("settings.changeAgentIcon")}
+              className="outline-none"
+            >
+              <AgentIcon
+                agentKey={agent.key}
+                iconOverride={agent.icon}
+                displayName={agent.display_name}
+                className="h-6 w-6 rounded-md ring-offset-1 hover:ring-2 hover:ring-accent"
+              />
+            </button>
+            {editingIconFor === agent.key && (
+              <div className="absolute left-0 top-full z-10 mt-1 w-56 rounded-lg border border-border bg-surface p-1.5 shadow-lg">
+                <AgentIconPicker
+                  value={agent.icon}
+                  onChange={(icon) => void handleChangeAgentIcon(agent.key, icon)}
+                />
+              </div>
+            )}
+          </div>
+        ) : (
+          <AgentIcon
+            agentKey={agent.key}
+            displayName={agent.display_name}
+            className="mt-px h-6 w-6 shrink-0 rounded-md"
+          />
+        )}
 
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
@@ -858,7 +961,7 @@ export function Settings() {
             </h3>
             {/* Enabled/disabled is carried by the switch; only "not installed" adds info. */}
             {!agent.installed && (
-              <span className="shrink-0 rounded-full bg-surface-hover px-2 py-0.5 text-[10px] font-medium text-muted">
+              <span className="shrink-0 rounded-full bg-surface-hover px-2 py-0.5 text-[11px] font-medium text-muted">
                 {t("settings.notInstalled")}
               </span>
             )}
@@ -866,17 +969,17 @@ export function Settings() {
 
           <div className="mt-0.5 flex flex-wrap items-center gap-1">
             {agent.is_custom && (
-              <span className="rounded-full bg-sky-500/10 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
+              <span className="rounded-full bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300">
                 {t("settings.customAgent")}
               </span>
             )}
             {agent.is_custom && agent.project_relative_skills_dir && (
-              <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+              <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
                 {t("settings.projectAgentSupported")}
               </span>
             )}
             {agent.has_path_override && !agent.is_custom && (
-              <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+              <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
                 {t("settings.pathOverridden")}
               </span>
             )}
@@ -917,7 +1020,7 @@ export function Settings() {
               type="text"
               value={editingPathValue}
               onChange={(e) => setEditingPathValue(e.target.value)}
-              className="h-7 min-w-0 flex-1 rounded border border-border-subtle bg-background px-1.5 text-[12px] font-mono text-secondary outline-none focus:border-accent"
+              className="h-7 min-w-0 flex-1 rounded-lg border border-border-subtle bg-background px-1.5 text-[12px] font-mono text-secondary outline-none focus:border-accent"
               autoFocus
               onKeyDown={(e) => {
                 if (e.key === "Enter") handleSavePath();
@@ -933,7 +1036,7 @@ export function Settings() {
             </button>
             <button
               onClick={handleSavePath}
-              className="shrink-0 p-1 text-emerald-500 hover:text-emerald-400 outline-none"
+              className="shrink-0 p-1 text-emerald-500 hover:text-emerald-600 dark:hover:text-emerald-400 outline-none"
             >
               <Check className="h-3 w-3" />
             </button>
@@ -982,7 +1085,7 @@ export function Settings() {
                 value={editingProjectPathValue}
                 onChange={(e) => setEditingProjectPathValue(e.target.value)}
                 placeholder={t("settings.projectSkillsPathPlaceholder")}
-                className="h-7 min-w-0 flex-1 rounded border border-border-subtle bg-background px-1.5 text-[12px] font-mono text-secondary outline-none focus:border-accent"
+                className="h-7 min-w-0 flex-1 rounded-lg border border-border-subtle bg-background px-1.5 text-[12px] font-mono text-secondary outline-none focus:border-accent"
                 autoFocus
                 onKeyDown={(e) => {
                   if (e.key === "Enter") handleSaveProjectPath();
@@ -991,7 +1094,7 @@ export function Settings() {
               />
               <button
                 onClick={handleSaveProjectPath}
-                className="shrink-0 p-1 text-emerald-500 hover:text-emerald-400 outline-none"
+                className="shrink-0 p-1 text-emerald-500 hover:text-emerald-600 dark:hover:text-emerald-400 outline-none"
               >
                 <Check className="h-3 w-3" />
               </button>
@@ -1156,6 +1259,12 @@ export function Settings() {
                   {t("settings.projectSkillsPathDesc")}
                 </p>
               </div>
+              <AgentIconPicker
+                value={customIcon}
+                onChange={setCustomIcon}
+                label={t("settings.agentIcon")}
+                noneLabel={t("settings.noIcon")}
+              />
               <div className="flex justify-end">
                 <button
                   onClick={handleAddCustomAgent}
@@ -1352,6 +1461,17 @@ export function Settings() {
                   t("settings.repoPathDefaultHint")
                 )}
               </div>
+              {/* Why this session is not on the configured path, next to it. */}
+              {repoWarnings.length > 0 && (
+                <div className="flex w-full items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700 dark:text-amber-300" />
+                  <div className="min-w-0 flex-1 space-y-1 text-[13px] text-amber-800 dark:text-amber-300">
+                    {repoWarnings.map((code) => (
+                      <p key={code}>{t(`settings.repoWarning_${code}`)}</p>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Sync mode */}
@@ -1363,6 +1483,7 @@ export function Settings() {
               <div className="app-segmented flex-wrap bg-background">
                 <button
                   onClick={() => handleSyncModeChange("symlink")}
+                  disabled={savingSyncMode}
                   className={cn(
                     segmentedButtonClass,
                     syncMode === "symlink" ? "bg-surface-active text-secondary" : "text-muted hover:text-tertiary"
@@ -1372,6 +1493,7 @@ export function Settings() {
                 </button>
                 <button
                   onClick={() => handleSyncModeChange("copy")}
+                  disabled={savingSyncMode}
                   className={cn(
                     segmentedButtonClass,
                     syncMode === "copy" ? "bg-surface-active text-secondary" : "text-muted hover:text-tertiary"
@@ -1443,25 +1565,27 @@ export function Settings() {
               <div className="min-w-0 flex-1">
                 <h3 className="text-[14px] font-semibold text-primary">{t("settings.language")}</h3>
               </div>
-              <div className="app-segmented flex-wrap bg-background">
-                {([
-                  { value: "zh", label: "简体中文" },
-                  { value: "zh-TW", label: "繁體中文" },
-                  { value: "en", label: "English" },
-                ] as const).map((opt) => (
-                  <button
-                    key={opt.value}
-                    onClick={() => handleLanguageChange(opt.value)}
-                    className={cn(
-                      segmentedButtonClass,
-                      i18n.language === opt.value
-                        ? "bg-surface-active text-secondary"
-                        : "text-muted hover:text-tertiary"
-                    )}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+              {/* More languages than a segmented control holds, so a select. */}
+              <div className="relative">
+                <select
+                  value={i18n.language}
+                  onChange={(e) => handleLanguageChange(e.target.value)}
+                  aria-label={t("settings.language")}
+                  className="app-input h-[34px] cursor-pointer appearance-none bg-background pr-8 dark:[color-scheme:dark]"
+                >
+                  {[
+                    { value: "zh", label: "简体中文" },
+                    { value: "zh-TW", label: "繁體中文" },
+                    { value: "en", label: "English" },
+                    { value: "es", label: "Español" },
+                    { value: "ko", label: "한국어" },
+                  ].map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
               </div>
             </div>
 
@@ -1715,16 +1839,6 @@ export function Settings() {
 
         {/* About */}
         <section className="space-y-2">
-          {repoWarnings.length > 0 && (
-            <div className="app-panel flex flex-wrap items-start gap-2 p-3 border border-amber-500/40 bg-amber-500/10">
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700 dark:text-amber-300" />
-              <div className="min-w-0 flex-1 space-y-1 text-[13px] text-amber-800 dark:text-amber-300">
-                {repoWarnings.map((code) => (
-                  <p key={code}>{t(`settings.repoWarning_${code}`)}</p>
-                ))}
-              </div>
-            </div>
-          )}
           {lastPanic && (
             <div className="app-panel flex flex-wrap items-center justify-between gap-2 p-3 border border-red-500/40 bg-red-500/10">
               <div className="flex min-w-0 items-center gap-2 text-[13px] text-red-700 dark:text-red-300">
@@ -1761,7 +1875,9 @@ export function Settings() {
                 <Settings2 className="w-4 h-4 text-accent" />
               </div>
               <div>
-                <h3 className="text-[13px] font-semibold text-primary">{t("settings.version")}</h3>
+                <h3 className="text-[13px] font-semibold text-primary">
+                  {t("settings.version", { version: appVersion }).trim()}
+                </h3>
                 <p className="text-muted text-[13px]">
                   {t("settings.tagline")}
                   {appUpdate?.has_update && (
@@ -1828,6 +1944,15 @@ export function Settings() {
               >
                 <BookOpen className="w-3 h-3" /> {t("settings.help")}
               </button>
+              {currentRelease.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setWhatsNewOpen(true)}
+                  className={`${actionButtonClass} bg-surface-hover hover:bg-surface-active text-tertiary border-border`}
+                >
+                  <Sparkles className="w-3 h-3" /> {t("settings.whatsNew")}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleReportIssue}
@@ -1875,6 +2000,9 @@ export function Settings() {
           </div>
         </section>
       </div>
+      {whatsNewOpen && (
+        <WhatsNewDialog entries={currentRelease} onClose={() => setWhatsNewOpen(false)} />
+      )}
     </div>
   );
 }
