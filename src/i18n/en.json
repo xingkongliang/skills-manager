@@ -11,7 +11,14 @@
     "newPreset": "New Preset",
     "projects": "Project Workspaces",
     "addProject": "Link Project",
-    "settings": "Settings"
+    "settings": "Settings",
+    "health": {
+      "diverged": "{{count}} changed on both sides",
+      "projectNewer": "{{count}} newer in the project",
+      "libraryNewer": "{{count}} newer in the library",
+      "projectOnly": "{{count}} only in the project",
+      "inSync": "All match the library"
+    }
   },
   "help": {
     "eyebrow": "Guide",

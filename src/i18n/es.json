@@ -11,7 +11,14 @@
     "newPreset": "Nuevo preset",
     "projects": "Espacios de trabajo de proyecto",
     "addProject": "Vincular proyecto",
-    "settings": "Ajustes"
+    "settings": "Ajustes",
+    "health": {
+      "diverged": "{{count}} cambiados en ambos lados",
+      "projectNewer": "{{count}} más nuevos en el proyecto",
+      "libraryNewer": "{{count}} más nuevos en la biblioteca",
+      "projectOnly": "{{count}} solo en el proyecto",
+      "inSync": "Todo coincide con la biblioteca"
+    }
   },
   "help": {
     "eyebrow": "Guía",

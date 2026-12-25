@@ -11,7 +11,14 @@
     "newPreset": "新建 Preset",
     "projects": "项目工作区",
     "addProject": "关联项目",
-    "settings": "设置"
+    "settings": "设置",
+    "health": {
+      "diverged": "{{count}} 个两边都改过",
+      "projectNewer": "{{count}} 个项目里较新",
+      "libraryNewer": "{{count}} 个技能库里较新",
+      "projectOnly": "{{count}} 个只在项目里",
+      "inSync": "全部与技能库一致"
+    }
   },
   "help": {
     "eyebrow": "操作指南",
