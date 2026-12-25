@@ -160,8 +160,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const unlistenPromise = listen("tray-open-updates", () => {
       setDetailSkillId(null);
+      forgetSessionState(LIBRARY_FILTERS);
       if (!window.location.pathname.endsWith("/my-skills")) {
-        forgetSessionState(LIBRARY_FILTERS);
         window.history.pushState(null, "", "/my-skills");
         window.dispatchEvent(new PopStateEvent("popstate"));
       }
@@ -204,8 +204,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const openLibrary = useCallback(() => {
     setDetailSkillId(null);
+    forgetSessionState(LIBRARY_FILTERS);
     if (!window.location.pathname.endsWith("/my-skills")) {
-      forgetSessionState(LIBRARY_FILTERS);
       window.history.pushState(null, "", "/my-skills");
       window.dispatchEvent(new PopStateEvent("popstate"));
     }

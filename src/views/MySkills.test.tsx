@@ -163,9 +163,8 @@ describe("the order on a preset's page", () => {
     mocks.invoke.mockImplementation(async (cmd: string, args?: { skillId: string }) => {
       if (cmd === "get_settings" || cmd === "git_backup_status") return null;
       if (cmd === "get_preset_skill_order") return ["gamma", "alpha"].concat("beta").filter((id) => members.has(id));
-      if (cmd === "remove_skill_from_preset") members.delete(args!.skillId);
-      if (cmd === "add_skill_to_preset") members.add(args!.skillId);
-      membersOf(members);
+      if (cmd === "remove_skill_from_preset") { members.delete(args!.skillId); membersOf(members); }
+      if (cmd === "add_skill_to_preset") { members.add(args!.skillId); membersOf(members); }
       return [];
     });
     const node = await render("list");
@@ -448,6 +447,22 @@ describe("search and filters", () => {
     await render("grid", <MySkills />);
     expect(shown(node)).toEqual(["alpha"]);
   });
+});
+
+it("drops the untagged filter together with the last tag", async () => {
+  app.managedSkills = [{ ...skills[0], tags: ["docs"] }, skills[1]];
+  mocks.invoke.mockImplementation(async (cmd: string) =>
+    cmd === "get_settings" || cmd === "git_backup_status" ? null : cmd === "get_all_tags" ? ["docs"] : []);
+  let node = await render("grid", <MySkills />);
+  click(button(node, "mySkills.tags.untagged")!);
+  expect(shown(node)).toEqual(["beta"]);
+
+  cleanup();
+  app.managedSkills = skills;
+  mocks.invoke.mockImplementation(async (cmd: string) =>
+    cmd === "get_settings" || cmd === "git_backup_status" ? null : []);
+  node = await render("grid", <MySkills />);
+  expect(node.textContent).not.toContain("mySkills.clearFilters");
 });
 
 it.each(["grid", "list"] as const)("edits a note from the menu (%s)", async (mode) => {

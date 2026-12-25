@@ -290,8 +290,9 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
   // `replaceTagInFilters` just moved onto the new name.
   useEffect(() => {
     if (skills.length === 0) return;
-    const hasUntagged = skills.some((skill) => skill.tags.length === 0);
     const available = [...allTags, ...skills.flatMap((skill) => skill.tags)];
+    // Without any tag there is no tag row to show "untagged" on.
+    const hasUntagged = available.length > 0 && skills.some((skill) => skill.tags.length === 0);
     setTagFilters((prev) => pruneStaleTagFilters(prev, available, hasUntagged));
     setChannelFilters((prev) => keepAvailable(prev, skills.map((skill) => skill.source_type)));
     setSourceSelection((prev) => keepAvailable(prev, skills.map((skill) => getSkillSourceInfo(skill).key)));

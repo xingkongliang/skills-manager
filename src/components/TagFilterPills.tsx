@@ -76,9 +76,9 @@ export function TagFilterPills({
               }
             : undefined
         }
-        title={onTagContextMenu ? t("mySkills.tags.manageHint") : undefined}
+        title={onTagContextMenu ? t("mySkills.tags.manageHint") : tag}
         className={cn(
-          "rounded-full px-2.5 py-0.5 text-[12px] font-medium transition-colors",
+          "max-w-full truncate rounded-full px-2.5 py-0.5 text-[12px] font-medium transition-colors",
           active ? getTagActiveColor(tag, tags) : getTagColor(tag, tags)
         )}
       >

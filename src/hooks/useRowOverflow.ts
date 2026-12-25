@@ -49,7 +49,10 @@ export function useRowOverflow(contentKey: string) {
       // They flow in order, so the first one that starts below the first row
       // bounds everything that follows.
       const firstRow = children[0].getBoundingClientRect();
-      const found = children.findIndex((child) => child.getBoundingClientRect().top >= firstRow.bottom);
+      // Not laid out: every box is empty and would count as "below".
+      const found = firstRow.height === 0
+        ? -1
+        : children.findIndex((child) => child.getBoundingClientRect().top >= firstRow.bottom);
       const firstFoldedIndex = found === -1 ? null : found;
       const height = children[0].offsetHeight;
 
