@@ -38,9 +38,10 @@ import { AgentToggleSection, type AgentToggleItem } from "../components/AgentTog
 import { SegmentedTabs } from "../components/SegmentedTabs";
 import { DetailEmptyPaper, DetailPaper } from "../components/DetailPaper";
 import { ToggleSwitch } from "../components/ToggleSwitch";
-import { ProjectAgentDots } from "../components/ProjectAgentDots";
+import { AgentDots, type AgentDot } from "../components/AgentDots";
 import { PresetAgentPicker } from "../components/PresetAgentPicker";
-import { PresetBar } from "../components/PresetBar";
+import { PresetMenu } from "../components/PresetMenu";
+import { usePresetActions } from "../hooks/usePresetActions";
 import { SkillMarkdown } from "../components/SkillMarkdown";
 import { DocumentDiffViewer } from "../components/DocumentDiffViewer";
 import { getTagActiveColor, getTagColor, pruneStaleTagFilters, UNTAGGED_FILTER } from "../lib/skillTags";
@@ -101,8 +102,22 @@ function getSyncStatusMeta(t: (key: string) => string, status: ProjectSkill["syn
   }
 }
 
-function getAssignedAgents(variants: ProjectSkill[]) {
-  return Array.from(new Set(variants.map((variant) => variant.agent))).sort();
+/** The agents to show for a skill: every usable one, and any other that has it. */
+function agentDots(variants: ProjectSkill[], targets: ProjectAgentTarget[]): AgentDot[] {
+  const assigned = new Set(variants.map((variant) => variant.agent));
+  const dots = targets
+    .filter((target) => (target.installed && target.enabled) || assigned.has(target.key))
+    .map((target) => ({
+      key: target.key,
+      displayName: target.display_name,
+      deployed: assigned.has(target.key),
+      unavailable: !target.installed || !target.enabled,
+    }));
+  for (const { agent, agent_display_name } of variants) {
+    if (dots.some((dot) => dot.key === agent)) continue;
+    dots.push({ key: agent, displayName: agent_display_name, deployed: true, unavailable: true });
+  }
+  return dots;
 }
 
 function getGroupStatus(variants: ProjectSkill[]): ProjectSkill["sync_status"] {
@@ -144,6 +159,7 @@ export function ProjectDetail() {
   const [batchUpdatingCenter, setBatchUpdatingCenter] = useState(false);
   const [batchUpdatingProject, setBatchUpdatingProject] = useState(false);
   const [togglingSkill, setTogglingSkill] = useState<string | null>(null);
+  const [agentsMenuKey, setAgentsMenuKey] = useState<string | null>(null);
   const [togglingAgentTarget, setTogglingAgentTarget] = useState<{ skillKey: string; agent: string } | null>(null);
   const [showExportDialog, setShowExportDialog] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<ProjectSkillGroup | null>(null);
@@ -421,13 +437,13 @@ export function ProjectDetail() {
     return selectedExportAgents.filter((k) => availableKeys.has(k));
   }, [exportTargets, lastUsedExportAgents, selectedExportAgents]);
 
-  // Agents picked for the preset bar, kept with the project they were picked in.
+  // Agents picked in the preset menu, kept with the project they were picked in.
   const [presetAgentPick, setPresetAgentPick] = useState<{ projectId?: string; keys: string[] }>({ keys: [] });
   const presetAgentOptions = useMemo(() => {
     // The real targets load asynchronously; until they arrive `exportTargets`
     // stands in with a claude_code-only singleton. Applying a preset off that
     // stand-in would deploy to Claude Code alone — the exact failure #400
-    // reported — so keep the bar out of the DOM until the targets are real.
+    // reported — so keep the menu out of the DOM until the targets are real.
     if (projectAgentTargets.length === 0) return [];
     return selectedExportAgents.flatMap((key) => exportTargets.find((target) => target.key === key) ?? []);
   }, [exportTargets, projectAgentTargets, selectedExportAgents]);
@@ -437,10 +453,9 @@ export function ProjectDetail() {
   );
   // An agent that was picked and then turned off leaves nothing to act on,
   // never all the others.
-  const presetBarAgentKeys = useMemo(
+  const presetAgents = useMemo(
     () => presetAgentOptions
-      .map((agent) => agent.key)
-      .filter((key) => pickedPresetAgents.length === 0 || pickedPresetAgents.includes(key)),
+      .filter(({ key }) => pickedPresetAgents.length === 0 || pickedPresetAgents.includes(key)),
     [pickedPresetAgents, presetAgentOptions]
   );
 
@@ -937,10 +952,10 @@ export function ProjectDetail() {
 
   const handleAddPresetToProject = useCallback(
     async (preset: api.Preset) => {
-      if (id) await api.addPresetToProject(preset.id, id, presetBarAgentKeys);
+      if (id) await api.addPresetToProject(preset.id, id, presetAgents.map((agent) => agent.key));
       return [];
     },
-    [id, presetBarAgentKeys]
+    [id, presetAgents]
   );
 
   const handleRemovePresetSkillFromProject = useCallback(
@@ -967,7 +982,32 @@ export function ProjectDetail() {
     await Promise.all([loadSkills(), refreshProjects()]);
   }, [loadSkills, refreshProjects]);
 
+  const presetActions = usePresetActions({
+    scope: id ?? "",
+    presets,
+    managedSkills,
+    agents: presetAgents,
+    existsInWorkspace: presetSkillExistsInProject,
+    onAddPreset: handleAddPresetToProject,
+    onRemoveSkill: handleRemovePresetSkillFromProject,
+    onComplete: handlePresetActionComplete,
+    confirmRemove: confirmPresetRemoval,
+  });
+
   if (!project) return null;
+
+  const presetMenu = presetAgentOptions.length > 0 && presets.some((preset) => preset.skill_count > 0) && (
+    <PresetMenu
+      actions={presetActions}
+      header={(presetAgentOptions.length > 1 || pickedPresetAgents.length > 0) && (
+        <PresetAgentPicker
+          agents={presetAgentOptions}
+          selected={pickedPresetAgents}
+          onChange={(keys) => setPresetAgentPick({ projectId: id, keys })}
+        />
+      )}
+    />
+  );
 
   return (
     <div className="app-page">
@@ -1065,6 +1105,7 @@ export function ProjectDetail() {
               </button>
             </div>
 
+            {presetMenu}
             <div className="relative shrink-0">
               <button
                 onClick={() => {
@@ -1155,28 +1196,6 @@ export function ProjectDetail() {
             })}
           </div>
         )}
-
-        {/* Preset bar */}
-        {presets.some((preset) => preset.skill_count > 0) && (presetAgentOptions.length > 1 || pickedPresetAgents.length > 0) && (
-          <PresetAgentPicker
-            agents={presetAgentOptions}
-            selected={pickedPresetAgents}
-            onChange={(keys) => setPresetAgentPick({ projectId: id, keys })}
-          />
-        )}
-        {presets.length > 0 && presetBarAgentKeys.length > 0 && (
-          <PresetBar
-            presets={presets}
-            managedSkills={managedSkills}
-            agentKeys={presetBarAgentKeys}
-            statusMode="logical-skill"
-            existsInWorkspace={presetSkillExistsInProject}
-            onAddPreset={handleAddPresetToProject}
-            onRemoveSkill={handleRemovePresetSkillFromProject}
-            onComplete={handlePresetActionComplete}
-            confirmRemove={confirmPresetRemoval}
-          />
-        )}
       </div>
 
       {isMultiSelect && (
@@ -1261,16 +1280,19 @@ export function ProjectDetail() {
             {groupedSkills.length === 0 ? t("project.noSkillsHint") : ""}
           </p>
           {groupedSkills.length === 0 && (
-            <button
-              onClick={() => {
-                setShowExportDialog(true);
-                dismissAddCallout();
-              }}
-              className="mt-4 inline-flex items-center gap-1.5 rounded-md bg-accent px-4 py-2 text-[13px] font-medium text-white transition-colors hover:bg-accent-hover"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              {t("project.addSkillsCta")}
-            </button>
+            <div className="mt-4 flex items-center gap-2">
+              {presetMenu}
+              <button
+                onClick={() => {
+                  setShowExportDialog(true);
+                  dismissAddCallout();
+                }}
+                className="app-toolbar-button app-toolbar-button-primary"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {t("project.addSkillsCta")}
+              </button>
+            </div>
           )}
         </div>
       ) : (
@@ -1297,14 +1319,14 @@ export function ProjectDetail() {
               skill.status === "center_newer" ||
               skill.status === "diverged";
             const statusMeta = getSyncStatusMeta(t, skill.status);
-            const assignedAgents = getAssignedAgents(skill.variants);
 
             if (viewMode === "grid") {
               return (
                 <div
                   key={skillKey}
                   className={cn(
-                    "app-panel group relative flex h-full cursor-pointer flex-col overflow-hidden shadow-card transition-all hover:-translate-y-px hover:border-border hover:shadow-card-hover",
+                    "app-panel group relative flex h-full cursor-pointer flex-col shadow-card transition-all hover:-translate-y-px hover:border-border hover:shadow-card-hover",
+                    agentsMenuKey === skillKey ? "z-30" : "overflow-hidden",
                     isMultiSelect && isSelected && "ring-1 ring-accent border-accent/40"
                   )}
                   onClick={() =>
@@ -1380,9 +1402,8 @@ export function ProjectDetail() {
                     </div>
                     {!isMultiSelect && (
                       <div className="flex items-center gap-1.5 shrink-0">
-                        <ProjectAgentDots
-                          assignedAgents={assignedAgents}
-                          targets={exportTargets}
+                        <AgentDots
+                          agents={agentDots(skill.variants, exportTargets)}
                           limit={4}
                           size="sm"
                           onToggle={(agentKey, enabled) => handleToggleDetailAgent(skill, agentKey, enabled)}
@@ -1391,6 +1412,8 @@ export function ProjectDetail() {
                               ? togglingAgentTarget.agent
                               : null
                           }
+                          covered={unsyncedRemoval !== null}
+                          onOpenChange={(open) => setAgentsMenuKey(open ? skillKey : null)}
                         />
                         {canUpdateCenter && (
                           <button
@@ -1458,6 +1481,7 @@ export function ProjectDetail() {
                 key={skillKey}
                 className={cn(
                   "app-panel group flex cursor-pointer items-center gap-3.5 rounded-xl border-transparent px-3.5 py-3 transition-all hover:border-border hover:bg-surface-hover",
+                  agentsMenuKey === skillKey && "relative z-30",
                   isMultiSelect && isSelected && "ring-1 ring-accent border-accent/40"
                 )}
                 onClick={() =>
@@ -1525,9 +1549,8 @@ export function ProjectDetail() {
                       {skill.files.length}
                     </span>
                   )}
-                  <ProjectAgentDots
-                    assignedAgents={assignedAgents}
-                    targets={exportTargets}
+                  <AgentDots
+                    agents={agentDots(skill.variants, exportTargets)}
                     limit={4}
                     size="sm"
                     onToggle={
@@ -1540,6 +1563,8 @@ export function ProjectDetail() {
                         ? togglingAgentTarget.agent
                         : null
                     }
+                    covered={unsyncedRemoval !== null}
+                    onOpenChange={(open) => setAgentsMenuKey(open ? skillKey : null)}
                   />
                 </div>
 
@@ -1628,6 +1653,7 @@ export function ProjectDetail() {
       )}
 
       {/* Delete Confirm Dialog */}
+      {presetActions.dialogs}
       <ConfirmDialog
         open={!!deleteTarget}
         title={t("project.deleteSkill")}

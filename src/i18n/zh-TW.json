@@ -16,15 +16,15 @@
   "help": {
     "eyebrow": "操作指南",
     "title": "快速上手 Skills Manager",
-    "description": "最快路徑：安裝 Skills → 開啟全域工作區 → 點擊 Preset 標籤啟用。按 ⌘K 可隨時呼出命令面板。按需使用專案工作區、Git 備份和設定。",
+    "description": "最快路徑：安裝 Skills → 開啟全域工作區 → 點「新增 Preset」選一個。按 ⌘K 可隨時呼出命令面板。按需使用專案工作區、Git 備份和設定。",
     "items": {
       "workflows": {
         "title": "推薦工作流程",
-        "description": "單一 Agent 用戶：安裝 Skills → 開啟全域工作區 → 點擊 Preset 標籤啟用，或點 + 新增 Skills 從技能庫挑選並即時切換目標 Agent。多專案用戶：開啟專案工作區，同樣可用 Preset 標籤或 + 新增 Skills 彈窗為該專案的 Agent 設定 Skills。多機用戶：在設定頁開啟 Git 備份，把中央倉庫在多台裝置間同步。"
+        "description": "單一 Agent 用戶：安裝 Skills → 開啟全域工作區 → 點「新增 Preset」選一個，或點 + 新增 Skills 從技能庫挑選並即時切換目標 Agent。多專案用戶：開啟專案工作區，同樣可用「新增 Preset」或 + 新增 Skills 彈窗為該專案的 Agent 設定 Skills。多機用戶：在設定頁開啟 Git 備份，把中央倉庫在多台裝置間同步。"
       },
       "presets": {
         "title": "Preset",
-        "description": "把 Skills 組織成命名的 Preset。在任意工作區點擊 Preset 標籤，即可一鍵補齊缺少的 Skills，點旁邊的 × 則移除。已啟用的 Preset 顯示 ✓，部分安裝的顯示數量。套用 Preset 是一次性操作，不會自動同步。"
+        "description": "把 Skills 組織成命名的 Preset。在 Agent 頁或專案頁點「新增 Preset」，選單裡能看到每個 Preset 是否已新增，也能補齊或移除；在 Preset 自己的頁面點「新增到 Agent…」，可以一次加給多個 Agent。套用 Preset 是一次性操作，不會自動同步。"
       },
       "install": {
         "title": "安裝 Skills",
@@ -32,7 +32,7 @@
       },
       "sync": {
         "title": "技能庫",
-        "description": "瀏覽所有已安裝的 Skills，支援批次標籤編輯和依 Agent 同步開關。可依來源或標籤篩選，新增的「未標籤」篩選項可快速找出漏打標籤的 Skills。點擊卡片上的 Agent 圖示即可一鍵為該 Agent 安裝或移除這個 Skill；卡片上恆顯示的刪除按鈕可從中央庫整體移除該 Skill。點擊卡片本身可查看文件、版本歷史和 Agent 同步詳情。"
+        "description": "瀏覽所有已安裝的 Skills，支援批次標籤編輯和依 Agent 同步開關。可依來源或標籤篩選，新增的「未標籤」篩選項可快速找出漏打標籤的 Skills。卡片右下角是已經裝了這個 Skill 的 Agent，點後面的 + 可以逐個開啟或關閉；從技能庫整體刪除在卡片的 ⋯ 選單裡。點擊卡片本身可查看文件、版本歷史和 Agent 同步詳情。"
       },
       "global": {
         "title": "全域工作區",
@@ -40,7 +40,7 @@
       },
       "projects": {
         "title": "專案工作區",
-        "description": "關聯專案後，可以檢視專案內各 Agent 的本地 Skills 目錄、對照中央倉庫，並依需求雙向匯入或匯出。使用 Preset 標籤啟用技能組，或點 + 新增 Skills 透過多 Agent 目標選擇器從技能庫挑選。"
+        "description": "關聯專案後，可以檢視專案內各 Agent 的本地 Skills 目錄、對照中央倉庫，並依需求雙向匯入或匯出。點「新增 Preset」加入一組 Skills，或點 + 新增 Skills 透過多 Agent 目標選擇器從技能庫挑選。"
       },
       "backup": {
         "title": "備份與同步",
@@ -261,6 +261,7 @@
     "presetCount": "{{count}} 個 Preset",
     "syncCoverage": "同步覆蓋",
     "syncSummary": "已同步 {{synced}} / {{total}}",
+    "agentToggleUnavailable": "無法使用",
     "agentToggleNotInstalled": "未安裝",
     "agentToggleDisabledGlobally": "已在設定中停用",
     "agentUnavailableCount": "{{count}} 個不可用",
@@ -271,8 +272,6 @@
     "unsyncNothingToDo": "這個 Skill 當前沒有已同步的 Agent",
     "syncCompleted": "{{name}} 已同步到 {{count}} 個 Agent",
     "unsyncCompleted": "{{name}} 已從 {{count}} 個 Agent 取消同步",
-    "targetClickInstall": "點擊安裝",
-    "targetClickUninstall": "點擊解除安裝",
     "targetInstalled": "已將 {{name}} 安裝到 {{agent}}",
     "targetUninstalled": "已從 {{agent}} 解除安裝 {{name}}",
     "gitRepoSync": "同步",
@@ -447,7 +446,7 @@
     "batchSyncFailed": "{{count}} 項同步失敗",
     "batchSyncDialog": {
       "title": "把 {{count}} 個 Skill 同步到 Agent",
-      "description": "勾選目標 Agent，只會補齊尚未同步的 Skill。取消同步請在卡片的 Agent 圖示上單獨操作。",
+      "description": "勾選目標 Agent，只會補齊尚未同步的 Skill。取消同步請點卡片右下角的 + 單獨操作。",
       "apply": "同步 {{count}} 項",
       "noAgents": "沒有已安裝並啟用的 Agent。",
       "allSynced": "選取的 Skill 都已同步到這個 Agent"
@@ -973,8 +972,6 @@
     "customAssignment": "{{assigned}} / {{total}} 個 Agents",
     "agentAdded": "已將「{{name}}」同步到 {{agent}}",
     "agentRemoved": "已從 {{agent}} 移除「{{name}}」",
-    "agentClickAdd": "點擊新增",
-    "agentClickRemove": "點擊移除",
     "agentAddRequiresCenter": "要加入 {{agent}}，請先將這個 Skill 同步到 Skills Center",
     "noSkillsToExport": "中央倉庫中沒有可更新到專案的 Skill",
     "import": "更新",
@@ -1017,44 +1014,34 @@
     "batchTagScopeNote": "標籤儲存在中央技能庫，改動會影響所有使用這個 Skill 的專案。只屬於本專案的本機 Skill 不會被修改。",
     "revealInFileManager": "在{{app}}中開啟"
   },
-  "presetActions": {
-    "button": "套用 Preset",
-    "applyToProject": "套用 Preset 到目前專案",
-    "applyToGlobal": "套用 Preset 到全域工作區",
-    "preset": "Preset",
-    "action": "操作",
-    "addMissing": "加入缺少的 Skills",
-    "removeMatching": "移除符合的 Skills",
-    "removePreset": "從目前工作區移除 {{name}}",
-    "agents": "Agents",
-    "selectAgents": "請至少選擇一個 Agent",
-    "noPresets": "沒有可用 Preset",
-    "noPresetSkills": "這個 Preset 中沒有 Skills",
-    "addHelp": "只加入缺少的 Skills，已存在的會略過。",
-    "removeHelp": "只從選中的 Agent 中移除已符合的 Skills。",
-    "addSummary": "準備加入 {{count}} 個 Skill-Agent 項，{{skipped}} 個已存在項會略過。",
-    "removeSummary": "已選擇 {{count}} 個已安裝的 Skill-Agent 符合項。",
-    "willAddToAgents": "加入到 {{count}} 個 Agent",
-    "alreadyInSelectedAgents": "已在選中 Agents 中",
-    "installedInAgents": "已安裝於 {{count}} 個 Agent",
-    "notInstalled": "未安裝",
-    "addButton": "加入缺少項 ({{count}})",
-    "removeButton": "移除所選 ({{count}})",
-    "addedToast": "已加入 {{added}} 個 Skill-Agent 項，略過 {{skipped}} 個已存在項。",
-    "removedToast": "已移除 {{removed}} 個 Skill-Agent 項。",
-    "partialFailedToast": "{{count}} 個操作失敗",
-    "nothingToAdd": "沒有缺少 Skills 可加入",
-    "nothingToRemove": "沒有符合 Skills 可移除",
-    "statusActive": "已啟用",
-    "statusPartial": "{{installed}} / {{total}}",
-    "statusInactive": "未加入",
-    "activate": "啟用",
-    "deactivate": "取消啟用"
+  "agentDots": {
+    "choose": "選擇 Agent",
+    "add": "新增到 Agent"
   },
-  "presetBar": {
-    "shiftClickHint": "{{name}} · Shift+點擊直接切換",
-    "skillCount": "{{count}} 個 Skills",
-    "deactivateConfirm": "從 \"{{name}}\" 中移除全部 {{count}} 個已安裝 Skills？"
+  "presetActions": {
+    "menu": "新增 Preset",
+    "appliesTo": "用於：{{agents}}",
+    "add": "新增",
+    "addRest": "新增其餘",
+    "remove": "移除",
+    "statusAll": "已新增",
+    "statusNone": "未新增",
+    "statusSome": "已新增 {{installed}} / {{total}} 個 Skill",
+    "statusEveryAgent": "{{installed}} / {{total}} 個 Skill 已在全部 {{agents}} 個 Agent 上",
+    "statusSomeAgents": "只在部分 Agent 上",
+    "addTitle": "新增 {{name}}",
+    "addMessage": "將把 {{count}} 個 Skill 新增到還沒有它們的 Agent：{{agents}}。",
+    "sharedMessage": "以下 Agent 讀取同一個資料夾，也會得到這些 Skill：{{agents}}。",
+    "blockedTitle": "沒有新增 {{name}}",
+    "blockedMessage": "下列位置已有其他內容，本次沒有改動任何檔案。請先把它收進技能庫或移走，再重試。",
+    "removeTitle": "移除 {{name}}",
+    "removeMessage": "將從以下 Agent 移除 {{count}} 個 Skill：{{agents}}。技能庫裡仍會保留。",
+    "addedToast": "已新增 {{name}}",
+    "removedToast": "已移除 {{name}}",
+    "partialFailedToast": "{{count}} 個操作失敗",
+    "addToAgents": "新增到 Agent…",
+    "addToAgentsTitle": "把 {{name}} 新增到 Agent",
+    "addToAgentsDescription": "選擇 Agent，只會補上它們還沒有的 Skill。"
   },
   "globalWorkspace": {
     "title": "全域工作區",

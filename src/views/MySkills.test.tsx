@@ -2,7 +2,7 @@
 import { act, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mount, cleanup } from "../test-utils/mount";
-import type { ManagedSkill, Preset } from "../lib/tauri";
+import type { ManagedSkill, Preset, ToolInfo } from "../lib/tauri";
 import { MySkills } from "./MySkills";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), openDetail: vi.fn() }));
@@ -11,6 +11,7 @@ vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => k
 vi.mock("react-router-dom", () => ({ useNavigate: () => vi.fn() }));
 vi.mock("../components/SkillDetailPanel", () => ({ SkillDetailPanel: () => null }));
 vi.mock("../context/AppContext", () => ({
+  useOptionalApp: () => null,
   useApp: () => {
     const [heldBack, setHeldBack] = useState(app.heldBack);
     return { ...app, heldBack, setHeldBack };
@@ -29,7 +30,7 @@ const preset = { id: "preset", name: "Test", skill_count: 2 } as Preset;
 const app = {
   heldBack: { ids: [] as string[], presetId: null as string | null },
   presets: [preset],
-  managedSkills: skills, tools: [], projects: [], detailSkillId: null,
+  managedSkills: skills, tools: [] as ToolInfo[], projects: [], detailSkillId: null,
   openSkillDetailById: mocks.openDetail, closeSkillDetail: vi.fn(),
   refreshPresets: vi.fn(), refreshManagedSkills: vi.fn(), refreshTools: vi.fn(), refreshProjects: vi.fn(),
 };
@@ -218,6 +219,55 @@ describe("the order on a preset's page", () => {
     await key(handles[1], "ArrowUp");
     await key(handles[1], "Space");
     expect(mocks.invoke).toHaveBeenCalledWith("reorder_preset_skills", { presetId: "preset", skillIds: ["alpha", "gamma", "beta"] });
+  });
+});
+
+describe("adding a preset to agents from its page", () => {
+  const button = (node: HTMLElement, text: string) =>
+    Array.from(node.querySelectorAll("button")).find((b) => b.textContent === text);
+
+  beforeEach(() => {
+    app.tools = [["codex", ["cursor"]], ["cursor", []], ["amp", []]].map(([key, read_by]) => ({
+      key, display_name: `name-${key}`, installed: true, enabled: true, read_by, also_reads: [],
+    } as unknown as ToolInfo));
+  });
+  afterEach(() => { app.tools = []; });
+
+  it("sends the whole preset to the agents picked, naming who else gets it", async () => {
+    const node = await render("grid");
+    click(button(node, "presetActions.addToAgents")!);
+    const dialog = node.querySelector<HTMLElement>(".fixed")!;
+    const agent = (name: string) =>
+      Array.from(dialog.querySelectorAll("button")).find((b) => b.textContent!.startsWith(name))!;
+    click(agent("name-amp"));
+    expect(dialog.textContent).not.toContain("presetActions.sharedMessage");
+    click(agent("name-codex"));
+    expect(dialog.textContent).toContain("presetActions.sharedMessage");
+    await act(async () => button(dialog, "presetActions.add")!.click());
+    expect(mocks.invoke).toHaveBeenCalledWith("add_preset_to_agents", { presetId: "preset", agents: ["codex", "amp"] });
+    expect(node.querySelector(".fixed")).toBeNull();
+    expect(app.refreshManagedSkills).toHaveBeenCalled();
+  });
+
+  it("says what is in the way once the dialog has closed", async () => {
+    const respond = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd !== "add_preset_to_agents") return respond(cmd);
+      throw { kind: "target_conflict", message: "", details: { conflicts: [{ path: "/fixture/agent/alpha", reason: "" }] } };
+    });
+    const node = await render("grid");
+    click(button(node, "presetActions.addToAgents")!);
+    click(Array.from(node.querySelectorAll<HTMLElement>(".fixed button")).find((b) => b.textContent!.startsWith("name-amp"))!);
+    await act(async () => button(node.querySelector(".fixed")!, "presetActions.add")!.click());
+    expect(node.querySelectorAll(".fixed")).toHaveLength(1);
+    expect(node.textContent).toContain("/fixture/agent/alpha");
+  });
+
+  it("is not offered in the library, nor usable for an empty preset", async () => {
+    expect(button(await render("grid", <MySkills />), "presetActions.addToAgents")).toBeUndefined();
+    cleanup();
+    const node = await render("grid", <MySkills preset={{ ...preset, skill_count: 0 }} />);
+    expect(button(node, "presetActions.addToAgents")!.disabled).toBe(true);
   });
 });
 

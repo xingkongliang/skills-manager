@@ -39,9 +39,21 @@ async function open() {
 }
 const button = (node: HTMLElement, name: string) =>
   Array.from(node.querySelectorAll("button")).find((b) => b.textContent === name)!;
+const menuButton = (node: HTMLElement) =>
+  node.querySelector<HTMLButtonElement>(".app-page-header button[aria-expanded]")!;
 async function press(node: HTMLElement, name: string) {
+  if (menuButton(node).getAttribute("aria-expanded") === "false") {
+    await act(async () => { menuButton(node).click(); });
+  }
   await act(async () => { button(node, name).click(); });
   await act(async () => {});
+}
+/** Add the preset "Docs", and agree when asked about several agents. */
+async function addDocs(node: HTMLElement) {
+  await press(node, "presetActions.add");
+  const confirm = Array.from(node.querySelectorAll<HTMLElement>(".fixed button"))
+    .find((b) => b.textContent === "presetActions.add");
+  if (confirm) await act(async () => { confirm.click(); });
 }
 /** The agents the last applied preset was sent to. */
 const sentTo = () =>
@@ -50,18 +62,18 @@ const sentTo = () =>
 it("applies a preset to every agent in use, or only to those picked", async () => {
   const node = await open();
   expect(button(node, "amp")).toBeUndefined();
-  await press(node, "Docs");
+  await addDocs(node);
   expect(sentTo()).toEqual(["claude_code", "codex", "cursor"]);
 
   await press(node, "codex");
-  await press(node, "Docs");
+  await addDocs(node);
   expect(sentTo()).toEqual(["codex"]);
   await press(node, "cursor");
-  await press(node, "Docs");
+  await addDocs(node);
   expect(sentTo()).toEqual(["codex", "cursor"]);
 
   await press(node, "globalWorkspace.allAgents");
-  await press(node, "Docs");
+  await addDocs(node);
   expect(sentTo()).toEqual(["claude_code", "codex", "cursor"]);
 });
 
@@ -70,7 +82,7 @@ it("does not carry the picked agents over to another project", async () => {
   await press(node, "codex");
   route.id = "two";
   await open();
-  await press(node, "Docs");
+  await addDocs(node);
   expect(sentTo()).toEqual(["claude_code", "codex", "cursor"]);
 });
 
@@ -86,8 +98,8 @@ it("does not widen to the other agents when the picked one is turned off", async
     await open();
   }
   expect(button(node, "codex")).toBeUndefined();
-  expect(button(node, "Docs")).toBeUndefined();
+  expect(button(node, "presetActions.add")).toBeUndefined();
   await press(node, "globalWorkspace.allAgents");
-  await press(node, "Docs");
+  await addDocs(node);
   expect(sentTo()).toEqual(["claude_code", "cursor"]);
 });

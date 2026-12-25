@@ -11,11 +11,10 @@ import path from 'node:path';
 const AGENT_ICON_CELLS = new Set([
   'src/components/AddSkillsSheet.tsx',
   'src/components/AgentControlSetupCard.tsx',
+  'src/components/AgentDots.tsx',
   'src/components/AgentToggleSection.tsx',
   'src/components/BatchSyncAgentDialog.tsx',
-  'src/components/ProjectAgentDots.tsx',
   'src/components/SkillProjectsSection.tsx',
-  'src/components/SyncDots.tsx',
 ]);
 const ICON_GLYPH_SIZES = ['8px', '9px', '10px'];
 

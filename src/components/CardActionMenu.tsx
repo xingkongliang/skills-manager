@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
 import { MoreHorizontal } from "lucide-react";
+import { usePopover } from "../hooks/usePopover";
 import { cn } from "../utils";
 
 export interface CardAction {
@@ -23,43 +23,7 @@ interface Props {
 
 /** Overflow "…" menu for low-frequency card actions (see UI spec in CLAUDE.md). */
 export function CardActionMenu({ actions, label, className, onOpenChange, size = "sm" }: Props) {
-  const [open, setOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const openChangeRef = useRef(onOpenChange);
-
-  useEffect(() => {
-    openChangeRef.current = onOpenChange;
-  }, [onOpenChange]);
-
-  const setOpenState = useCallback((next: boolean) => {
-    setOpen(next);
-    openChangeRef.current?.(next);
-  }, []);
-
-  useEffect(() => {
-    if (!open) return;
-    const handlePointer = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpenState(false);
-      }
-    };
-    const handleEscape = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      // The open menu consumes this Escape: it must not also reach the window
-      // listeners behind it (multi-select mode would exit and drop the selection).
-      e.stopPropagation();
-      setOpenState(false);
-    };
-    document.addEventListener("mousedown", handlePointer);
-    document.addEventListener("keydown", handleEscape);
-    return () => {
-      document.removeEventListener("mousedown", handlePointer);
-      document.removeEventListener("keydown", handleEscape);
-    };
-  }, [open, setOpenState]);
-
-  // Report the collapsed state if this menu unmounts while open.
-  useEffect(() => () => openChangeRef.current?.(false), []);
+  const { open, setOpen, containerRef } = usePopover({ onOpenChange });
 
   if (actions.length === 0) return null;
 
@@ -71,7 +35,7 @@ export function CardActionMenu({ actions, label, className, onOpenChange, size =
         aria-label={label}
         onClick={(e) => {
           e.stopPropagation();
-          setOpenState(!open);
+          setOpen(!open);
         }}
         className={cn(
           "flex items-center justify-center rounded-md text-muted outline-none transition-colors hover:bg-surface-hover hover:text-secondary",
@@ -93,7 +57,7 @@ export function CardActionMenu({ actions, label, className, onOpenChange, size =
               disabled={action.disabled}
               onClick={(e) => {
                 e.stopPropagation();
-                setOpenState(false);
+                setOpen(false);
                 action.onSelect();
               }}
               className={cn(

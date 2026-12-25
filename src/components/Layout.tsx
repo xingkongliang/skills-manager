@@ -48,6 +48,7 @@ export function Layout() {
       <Sidebar />
       <div className="relative flex min-w-[600px] flex-1 flex-col overflow-hidden">
         <div
+          data-page
           className={cn("flex-1 overflow-y-auto px-5 pb-5 scrollbar-hide", IS_MACOS ? "pt-[calc(28px+20px)]" : "pt-5")}
         >
           <div className="mx-auto flex min-h-full max-w-[1200px] flex-col gap-4">

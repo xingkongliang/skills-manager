@@ -16,15 +16,15 @@
   "help": {
     "eyebrow": "가이드",
     "title": "Skills Manager 빠른 시작",
-    "description": "스킬을 설치하고 전역 워크스페이스를 연 뒤 프리셋 버튼을 눌러 활성화하는 방법이 가장 빠릅니다. 언제든 ⌘K를 누르면 명령 팔레트가 열립니다. 필요에 따라 프로젝트 워크스페이스, Git 백업, 설정을 사용합니다.",
+    "description": "스킬을 설치하고 전역 워크스페이스를 연 뒤 프리셋 추가에서 하나를 고르는 방법이 가장 빠릅니다. 언제든 ⌘K를 누르면 명령 팔레트가 열립니다. 필요에 따라 프로젝트 워크스페이스, Git 백업, 설정을 사용합니다.",
     "items": {
       "workflows": {
         "title": "권장 작업 흐름",
-        "description": "에이전트 하나만 쓸 때는 스킬을 설치하고 전역 워크스페이스를 연 뒤 프리셋 버튼을 눌러 활성화합니다. + 스킬 추가를 눌러 라이브러리에서 고르면서 대상 에이전트를 그 자리에서 켜고 끌 수도 있습니다. 프로젝트가 여러 개면 프로젝트 워크스페이스를 열어 같은 프리셋 버튼이나 + 스킬 추가로 그 프로젝트의 에이전트에 넣습니다. 기기가 여러 대면 설정에서 Git 백업을 켜서 라이브러리를 기기끼리 동기화합니다."
+        "description": "에이전트 하나만 쓸 때는 스킬을 설치하고 전역 워크스페이스를 연 뒤 프리셋 추가에서 하나를 고릅니다. + 스킬 추가를 눌러 라이브러리에서 고르면서 대상 에이전트를 그 자리에서 켜고 끌 수도 있습니다. 프로젝트가 여러 개면 프로젝트 워크스페이스를 열어 같은 프리셋 추가 메뉴나 + 스킬 추가로 그 프로젝트의 에이전트에 넣습니다. 기기가 여러 대면 설정에서 Git 백업을 켜서 라이브러리를 기기끼리 동기화합니다."
       },
       "presets": {
         "title": "프리셋",
-        "description": "스킬을 이름 붙인 프리셋으로 묶습니다. 어느 워크스페이스에서든 프리셋 버튼을 누르면 현재 에이전트 범위에 없는 스킬이 추가되고, 옆의 ×를 누르면 제거됩니다. 활성 프리셋에는 ✓가, 일부만 설치된 프리셋에는 개수가 표시됩니다. 프리셋 적용은 그 시점의 복사이며 계속 이어지는 동기화가 아닙니다."
+        "description": "스킬을 이름 붙인 프리셋으로 묶습니다. 에이전트나 프로젝트 페이지의 프리셋 추가 메뉴에서 프리셋마다 이미 추가된 정도를 확인하고, 나머지를 추가하거나 제거할 수 있습니다. 프리셋 페이지의 에이전트에 추가…로는 여러 에이전트에 한 번에 추가합니다. 프리셋 적용은 그 시점의 복사이며 계속 이어지는 동기화가 아닙니다."
       },
       "install": {
         "title": "스킬 설치",
@@ -32,7 +32,7 @@
       },
       "sync": {
         "title": "라이브러리",
-        "description": "설치된 스킬을 모두 훑어보며 태그를 한꺼번에 고치고 에이전트별 동기화를 켜고 끕니다. 출처나 태그로 걸러 볼 수 있고, 태그 없음 버튼을 누르면 라벨이 빠진 스킬만 모아 봅니다. 스킬 카드의 에이전트 아이콘을 누르면 그 에이전트에 스킬이 한 번에 설치되거나 제거되고, 항상 보이는 삭제 버튼은 중앙 라이브러리에서 스킬을 지웁니다. 카드 자체를 누르면 문서, 버전 기록, 에이전트 동기화 상세를 볼 수 있습니다."
+        "description": "설치된 스킬을 모두 훑어보며 태그를 한꺼번에 고치고 에이전트별 동기화를 켜고 끕니다. 출처나 태그로 걸러 볼 수 있고, 태그 없음 버튼을 누르면 라벨이 빠진 스킬만 모아 봅니다. 카드에는 그 스킬이 있는 에이전트가 표시되고, 뒤의 +를 누르면 에이전트별로 켜고 끌 수 있습니다. 라이브러리에서 스킬을 삭제하는 항목은 카드의 ⋯ 메뉴에 있습니다. 카드 자체를 누르면 문서, 버전 기록, 에이전트 동기화 상세를 볼 수 있습니다."
       },
       "global": {
         "title": "전역 워크스페이스",
@@ -40,7 +40,7 @@
       },
       "projects": {
         "title": "프로젝트 워크스페이스",
-        "description": "프로젝트를 연결하면 에이전트별 로컬 스킬 폴더를 훑어보고 중앙 라이브러리와 견주어 변경을 가져오거나 내보냅니다. 프리셋 버튼으로 스킬 묶음을 활성화하거나, + 스킬 추가를 열어 여러 에이전트를 대상으로 고르며 라이브러리에서 가져옵니다."
+        "description": "프로젝트를 연결하면 에이전트별 로컬 스킬 폴더를 훑어보고 중앙 라이브러리와 견주어 변경을 가져오거나 내보냅니다. 프리셋 추가로 스킬 묶음을 추가하거나, + 스킬 추가를 열어 여러 에이전트를 대상으로 고르며 라이브러리에서 가져옵니다."
       },
       "backup": {
         "title": "백업과 동기화",
@@ -268,8 +268,6 @@
     "unsyncNothingToDo": "이 스킬은 아직 어떤 에이전트에도 동기화되지 않았습니다",
     "syncCompleted": "{{name}} 스킬을 에이전트 {{count}}개에 동기화했습니다",
     "unsyncCompleted": "{{name}} 스킬을 에이전트 {{count}}개에서 동기화 해제했습니다",
-    "targetClickInstall": "눌러서 설치",
-    "targetClickUninstall": "눌러서 제거",
     "targetInstalled": "{{name}} 스킬을 {{agent}}에 설치했습니다",
     "targetUninstalled": "{{name}} 스킬을 {{agent}}에서 제거했습니다",
     "gitRepoSync": "동기화",
@@ -340,6 +338,7 @@
     "agentCount": "에이전트 {{count}}개",
     "ready": "준비됨",
     "standby": "대기",
+    "agentToggleUnavailable": "사용 불가",
     "agentToggleNotInstalled": "설치 안 됨",
     "agentToggleDisabledGlobally": "설정에서 꺼 둠",
     "agentUnavailableCount": "{{count}}개 사용 불가",
@@ -438,7 +437,7 @@
     "batchSyncFailed": "대상 {{count}}개를 동기화하지 못했습니다",
     "batchSyncDialog": {
       "title": "스킬 {{count}}개를 에이전트에 동기화",
-      "description": "대상 에이전트를 선택하세요. 아직 없는 스킬만 추가됩니다. 동기화 해제는 카드의 에이전트 아이콘에서 하나씩 하세요.",
+      "description": "대상 에이전트를 선택하세요. 아직 없는 스킬만 추가됩니다. 동기화 해제는 카드의 +에서 하나씩 하세요.",
       "apply": "{{count}}개 동기화",
       "noAgents": "설치되어 있고 사용 중인 에이전트가 없습니다.",
       "allSynced": "선택한 스킬이 모두 이 에이전트에 이미 있습니다"
@@ -957,8 +956,6 @@
     "customAssignment": "에이전트 {{total}}개 중 {{assigned}}개",
     "agentAdded": "\"{{name}}\" 스킬을 {{agent}}에 추가했습니다",
     "agentRemoved": "\"{{name}}\" 스킬을 {{agent}}에서 뺐습니다",
-    "agentClickAdd": "눌러서 추가",
-    "agentClickRemove": "눌러서 빼기",
     "agentAddRequiresCenter": "이 스킬을 스킬 센터에 먼저 동기화해야 {{agent}}에 추가할 수 있습니다",
     "noSkillsToExport": "이 프로젝트에 추가할 수 있는 스킬이 없습니다",
     "import": "추가",
@@ -998,43 +995,34 @@
     "batchTagScopeNote": "태그는 중앙 라이브러리에 저장되므로 수정하면 이 스킬을 사용하는 모든 프로젝트에 적용됩니다. 이 프로젝트에만 있는 로컬 스킬은 변경되지 않습니다.",
     "revealInFileManager": "{{app}}에서 열기"
   },
-  "presetActions": {
-    "button": "프리셋 적용",
-    "applyToProject": "이 프로젝트에 프리셋 적용",
-    "applyToGlobal": "전역 워크스페이스에 프리셋 적용",
-    "preset": "프리셋",
-    "action": "동작",
-    "addMissing": "빠진 스킬 추가",
-    "removeMatching": "해당하는 스킬 제거",
-    "agents": "에이전트",
-    "selectAgents": "에이전트를 하나 이상 고르세요",
-    "noPresets": "쓸 수 있는 프리셋이 없습니다",
-    "noPresetSkills": "이 프리셋에는 스킬이 없습니다",
-    "addHelp": "빠진 스킬만 추가합니다. 이미 있는 스킬은 건너뜁니다.",
-    "removeHelp": "선택한 에이전트에서 선택한 스킬만 제거합니다.",
-    "addSummary": "추가할 스킬과 에이전트 조합 {{count}}개, 이미 있어 건너뛸 조합 {{skipped}}개.",
-    "removeSummary": "설치된 스킬과 에이전트 조합 {{count}}개를 골랐습니다.",
-    "willAddToAgents": "에이전트 {{count}}개에 추가",
-    "alreadyInSelectedAgents": "선택한 에이전트에 이미 있음",
-    "installedInAgents": "에이전트 {{count}}개에 설치됨",
-    "notInstalled": "설치 안 됨",
-    "addButton": "빠진 항목 추가({{count}})",
-    "removeButton": "선택 항목 제거({{count}})",
-    "addedToast": "스킬과 에이전트 조합 {{added}}개를 추가하고 이미 있는 {{skipped}}개는 건너뛰었습니다.",
-    "removedToast": "스킬과 에이전트 조합 {{removed}}개를 제거했습니다.",
-    "partialFailedToast": "작업 {{count}}건을 마치지 못했습니다",
-    "nothingToAdd": "빠진 스킬이 없어 추가할 항목이 없습니다",
-    "nothingToRemove": "제거할 스킬이 없습니다",
-    "statusActive": "활성",
-    "statusPartial": "{{installed}} / {{total}}",
-    "statusInactive": "추가 안 됨",
-    "activate": "활성화",
-    "deactivate": "비활성화"
+  "agentDots": {
+    "choose": "에이전트 선택",
+    "add": "에이전트에 추가"
   },
-  "presetBar": {
-    "shiftClickHint": "{{name}}, Shift+클릭으로 전환",
-    "skillCount": "스킬 {{count}}개",
-    "deactivateConfirm": "\"{{name}}\"에 설치된 스킬 {{count}}개를 모두 제거할까요?"
+  "presetActions": {
+    "menu": "프리셋 추가",
+    "appliesTo": "적용 대상: {{agents}}",
+    "add": "추가",
+    "addRest": "나머지 추가",
+    "remove": "제거",
+    "statusAll": "추가됨",
+    "statusNone": "추가 안 됨",
+    "statusSome": "스킬 {{total}}개 중 {{installed}}개 추가됨",
+    "statusEveryAgent": "스킬 {{total}}개 중 {{installed}}개가 에이전트 {{agents}}개 모두에 있음",
+    "statusSomeAgents": "일부 에이전트에만 있음",
+    "addTitle": "{{name}} 추가",
+    "addMessage": "스킬 {{count}}개를 아직 없는 에이전트에 추가합니다: {{agents}}.",
+    "sharedMessage": "다음 에이전트는 같은 폴더를 읽으므로 스킬이 함께 추가됩니다: {{agents}}.",
+    "blockedTitle": "{{name}}을(를) 추가하지 않았습니다",
+    "blockedMessage": "아래 경로에 이미 다른 내용이 있습니다. 변경된 것은 없습니다. 라이브러리에 추가하거나 옮긴 뒤 다시 시도하세요.",
+    "removeTitle": "{{name}} 제거",
+    "removeMessage": "다음 에이전트에서 스킬 {{count}}개를 제거합니다: {{agents}}. 라이브러리에는 그대로 남습니다.",
+    "addedToast": "{{name}} 추가됨",
+    "removedToast": "{{name}} 제거됨",
+    "partialFailedToast": "작업 {{count}}개 실패",
+    "addToAgents": "에이전트에 추가…",
+    "addToAgentsTitle": "{{name}}을(를) 에이전트에 추가",
+    "addToAgentsDescription": "에이전트를 선택하세요. 이 프리셋에서 아직 없는 스킬만 추가됩니다."
   },
   "globalWorkspace": {
     "title": "전역 워크스페이스",

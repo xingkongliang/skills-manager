@@ -107,7 +107,7 @@ export function useMultiSelect<T>({
   useEffect(() => {
     if (!isMultiSelect || !escapeEnabled) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || e.defaultPrevented) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
       setIsMultiSelect(false);
