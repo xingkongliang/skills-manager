@@ -1,7 +1,9 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../utils";
 import { diffExceedsBudget } from "../lib/diffBudget";
+import { getErrorMessage } from "../lib/error";
+import { diffDocuments, type DiffRowKind, type DiffSegment, type DocumentDiff } from "../lib/tauri";
 
 interface DocumentDiffViewerProps {
   original: string;
@@ -9,151 +11,15 @@ interface DocumentDiffViewerProps {
   className?: string;
 }
 
-type DiffRow =
-  | { type: "context"; leftNumber: number; rightNumber: number; leftContent: string; rightContent: string }
-  | { type: "removed"; leftNumber: number; rightNumber: null; leftContent: string; rightContent: "" }
-  | { type: "added"; leftNumber: null; rightNumber: number; leftContent: ""; rightContent: string };
+type Side = "left" | "right";
 
-interface DiffHunk {
-  id: string;
-  leftStart: number;
-  leftCount: number;
-  rightStart: number;
-  rightCount: number;
-  rows: DiffRow[];
+function changedOn(type: DiffRowKind, side: Side): boolean {
+  if (type === "modified") return true;
+  return side === "left" ? type === "removed" : type === "added";
 }
 
-const CONTEXT_LINES = 3;
-
-function buildDiffRows(original: string, updated: string): DiffRow[] {
-  const left = original.split("\n");
-  const right = updated.split("\n");
-  const dp = Array.from({ length: left.length + 1 }, () => Array<number>(right.length + 1).fill(0));
-
-  for (let i = left.length - 1; i >= 0; i -= 1) {
-    for (let j = right.length - 1; j >= 0; j -= 1) {
-      if (left[i] === right[j]) {
-        dp[i][j] = dp[i + 1][j + 1] + 1;
-      } else {
-        dp[i][j] = Math.max(dp[i + 1][j], dp[i][j + 1]);
-      }
-    }
-  }
-
-  const rows: DiffRow[] = [];
-  let i = 0;
-  let j = 0;
-  let leftNumber = 1;
-  let rightNumber = 1;
-
-  while (i < left.length && j < right.length) {
-    if (left[i] === right[j]) {
-      rows.push({
-        type: "context",
-        leftNumber,
-        rightNumber,
-        leftContent: left[i],
-        rightContent: right[j],
-      });
-      i += 1;
-      j += 1;
-      leftNumber += 1;
-      rightNumber += 1;
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-      rows.push({
-        type: "removed",
-        leftNumber,
-        rightNumber: null,
-        leftContent: left[i],
-        rightContent: "",
-      });
-      i += 1;
-      leftNumber += 1;
-    } else {
-      rows.push({
-        type: "added",
-        leftNumber: null,
-        rightNumber,
-        leftContent: "",
-        rightContent: right[j],
-      });
-      j += 1;
-      rightNumber += 1;
-    }
-  }
-
-  while (i < left.length) {
-    rows.push({
-      type: "removed",
-      leftNumber,
-      rightNumber: null,
-      leftContent: left[i],
-      rightContent: "",
-    });
-    i += 1;
-    leftNumber += 1;
-  }
-
-  while (j < right.length) {
-    rows.push({
-      type: "added",
-      leftNumber: null,
-      rightNumber,
-      leftContent: "",
-      rightContent: right[j],
-    });
-    j += 1;
-    rightNumber += 1;
-  }
-
-  return rows;
-}
-
-function buildHunks(rows: DiffRow[]): DiffHunk[] {
-  const changedIndexes = rows
-    .map((row, index) => ({ row, index }))
-    .filter(({ row }) => row.type !== "context")
-    .map(({ index }) => index);
-
-  if (changedIndexes.length === 0) return [];
-
-  const hunks: DiffHunk[] = [];
-  let start = Math.max(0, changedIndexes[0] - CONTEXT_LINES);
-  let end = Math.min(rows.length - 1, changedIndexes[0] + CONTEXT_LINES);
-
-  for (let i = 1; i < changedIndexes.length; i += 1) {
-    const nextStart = Math.max(0, changedIndexes[i] - CONTEXT_LINES);
-    const nextEnd = Math.min(rows.length - 1, changedIndexes[i] + CONTEXT_LINES);
-    if (nextStart <= end + 1) {
-      end = Math.max(end, nextEnd);
-    } else {
-      hunks.push(createHunk(rows, start, end, hunks.length));
-      start = nextStart;
-      end = nextEnd;
-    }
-  }
-
-  hunks.push(createHunk(rows, start, end, hunks.length));
-  return hunks;
-}
-
-function createHunk(rows: DiffRow[], start: number, end: number, index: number): DiffHunk {
-  const hunkRows = rows.slice(start, end + 1);
-  const leftNumbers = hunkRows.flatMap((row) => (row.leftNumber == null ? [] : [row.leftNumber]));
-  const rightNumbers = hunkRows.flatMap((row) => (row.rightNumber == null ? [] : [row.rightNumber]));
-
-  return {
-    id: `hunk-${index}-${start}-${end}`,
-    leftStart: leftNumbers[0] ?? 0,
-    leftCount: leftNumbers.length,
-    rightStart: rightNumbers[0] ?? 0,
-    rightCount: rightNumbers.length,
-    rows: hunkRows,
-  };
-}
-
-function cellTone(type: DiffRow["type"], side: "left" | "right") {
-  if (type === "removed" && side === "left") {
+function cellTone(type: DiffRowKind, side: Side) {
+  if (changedOn(type, side) && side === "left") {
     return {
       lineNoClass: "bg-[#ffd7d5] text-red-900 dark:bg-[#3c1618] dark:text-red-200",
       codeClass: "bg-[#ffebe9] text-red-950 dark:bg-[#2d1013] dark:text-red-50",
@@ -161,7 +27,7 @@ function cellTone(type: DiffRow["type"], side: "left" | "right") {
       markerClass: "text-red-700 dark:text-red-300",
     };
   }
-  if (type === "added" && side === "right") {
+  if (changedOn(type, side) && side === "right") {
     return {
       lineNoClass: "bg-[#aceebb] text-emerald-900 dark:bg-[#1b4721] dark:text-emerald-200",
       codeClass: "bg-[#dafbe1] text-emerald-950 dark:bg-[#12261e] dark:text-emerald-50",
@@ -177,19 +43,49 @@ function cellTone(type: DiffRow["type"], side: "left" | "right") {
   };
 }
 
+// The strong tint on the words that changed inside a replaced line, marked up
+// as <del> and <ins>; the line's -/+ marker stays. Forced-colors mode drops
+// background colours, so there the words get a strike-through or underline.
+// A carriage return is invisible, so a changed one shows as ␍.
+const REMOVED_WORD_CLASS = "bg-[#ffcecb] no-underline forced-colors:line-through dark:bg-[#7e2a29]";
+const ADDED_WORD_CLASS = "bg-[#abf2bc] no-underline forced-colors:underline dark:bg-[#1d572d]";
+
+function showLineEndingChange(text: string): string {
+  return text.replace(/\r/g, "␍");
+}
+
+function LineText({ content, segments, side }: { content: string; segments: DiffSegment[] | null; side: Side }) {
+  if (!segments || !content) return <>{content || " "}</>;
+  return (
+    <>
+      {segments.map((segment, index) =>
+        !segment.changed ? (
+          segment.text
+        ) : side === "left" ? (
+          <del key={index} className={REMOVED_WORD_CLASS}>{showLineEndingChange(segment.text)}</del>
+        ) : (
+          <ins key={index} className={ADDED_WORD_CLASS}>{showLineEndingChange(segment.text)}</ins>
+        )
+      )}
+    </>
+  );
+}
+
 function DiffCell({
   number,
   content,
+  segments,
   type,
   side,
 }: {
   number: number | null;
   content: string;
-  type: DiffRow["type"];
-  side: "left" | "right";
+  segments: DiffSegment[] | null;
+  type: DiffRowKind;
+  side: Side;
 }) {
   const tone = cellTone(type, side);
-  const marker = side === "left" ? (type === "removed" ? "-" : " ") : (type === "added" ? "+" : " ");
+  const marker = changedOn(type, side) ? (side === "left" ? "-" : "+") : " ";
 
   return (
     <>
@@ -205,27 +101,43 @@ function DiffCell({
         <span className={cn("mr-3 inline-block w-3 select-none text-center font-semibold", tone.markerClass)}>
           {marker}
         </span>
-        <span className="whitespace-pre-wrap break-words">{content || " "}</span>
+        <span className="whitespace-pre-wrap break-words">
+          <LineText content={content} segments={segments} side={side} />
+        </span>
       </td>
     </>
   );
 }
 
-export function DocumentDiffViewer({ original, updated, className }: DocumentDiffViewerProps) {
-  const { t } = useTranslation();
-  const tooLarge = useMemo(() => diffExceedsBudget(original, updated), [original, updated]);
-  const rows = useMemo(
-    () => (tooLarge ? [] : buildDiffRows(original, updated)),
-    [tooLarge, original, updated]
-  );
-  const hunks = useMemo(() => buildHunks(rows), [rows]);
+/** A fast diff renders without a "Comparing..." flash; a slow one shows it
+ * after this long. */
+const COMPUTING_NOTICE_DELAY_MS = 200;
 
-  if (tooLarge) {
+type Outcome = { status: "done"; diff: DocumentDiff } | { status: "failed"; error: unknown };
+
+/** Which texts a result or a slow notice belongs to. Compared by value, so a
+ * result is never shown as current for texts it was not computed from. */
+type Texts = { original: string; updated: string };
+
+function isFor(tagged: Texts | null, original: string, updated: string): boolean {
+  return tagged !== null && tagged.original === original && tagged.updated === updated;
+}
+
+function OutcomeView({ outcome, className }: { outcome: Outcome; className?: string }) {
+  const { t } = useTranslation();
+
+  if (outcome.status === "failed") {
     return (
-      <div className={cn("px-4 py-4 text-[12px] text-muted", className)}>
-        {t("common.diffTooLarge")}
+      <div className={cn("px-4 py-4 text-[12px] text-red-700 dark:text-red-300", className)} role="alert">
+        {t("common.diffFailed", { error: getErrorMessage(outcome.error, t("common.error")) })}
       </div>
     );
+  }
+
+  const { too_large: tooLarge, alignment_cut_short: cutShort, hunks } = outcome.diff;
+
+  if (tooLarge) {
+    return <div className={cn("px-4 py-4 text-[12px] text-muted", className)}>{t("common.diffTooLarge")}</div>;
   }
 
   if (hunks.length === 0) {
@@ -238,14 +150,19 @@ export function DocumentDiffViewer({ original, updated, className }: DocumentDif
 
   return (
     <div className={cn("space-y-4", className)}>
-      {hunks.map((hunk) => (
-        <div key={hunk.id} className="overflow-hidden rounded-xl border border-border-subtle bg-bg-secondary">
+      {cutShort ? (
+        <p className="px-1 text-[12px] text-muted" role="note">
+          {t("common.diffAlignmentCutShort")}
+        </p>
+      ) : null}
+      {hunks.map((hunk, hunkIndex) => (
+        <div key={hunkIndex} className="overflow-hidden rounded-xl border border-border-subtle bg-bg-secondary">
           <div className="grid grid-cols-2 border-b border-border-subtle bg-[#ddf4ff] dark:bg-[#0c2d40]">
             <div className="border-r border-border-subtle px-3 py-2 font-mono text-[11px] text-sky-800 dark:text-sky-300">
-              @@ -{hunk.leftStart},{hunk.leftCount}
+              @@ -{hunk.left_start},{hunk.left_count}
             </div>
             <div className="px-3 py-2 font-mono text-[11px] text-sky-800 dark:text-sky-300">
-              @@ +{hunk.rightStart},{hunk.rightCount}
+              @@ +{hunk.right_start},{hunk.right_count}
             </div>
           </div>
 
@@ -253,17 +170,19 @@ export function DocumentDiffViewer({ original, updated, className }: DocumentDif
             <table className="min-w-full border-collapse">
               <tbody>
                 {hunk.rows.map((row, index) => (
-                  <tr key={`${hunk.id}-${index}`} className="border-b border-border-subtle/80 last:border-b-0">
+                  <tr key={index} className="border-b border-border-subtle/80 last:border-b-0">
                     <DiffCell
-                      number={row.leftNumber}
-                      content={row.leftContent}
-                      type={row.type}
+                      number={row.left_number}
+                      content={row.left_content}
+                      segments={row.left_segments}
+                      type={row.kind}
                       side="left"
                     />
                     <DiffCell
-                      number={row.rightNumber}
-                      content={row.rightContent}
-                      type={row.type}
+                      number={row.right_number}
+                      content={row.right_content}
+                      segments={row.right_segments}
+                      type={row.kind}
                       side="right"
                     />
                   </tr>
@@ -273,6 +192,54 @@ export function DocumentDiffViewer({ original, updated, className }: DocumentDif
           </div>
         </div>
       ))}
+    </div>
+  );
+}
+
+export function DocumentDiffViewer({ original, updated, className }: DocumentDiffViewerProps) {
+  const { t } = useTranslation();
+  // The same size check as the command's: a pair too large to render is not
+  // sent to it at all.
+  const tooLarge = useMemo(() => diffExceedsBudget(original, updated), [original, updated]);
+  const [settled, setSettled] = useState<(Texts & { outcome: Outcome }) | null>(null);
+  const [slow, setSlow] = useState<Texts | null>(null);
+
+  useEffect(() => {
+    if (tooLarge) return;
+    let current = true;
+    diffDocuments(original, updated).then(
+      (diff) => {
+        if (current) setSettled({ original, updated, outcome: { status: "done", diff } });
+      },
+      (error: unknown) => {
+        if (current) setSettled({ original, updated, outcome: { status: "failed", error } });
+      }
+    );
+    const timer = setTimeout(() => {
+      if (current) setSlow({ original, updated });
+    }, COMPUTING_NOTICE_DELAY_MS);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [original, updated, tooLarge]);
+
+  if (tooLarge) {
+    return <div className={cn("px-4 py-4 text-[12px] text-muted", className)}>{t("common.diffTooLarge")}</div>;
+  }
+
+  const fresh = isFor(settled, original, updated);
+  let notice: ReactNode = null;
+  if (!fresh && isFor(slow, original, updated)) {
+    notice = <div className="px-4 py-4 text-[12px] text-muted">{t("common.diffComputing")}</div>;
+  }
+
+  // Until the diff of these texts arrives, the previous one stays on screen,
+  // marked busy; only the first load is blank.
+  return (
+    <div aria-busy={fresh ? undefined : "true"}>
+      {notice}
+      {settled ? <OutcomeView outcome={settled.outcome} className={className} /> : null}
     </div>
   );
 }
