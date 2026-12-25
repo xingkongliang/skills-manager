@@ -122,7 +122,7 @@
     },
     "connection": {
       "title": "連接",
-      "desc": "目前階段仍使用進階 Git URL。後續階段會把 GitHub 登入作為預設連接方式。",
+      "desc": "備份儲存到的 Git 儲存庫。使用 GitHub 登入會自動填入，也可以填寫自己的儲存庫網址。",
       "repository": "備份倉庫",
       "branch": "分支",
       "none": "未連接",
@@ -177,7 +177,7 @@
         "secrets": "API key、token 和代理憑證",
         "local": "本機路徑、應用設定和本機 Agent 連接"
       },
-      "sizeHint": "超大的技能目錄會拖慢備份。規劃中的預設限制是單一技能目錄 100 MB，超限技能保留在本機。",
+      "sizeHint": "超過 100 MB 的 Skill 資料夾只保留在本機，不會備份；先前已備份過的除外。",
       "repoTooLarge": "備份總大小為 {{size}}——超過 1 GB 後備份可能變慢。",
       "oversizedSkill": "「{{name}}」大小為 {{size}}——已在備份中；超大技能可能拖慢備份。",
       "oversizedExcluded": "「{{name}}」大小為 {{size}}——超過 100 MB 上限，僅保留在本機，不參與備份。"
@@ -412,7 +412,7 @@
     "selectedCount": "已選 {{count}} 個",
     "notShownCount": "（其中 {{count}} 個未顯示）",
     "selectHint": "點擊 Skill 開始選擇",
-    "batchUpdate": "更新 {{count}} 個",
+    "batchUpdate": "檢查並更新 {{count}} 個",
     "batchUpdated": "已批次更新 {{count}} 個 Skill",
     "batchAlreadyUpToDate": "{{count}} 個 Skill 已是最新",
     "batchUpdateFailed": "{{count}} 個 Skill 更新失敗",
@@ -794,6 +794,7 @@
     "remember": "記住我的選擇，下次不再詢問"
   },
   "common": {
+    "agentUnavailable": "Agent 無法使用",
     "loading": "載入中...",
     "error": "出錯了",
     "requestFailed": "請求失敗",

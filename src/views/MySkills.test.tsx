@@ -88,6 +88,18 @@ describe.each(["grid", "list"] as const)("MySkills %s accessibility", (mode) => 
     expect(mocks.openDetail).not.toHaveBeenCalled();
   });
 
+  it("keeps the update pill in its place while selecting, but as a label", async () => {
+    const node = await render(mode);
+    const pills = () => [...node.querySelectorAll(".app-panel *")].filter((e) =>
+      e.childElementCount <= 1 && /^mySkills\.update(Actions\.update|Status\.available)$/.test(e.textContent ?? ""));
+    const place = () => pills().map((pill) => [...pill.parentElement!.parentElement!.children].indexOf(pill.parentElement!));
+    expect(pills().map((pill) => pill.tagName)).toEqual(["BUTTON", "BUTTON"]);
+    const before = place();
+    click([...node.querySelectorAll("button")].find((b) => b.textContent === "mySkills.selectMode")!);
+    expect(pills().map((pill) => pill.tagName)).toEqual(["SPAN", "SPAN"]);
+    expect(place()).toEqual(before);
+  });
+
   it("has the preset's switches only on the page of a preset", async () => {
     expect((await render(mode)).querySelectorAll('[role="switch"]')).toHaveLength(2);
     cleanup();

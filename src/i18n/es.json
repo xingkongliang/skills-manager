@@ -102,7 +102,7 @@
     },
     "connection": {
       "branch": "Rama",
-      "desc": "URL Git avanzada para la implementación actual. El inicio de sesión con GitHub la reemplazará como flujo predeterminado en una fase posterior.",
+      "desc": "El repositorio Git donde se guardan las copias. Al iniciar sesión con GitHub se completa solo; también puedes indicar el tuyo.",
       "none": "Sin conexión",
       "repository": "Repositorio de copia",
       "title": "Conexión",
@@ -180,7 +180,7 @@
       "oversizedExcluded": "\"{{name}}\" tiene {{size}} — supera el límite de 100 MB, se conserva en esta máquina y no se respalda.",
       "oversizedSkill": "\"{{name}}\" tiene {{size}} — ya respaldado; los skills grandes pueden ralentizar las copias.",
       "repoTooLarge": "La copia tiene {{size}} en total — más de 1 GB puede ralentizarse.",
-      "sizeHint": "Las carpetas de skills muy grandes pueden ralentizar las copias. El límite predeterminado previsto es 100 MB por carpeta de skill; los skills más grandes se conservan localmente.",
+      "sizeHint": "Las carpetas de skills de más de 100 MB se quedan en este equipo y no se incluyen en la copia, salvo que ya estuvieran en ella.",
       "title": "Alcance de la copia"
     },
     "status": {
@@ -267,7 +267,7 @@
     "batchTagsFailed": "No se pudieron actualizar las etiquetas de {{count}} skills",
     "batchTagsUpdated": "Etiquetas actualizadas para {{count}} skills",
     "batchToggleFailed": "No se pudieron actualizar {{count}} skills",
-    "batchUpdate": "Actualizar {{count}}",
+    "batchUpdate": "Buscar y actualizar {{count}}",
     "batchUpdateFailed": "No se pudieron actualizar {{count}} skills",
     "batchUpdated": "{{count}} skills actualizados",
     "cancelSelect": "Cancelar selección",
@@ -781,6 +781,7 @@
     "remember": "Recordar mi elección para la próxima vez"
   },
   "common": {
+    "agentUnavailable": "agente no disponible",
     "loading": "Cargando…",
     "error": "Algo salió mal",
     "requestFailed": "La solicitud falló",

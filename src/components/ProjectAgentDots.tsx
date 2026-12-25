@@ -90,9 +90,9 @@ export function ProjectAgentDots({
   };
 
   const stateTitle: Record<DotState, string> = {
-    synced: " · assigned",
-    available: " · available",
-    orphan: " · assigned · agent unavailable",
+    synced: "",
+    available: "",
+    orphan: ` · ${t("common.agentUnavailable")}`,
   };
 
   const clickHint: Record<DotState, string> = {
@@ -172,7 +172,7 @@ export function ProjectAgentDots({
         </button>
       ) : (
         <span
-          title={`+${hiddenCount} more agents`}
+          title={dots.slice(collapsedDots.length).map((dot) => dot.displayName).join(", ")}
           className={cn(
             "inline-flex shrink-0 select-none items-center justify-center rounded-[4px] border border-border-subtle bg-surface-hover font-mono font-semibold text-faint",
             dim,

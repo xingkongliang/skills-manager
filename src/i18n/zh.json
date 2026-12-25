@@ -123,7 +123,7 @@
     },
     "connection": {
       "title": "连接",
-      "desc": "当前阶段仍使用高级 Git URL。后续阶段会把 GitHub 登录作为默认连接方式。",
+      "desc": "备份保存到的 Git 仓库。用 GitHub 登录会自动填好，也可以填自己的仓库地址。",
       "repository": "备份仓库",
       "branch": "分支",
       "none": "未连接",
@@ -178,7 +178,7 @@
         "secrets": "API key、token 和代理凭证",
         "local": "本机路径、应用设置和本机 Agent 接线"
       },
-      "sizeHint": "超大的技能目录会拖慢备份。规划中的默认限制是单个技能目录 100 MB，超限技能保留在本机。",
+      "sizeHint": "超过 100 MB 的 Skill 文件夹只保留在本机，不会备份；之前已经备份过的除外。",
       "repoTooLarge": "备份总大小为 {{size}}——超过 1 GB 后备份可能变慢。",
       "oversizedSkill": "「{{name}}」大小为 {{size}}——已在备份中；超大技能可能拖慢备份。",
       "oversizedExcluded": "「{{name}}」大小为 {{size}}——超过 100 MB 上限，仅保留在本机，不参与备份。"
@@ -437,7 +437,7 @@
     "selectedCount": "已选 {{count}} 个",
     "notShownCount": "（其中 {{count}} 个未显示）",
     "selectHint": "点击 Skill 开始选择",
-    "batchUpdate": "更新 {{count}} 个",
+    "batchUpdate": "检查并更新 {{count}} 个",
     "newRepoSkills": {
       "message": "{{repo}} 新增了 {{count}} 个 Skill：{{names}}",
       "choose": "选择安装",
@@ -860,6 +860,7 @@
     "remember": "记住我的选择，下次不再提示"
   },
   "common": {
+    "agentUnavailable": "Agent 不可用",
     "noContentChanges": "内容没有变化",
     "loading": "加载中...",
     "error": "出错了",
