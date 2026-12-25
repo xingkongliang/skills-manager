@@ -16,6 +16,7 @@ import {
   ChevronRight,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import { toast } from "sonner";
 import { cn } from "../utils";
 import { useApp } from "../context/AppContext";
@@ -29,18 +30,67 @@ import type { SyncHealth } from "../lib/tauri";
 import { getPresetIconOption } from "../lib/presetIcons";
 import { IS_MACOS } from "../lib/platform";
 
-function getSyncHealthIndicator(health: SyncHealth, skillCount: number): { color: string; title: string } | null {
+function getSyncHealthIndicator(health: SyncHealth, skillCount: number, t: TFunction): { color: string; title: string } | null {
   if (skillCount === 0) return null;
-  if (health.diverged > 0) return { color: "bg-red-400", title: `${health.diverged} diverged` };
+  if (health.diverged > 0) return { color: "bg-red-400", title: t("sidebar.health.diverged", { count: health.diverged }) };
   if (health.project_newer > 0 || health.center_newer > 0) {
     const parts: string[] = [];
-    if (health.project_newer > 0) parts.push(`${health.project_newer} project newer`);
-    if (health.center_newer > 0) parts.push(`${health.center_newer} center newer`);
+    if (health.project_newer > 0) parts.push(t("sidebar.health.projectNewer", { count: health.project_newer }));
+    if (health.center_newer > 0) parts.push(t("sidebar.health.libraryNewer", { count: health.center_newer }));
     return { color: "bg-amber-400", title: parts.join(", ") };
   }
-  if (health.project_only > 0) return { color: "bg-blue-400", title: `${health.project_only} project only` };
-  if (health.in_sync === skillCount) return { color: "bg-emerald-400", title: "All in sync" };
+  if (health.project_only > 0) return { color: "bg-blue-400", title: t("sidebar.health.projectOnly", { count: health.project_only }) };
+  if (health.in_sync === skillCount) return { color: "bg-emerald-400", title: t("sidebar.health.inSync") };
   return null;
+}
+
+const COLLAPSED_KEY = "skills-manager.sidebarCollapsed";
+type Group = "agents" | "presets" | "projects";
+
+function storedCollapsed(): Group[] {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? "[]");
+    return Array.isArray(value) ? value : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Heading of a sidebar group: folds it, and adds to it where that is possible. */
+function GroupHeader({ label, open, onToggle, addLabel, onAdd }: {
+  label: string;
+  open: boolean;
+  onToggle: () => void;
+  addLabel?: string;
+  onAdd?: () => void;
+}) {
+  const Chevron = open ? ChevronDown : ChevronRight;
+  return (
+    <div className="mb-1 flex h-6 items-center gap-1 pl-2.5 pr-1">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        className="flex min-w-0 flex-1 items-center gap-1 text-left outline-none"
+      >
+        <Chevron className="h-3 w-3 shrink-0 text-faint" />
+        <span className="truncate text-[12px] font-semibold tracking-[0.01em] text-muted whitespace-nowrap">
+          {label}
+        </span>
+      </button>
+      {onAdd && (
+        <button
+          type="button"
+          onClick={onAdd}
+          title={addLabel}
+          aria-label={addLabel}
+          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted outline-none transition-colors hover:bg-surface-hover hover:text-secondary"
+        >
+          <Plus className="h-3.5 w-3.5" />
+        </button>
+      )}
+    </div>
+  );
 }
 
 export function Sidebar() {
@@ -59,9 +109,26 @@ export function Sidebar() {
   const [orderedTools, setOrderedTools] = useState(installedTools);
   const presetReorderQueueRef = useRef<Promise<void>>(Promise.resolve());
   const projectReorderQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const [presetsOpen, setPresetsOpen] = useState(true);
-  const [projectsOpen, setProjectsOpen] = useState(true);
-  const [globalWorkspaceOpen, setGlobalWorkspaceOpen] = useState(true);
+  const [collapsed, setCollapsed] = useState(storedCollapsed);
+  const isOpen = (group: Group) => !collapsed.includes(group);
+  const toggleGroup = (group: Group) => {
+    const next = isOpen(group) ? [...collapsed, group] : collapsed.filter((g) => g !== group);
+    setCollapsed(next);
+    localStorage.setItem(COLLAPSED_KEY, JSON.stringify(next));
+  };
+
+  // The list hides its scrollbar, so it has to say that it goes on.
+  const listRef = useRef<HTMLDivElement>(null);
+  const [moreBelow, setMoreBelow] = useState(false);
+  const checkMoreBelow = () => {
+    const list = listRef.current;
+    if (list) setMoreBelow(list.scrollHeight - list.scrollTop - list.clientHeight > 4);
+  };
+  useEffect(checkMoreBelow);
+  useEffect(() => {
+    window.addEventListener("resize", checkMoreBelow);
+    return () => window.removeEventListener("resize", checkMoreBelow);
+  }, []);
 
   const globalSkillsByAgent = useMemo(() => {
     const map: Record<string, number> = {};
@@ -246,23 +313,15 @@ export function Sidebar() {
         <div className="mx-3 mt-3.5 mb-2.5 border-t border-border-subtle" />
 
         {/* Scrollable section */}
-        <div className="px-2.5 flex-1 overflow-y-auto scrollbar-hide min-h-0">
+        <div ref={listRef} onScroll={checkMoreBelow} className="px-2.5 pb-2 flex-1 overflow-y-auto scrollbar-hide min-h-0">
 
           {/* ── Global workspace ── */}
-          <div className="mb-1.5 px-2.5 flex items-center gap-1">
-            <button
-              onClick={() => setGlobalWorkspaceOpen((v) => !v)}
-              className="flex min-w-0 flex-1 items-center gap-1 text-left outline-none"
-            >
-              {globalWorkspaceOpen
-                ? <ChevronDown className="h-3 w-3 shrink-0 text-faint" />
-                : <ChevronRight className="h-3 w-3 shrink-0 text-faint" />}
-              <span className="truncate text-[12px] font-semibold tracking-[0.01em] text-muted whitespace-nowrap">
-                {t("sidebar.globalWorkspace")}
-              </span>
-            </button>
-          </div>
-          {globalWorkspaceOpen && (
+          <GroupHeader
+            label={t("sidebar.globalWorkspace")}
+            open={isOpen("agents")}
+            onToggle={() => toggleGroup("agents")}
+          />
+          {isOpen("agents") && (
             <>
               {/* Pinned overview item */}
               {(() => {
@@ -271,7 +330,7 @@ export function Sidebar() {
                   <Link
                     to="/global-workspace"
                     className={cn(
-                      "mb-0.5 flex items-center gap-2 px-2.5 py-[7px] rounded-md text-[14px] leading-5 transition-colors outline-none",
+                      "mb-0.5 flex items-center gap-2 px-2.5 py-[5px] rounded-md text-[14px] leading-5 transition-colors outline-none",
                       isActive
                         ? "bg-surface-active font-medium text-primary"
                         : "text-tertiary hover:text-secondary hover:bg-surface-hover"
@@ -317,7 +376,7 @@ export function Sidebar() {
                                   <button
                                     onClick={() => navigate(`/global-workspace/${tool.key}`)}
                                     className={cn(
-                                      "flex min-w-0 flex-1 items-center gap-2 px-2.5 py-[7px] text-left text-[14px] leading-5 outline-none",
+                                      "flex min-w-0 flex-1 items-center gap-2 px-2.5 py-[5px] text-left text-[14px] leading-5 outline-none",
                                       isActive ? "font-medium text-primary" : "text-tertiary group-hover:text-secondary"
                                     )}
                                   >
@@ -368,23 +427,134 @@ export function Sidebar() {
           )}
 
           {/* Divider */}
-          <div className="mx-0.5 mt-3.5 mb-2.5 border-t border-border-subtle" />
+          <div className="mx-0.5 mt-2.5 mb-2 border-t border-border-subtle" />
+
+          {/* ── Presets ── */}
+          <GroupHeader
+            label={t("sidebar.presets")}
+            open={isOpen("presets")}
+            onToggle={() => toggleGroup("presets")}
+            addLabel={t("sidebar.newPreset")}
+            onAdd={() => setShowCreate(true)}
+          />
+          {isOpen("presets") && (
+            <>
+              <DragDropContext onDragEnd={handleDragEnd}>
+                <Droppable droppableId="presets">
+                  {(droppableProvided) => (
+                    <div
+                      className="space-y-0.5"
+                      ref={droppableProvided.innerRef}
+                      {...droppableProvided.droppableProps}
+                    >
+                      {orderedPresets.map((preset, index) => {
+                        const isActive = location.pathname === `/preset/${preset.id}`;
+                        const presetIcon = getPresetIconOption(preset);
+                        const PresetIcon = presetIcon.icon;
+                        return (
+                          <Draggable key={preset.id} draggableId={preset.id} index={index}>
+                            {(provided) => (
+                              <div
+                                ref={provided.innerRef}
+                                {...provided.draggableProps}
+                                className={cn(
+                                  "group relative flex items-center rounded-md transition-colors",
+                                  isActive ? "bg-surface-active" : "hover:bg-surface-hover"
+                                )}
+                              >
+                                <button
+                                  onClick={() => handleSwitchPreset(preset.id)}
+                                  title={preset.description ? `${preset.name} — ${preset.description}` : preset.name}
+                                  className={cn(
+                                    "flex min-w-0 flex-1 items-center gap-2 px-2.5 py-[5px] text-left text-[14px] leading-5 outline-none",
+                                    isActive ? "font-medium text-primary" : "text-tertiary group-hover:text-secondary"
+                                  )}
+                                >
+                                  <span
+                                    className={cn(
+                                      "flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[4px] border",
+                                      isActive
+                                        ? `${presetIcon.activeClass} ${presetIcon.colorClass}`
+                                        : "border-border bg-surface text-muted group-hover:border-border group-hover:text-tertiary"
+                                    )}
+                                  >
+                                    <PresetIcon className="h-3 w-3" />
+                                  </span>
+                                  <span className="flex-1 truncate">{preset.name}</span>
+                                  <span className="ml-auto flex h-[18px] w-[32px] shrink-0 items-center justify-end group-hover:hidden">
+                                    {preset.skill_count > 0 && (
+                                      <span
+                                        className={cn(
+                                          "min-w-[18px] rounded-full px-1.5 text-center text-[12px] font-medium leading-[18px] tabular-nums",
+                                          isActive
+                                            ? "bg-accent-bg text-accent-light"
+                                            : "bg-surface-hover text-muted"
+                                        )}
+                                      >
+                                        {preset.skill_count}
+                                      </span>
+                                    )}
+                                  </span>
+                                </button>
+                                <div className={cn(
+                                  "absolute right-1 flex items-center rounded-md invisible opacity-0 transition-opacity group-hover:visible group-hover:opacity-100",
+                                  isActive ? "bg-surface-active" : "bg-surface-hover"
+                                )}>
+                                  <div
+                                    {...provided.dragHandleProps}
+                                    className="rounded-md p-1 text-faint cursor-grab active:cursor-grabbing"
+                                  >
+                                    <GripVertical className="h-3 w-3" />
+                                  </div>
+                                  <button
+                                    onClick={(event) => handleRenameClick(event, preset)}
+                                    className="rounded-md p-1 text-faint transition hover:text-secondary"
+                                    title={t("common.edit")}
+                                  >
+                                    <Pencil className="h-3 w-3" />
+                                  </button>
+                                  <button
+                                    onClick={(event) => handleDeleteClick(event, preset)}
+                                    className="rounded-md p-1 text-faint transition hover:text-red-600 dark:hover:text-red-400"
+                                    title={t("common.delete")}
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </Draggable>
+                        );
+                      })}
+                      {droppableProvided.placeholder}
+                    </div>
+                  )}
+                </Droppable>
+              </DragDropContext>
+              {orderedPresets.length === 0 && (
+                <button
+                  onClick={() => setShowCreate(true)}
+                  className="flex items-center gap-2 px-2.5 py-[5px] mt-1 rounded-md text-[14px] leading-5 text-muted hover:text-secondary hover:bg-surface-hover transition-colors w-full outline-none"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  {t("sidebar.newPreset")}
+                </button>
+              )}
+            </>
+          )}
+
+          {/* Divider */}
+          <div className="mx-0.5 mt-2.5 mb-2 border-t border-border-subtle" />
 
           {/* ── Projects ── */}
-          <div className="mb-1.5 px-2.5 flex items-center gap-1">
-            <button
-              onClick={() => setProjectsOpen((v) => !v)}
-              className="flex min-w-0 flex-1 items-center gap-1 text-left outline-none"
-            >
-              {projectsOpen
-                ? <ChevronDown className="h-3 w-3 shrink-0 text-faint" />
-                : <ChevronRight className="h-3 w-3 shrink-0 text-faint" />}
-              <span className="truncate text-[12px] font-semibold tracking-[0.01em] text-muted whitespace-nowrap">
-                {t("sidebar.projects")}
-              </span>
-            </button>
-          </div>
-          {projectsOpen && (
+          <GroupHeader
+            label={t("sidebar.projects")}
+            open={isOpen("projects")}
+            onToggle={() => toggleGroup("projects")}
+            addLabel={t("sidebar.addProject")}
+            onAdd={() => setShowAddProject(true)}
+          />
+          {isOpen("projects") && (
             <>
               <DragDropContext onDragEnd={handleProjectDragEnd}>
                 <Droppable droppableId="projects">
@@ -396,7 +566,7 @@ export function Sidebar() {
                     >
                       {orderedProjects.map((project, index) => {
                         const isActive = location.pathname === `/project/${project.id}`;
-                        const healthIndicator = getSyncHealthIndicator(project.sync_health, project.skill_count);
+                        const healthIndicator = getSyncHealthIndicator(project.sync_health, project.skill_count, t);
                         return (
                           <Draggable key={project.id} draggableId={project.id} index={index}>
                             {(provided) => (
@@ -411,7 +581,7 @@ export function Sidebar() {
                                 <button
                                   onClick={() => navigate(`/project/${project.id}`)}
                                   className={cn(
-                                    "flex min-w-0 flex-1 items-center gap-2 px-2.5 py-[7px] text-left text-[14px] leading-5 outline-none",
+                                    "flex min-w-0 flex-1 items-center gap-2 px-2.5 py-[5px] text-left text-[14px] leading-5 outline-none",
                                     isActive ? "font-medium text-primary" : "text-tertiary group-hover:text-secondary"
                                   )}
                                 >
@@ -483,140 +653,27 @@ export function Sidebar() {
                   )}
                 </Droppable>
               </DragDropContext>
-              <button
-                onClick={() => setShowAddProject(true)}
-                className="flex items-center gap-2 px-2.5 py-[7px] mt-1 rounded-md text-[14px] leading-5 text-muted hover:text-secondary hover:bg-surface-hover transition-colors w-full outline-none"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                {t("sidebar.addProject")}
-              </button>
-            </>
-          )}
-
-          {/* Divider */}
-          <div className="mx-0.5 mt-3.5 mb-2.5 border-t border-border-subtle" />
-
-          {/* ── Presets ── */}
-          <div className="mb-1.5 px-2.5 flex items-center gap-1">
-            <button
-              onClick={() => setPresetsOpen((v) => !v)}
-              className="flex min-w-0 flex-1 items-center gap-1 text-left outline-none"
-            >
-              {presetsOpen
-                ? <ChevronDown className="h-3 w-3 shrink-0 text-faint" />
-                : <ChevronRight className="h-3 w-3 shrink-0 text-faint" />}
-              <span className="truncate text-[12px] font-semibold tracking-[0.01em] text-muted whitespace-nowrap">
-                {t("sidebar.presets")}
-              </span>
-            </button>
-          </div>
-          {presetsOpen && (
-            <>
-              <DragDropContext onDragEnd={handleDragEnd}>
-                <Droppable droppableId="presets">
-                  {(droppableProvided) => (
-                    <div
-                      className="space-y-0.5"
-                      ref={droppableProvided.innerRef}
-                      {...droppableProvided.droppableProps}
-                    >
-                      {orderedPresets.map((preset, index) => {
-                        const isActive = location.pathname === `/preset/${preset.id}`;
-                        const presetIcon = getPresetIconOption(preset);
-                        const PresetIcon = presetIcon.icon;
-                        return (
-                          <Draggable key={preset.id} draggableId={preset.id} index={index}>
-                            {(provided) => (
-                              <div
-                                ref={provided.innerRef}
-                                {...provided.draggableProps}
-                                className={cn(
-                                  "group relative flex items-center rounded-md transition-colors",
-                                  isActive ? "bg-surface-active" : "hover:bg-surface-hover"
-                                )}
-                              >
-                                <button
-                                  onClick={() => handleSwitchPreset(preset.id)}
-                                  title={preset.description ? `${preset.name} — ${preset.description}` : preset.name}
-                                  className={cn(
-                                    "flex min-w-0 flex-1 items-center gap-2 px-2.5 py-[7px] text-left text-[14px] leading-5 outline-none",
-                                    isActive ? "font-medium text-primary" : "text-tertiary group-hover:text-secondary"
-                                  )}
-                                >
-                                  <span
-                                    className={cn(
-                                      "flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[4px] border",
-                                      isActive
-                                        ? `${presetIcon.activeClass} ${presetIcon.colorClass}`
-                                        : "border-border bg-surface text-muted group-hover:border-border group-hover:text-tertiary"
-                                    )}
-                                  >
-                                    <PresetIcon className="h-3 w-3" />
-                                  </span>
-                                  <span className="flex-1 truncate">{preset.name}</span>
-                                  <span className="ml-auto flex h-[18px] w-[32px] shrink-0 items-center justify-end group-hover:hidden">
-                                    {preset.skill_count > 0 && (
-                                      <span
-                                        className={cn(
-                                          "min-w-[18px] rounded-full px-1.5 text-center text-[12px] font-medium leading-[18px] tabular-nums",
-                                          isActive
-                                            ? "bg-accent-bg text-accent-light"
-                                            : "bg-surface-hover text-muted"
-                                        )}
-                                      >
-                                        {preset.skill_count}
-                                      </span>
-                                    )}
-                                  </span>
-                                </button>
-                                <div className={cn(
-                                  "absolute right-1 flex items-center rounded-md invisible opacity-0 transition-opacity group-hover:visible group-hover:opacity-100",
-                                  isActive ? "bg-surface-active" : "bg-surface-hover"
-                                )}>
-                                  <div
-                                    {...provided.dragHandleProps}
-                                    className="rounded-md p-1 text-faint cursor-grab active:cursor-grabbing"
-                                  >
-                                    <GripVertical className="h-3 w-3" />
-                                  </div>
-                                  <button
-                                    onClick={(event) => handleRenameClick(event, preset)}
-                                    className="rounded-md p-1 text-faint transition hover:text-secondary"
-                                    title={t("common.edit")}
-                                  >
-                                    <Pencil className="h-3 w-3" />
-                                  </button>
-                                  <button
-                                    onClick={(event) => handleDeleteClick(event, preset)}
-                                    className="rounded-md p-1 text-faint transition hover:text-red-600 dark:hover:text-red-400"
-                                    title={t("common.delete")}
-                                  >
-                                    <Trash2 className="h-3 w-3" />
-                                  </button>
-                                </div>
-                              </div>
-                            )}
-                          </Draggable>
-                        );
-                      })}
-                      {droppableProvided.placeholder}
-                    </div>
-                  )}
-                </Droppable>
-              </DragDropContext>
-              <button
-                onClick={() => setShowCreate(true)}
-                className="flex items-center gap-2 px-2.5 py-[7px] mt-1 rounded-md text-[14px] leading-5 text-muted hover:text-secondary hover:bg-surface-hover transition-colors w-full outline-none"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                {t("sidebar.newPreset")}
-              </button>
+              {orderedProjects.length === 0 && (
+                <button
+                  onClick={() => setShowAddProject(true)}
+                  className="flex items-center gap-2 px-2.5 py-[5px] mt-1 rounded-md text-[14px] leading-5 text-muted hover:text-secondary hover:bg-surface-hover transition-colors w-full outline-none"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  {t("sidebar.addProject")}
+                </button>
+              )}
             </>
           )}
         </div>
 
         {/* Settings */}
-        <div className="p-2.5 border-t border-border-subtle shrink-0">
+        <div className="relative p-2.5 border-t border-border-subtle shrink-0">
+          {moreBelow && (
+            <div
+              data-more-below
+              className="pointer-events-none absolute inset-x-0 bottom-full z-10 mb-px h-6 bg-gradient-to-t from-bg-secondary to-transparent"
+            />
+          )}
           <Link
             to="/settings"
             className={cn(
