@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.50.0] - 2026-12-25
+
+### Release Overview
+- Skill cards show which agents have a skill, an agent's page shows how much of each preset it has, and three more agents are supported.
+
+### User-facing
+- **See which agents have a skill** — A card shows only the agents that have the skill. The **+** next to them opens a list with a switch for each agent. Before, some could be hidden behind a number (#806).
+- **See how much of a preset is added** — On an agent's or a project's page, each preset says whether it is added, or how much of it. Click it to add it, add the rest or remove it. Before, one click changed the agent at once (#806).
+- **Presets on All Agents ask first** — They are now in an **Add Preset** menu, which names the agents it will change before it adds anything (#806).
+- **Add a preset to the agents you pick** — A preset's own page has a button for it (#806).
+- **Presets come before projects in the sidebar** — The buttons for a new preset and a new project are now on the group headings, folded groups stay folded, and the list fades out while there is more below (#805).
+- **Three more agents** — Freebuff, thanks to @JonathanPitre (#753), CodeArts Doer, thanks to @sunianyu (#796), and Rovo CLI, thanks to @sraizada42 (#789).
+- **Fixed: Escape closed too much** — Pressing it in a confirmation no longer also ends selecting several skills (#806).
+- **Fixed: cards changed height while selecting** — The update label stays where it is (#804).
+- **Fixed: outdated text on the Backup page** — It described GitHub sign-in and the 100 MB limit as planned. Both are already there (#804).
+
+### Developer & Governance
+- **CLI change** (the CLI is the agents' interface): in `skills list`, `skills show` and `skills status`, a skill that contains other skills lists their names in the new `children` field, and `skills list --query` also finds it by those names. Other skills have no such field. Thanks to @sunianyu (#795).
+- An agent without a default project folder, such as Rovo CLI, is no longer resolved to the project's root folder (#789).
+
 ## [1.49.0] - 2026-12-24
 
 ### Release Overview
