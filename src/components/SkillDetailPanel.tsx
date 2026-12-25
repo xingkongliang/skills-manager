@@ -39,6 +39,7 @@ import {
   type SkillSourceDiff,
   type ToolInfo,
 } from "../lib/tauri";
+import { SkillLatestChangePanel } from "./SkillLatestChangePanel";
 import { SkillSourceDiffViewer } from "./SkillSourceDiffViewer";
 import { DetailSheet } from "./DetailSheet";
 import { SkillMarkdown } from "./SkillMarkdown";
@@ -52,7 +53,7 @@ import { resolveRelativePath } from "../lib/relativeLink";
 import { DetailEmptyPaper, DetailEmptyState, DetailPaper } from "./DetailPaper";
 import { ToggleSwitch } from "./ToggleSwitch";
 
-type ContentTab = "local" | "diff" | "source" | "files";
+type ContentTab = "local" | "latestChange" | "diff" | "source" | "files";
 
 interface Props {
   skill: ManagedSkill | null;
@@ -460,6 +461,7 @@ function SkillDetailPanelContent({
 
   const tabs: SegmentedTab<ContentTab>[] = [
     { key: "local", label: t("mySkills.docTabs.local") },
+    { key: "latestChange", label: t("mySkills.docTabs.latestChange") },
     ...(supportsSourceDiff
       ? [
           { key: "diff" as const, label: t("mySkills.docTabs.diff") },
@@ -475,7 +477,10 @@ function SkillDetailPanelContent({
   // Documents sit on a white paper; the diff and the file list are panels of
   // their own and stay on the grey background.
   let body: ReactNode;
-  if (contentTab === "diff") {
+  if (contentTab === "latestChange") {
+    // A failed update can have replaced the files and records only its check time.
+    body = <SkillLatestChangePanel key={`${localDocVersion}:${skill.last_checked_at}`} skillId={skillId} />;
+  } else if (contentTab === "diff") {
     body = activeSourceDiff
       ? <SkillSourceDiffViewer entries={activeSourceDiff.entries} truncated={activeSourceDiff.truncated} />
       : sourceDiffFailed ? unavailablePaper : loadingPaper;

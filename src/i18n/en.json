@@ -335,6 +335,7 @@
     "sourceRevision": "Revision",
     "docTabs": {
       "local": "Local",
+      "latestChange": "Latest change",
       "diff": "Diff",
       "source": "Source",
       "files": "Files"
@@ -353,9 +354,19 @@
       "summary": {
         "binary": "Binary file changed",
         "too_large": "File changed but is too large to preview",
+        "unreadable": "File could not be read, so its change is not shown",
         "permission_only": "Only file permissions changed",
         "omitted": "File changed; too many changes to load its content here"
       }
+    },
+    "latestChange": {
+      "none": "No change recorded yet. What an update, re-import or relink changes in this skill's files will show here.",
+      "loadFailed": "Could not read the latest change: {{error}}",
+      "notRecorded": "The update on {{date}} was applied, but what it changed could not be recorded: {{error}}",
+      "updatedAt": "Updated {{date}}",
+      "changedSince": "The library copy no longer matches this update: something not recorded here changed it, such as an edit, a reinstall or a backup sync, or the update was interrupted.",
+      "libraryUnreadable": "The library copy could not be read, so it is unknown whether it changed since this update.",
+      "truncated": "Showing the first {{count}} changed files; this update changed more."
     },
     "localSource": "Local library",
     "agentCount": "{{count}} agents",

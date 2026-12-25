@@ -335,6 +335,7 @@
     "sourceRevision": "版本",
     "docTabs": {
       "local": "本地",
+      "latestChange": "最近变更",
       "diff": "差异",
       "source": "来源",
       "files": "文件"
@@ -353,9 +354,19 @@
       "summary": {
         "binary": "二进制文件已变更",
         "too_large": "文件已变更，但过大无法预览",
+        "unreadable": "无法读取该文件，因此不显示它的改动",
         "permission_only": "仅文件权限发生变化",
         "omitted": "文件已变更；改动太多，这里不加载它的内容"
       }
+    },
+    "latestChange": {
+      "none": "还没有记录到变更。更新、重新导入或重新关联改动此 Skill 的文件后，会显示在这里。",
+      "loadFailed": "无法读取最近变更：{{error}}",
+      "notRecorded": "{{date}} 的更新已完成，但未能记录它改动了什么：{{error}}",
+      "updatedAt": "更新于 {{date}}",
+      "changedSince": "中心库中的文件与这次更新不一致：可能有这里没有记录的改动，例如手动编辑、重新安装或备份同步，也可能是更新中断了。",
+      "libraryUnreadable": "无法读取中心库中的文件，因此不知道这次更新之后它是否又有变化。",
+      "truncated": "只显示前 {{count}} 个有变化的文件，这次更新实际还改动了更多。"
     },
     "localSource": "本地仓库",
     "agentCount": "{{count}} 个 Agent",

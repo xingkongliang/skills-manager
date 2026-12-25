@@ -18,6 +18,7 @@ vi.mock("../lib/tauri", () => ({
   getSkillDocument: vi.fn(() => new Promise(() => {})),
   getSourceSkillDocument: vi.fn(() => new Promise(() => {})),
   getSkillSourceDiff: vi.fn(() => new Promise(() => {})),
+  getSkillLatestChange: vi.fn(() => new Promise(() => {})),
   listSkillFiles: vi.fn(() => new Promise(() => {})),
   readSkillFile: vi.fn(() => new Promise(() => {})),
   revealSkillFolder: vi.fn(() => Promise.resolve()),
@@ -280,4 +281,25 @@ it("labels an upstream removal without offering it as an update", async () => {
   await render({ ...gitSkill, update_status: "source_gone" });
   expect(document.body.textContent).toContain("mySkills.updateStatus.sourceGone");
   expect(document.body.textContent).not.toContain("mySkills.updateActions.alreadyUpToDate");
+});
+
+describe("SkillDetailPanel latest change", () => {
+  // A skill without a source has no Diff tab, but an update may have changed
+  // it before the source was detached.
+  it("offers the latest change of a skill without a source, loaded when opened", async () => {
+    await render(skill);
+    expect(api.getSkillLatestChange).not.toHaveBeenCalled();
+    await act(async () => tab("mySkills.docTabs.latestChange").click());
+    expect(api.getSkillLatestChange).toHaveBeenCalledWith("demo");
+  });
+
+  it("loads it again when the open skill is updated", async () => {
+    await render(skill);
+    await act(async () => tab("mySkills.docTabs.latestChange").click());
+    await render({ ...skill, updated_at: 1 });
+    expect(api.getSkillLatestChange).toHaveBeenCalledTimes(2);
+    // An update that failed after replacing the files leaves `updated_at` alone.
+    await render({ ...skill, updated_at: 1, last_checked_at: 2 });
+    expect(api.getSkillLatestChange).toHaveBeenCalledTimes(3);
+  });
 });
