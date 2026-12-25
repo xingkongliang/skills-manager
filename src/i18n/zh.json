@@ -560,11 +560,18 @@
     "installing": "安装中...",
     "installed": "已安装",
     "cancel": "取消",
+    "addToAgents": {
+      "title": "把 {{count}} 个 Skill 添加到 Agent",
+      "description": "选择要添加到哪些 Agent。",
+      "lastUsed": "已勾选你上次选的 Agent，可以改。",
+      "short": "Agent"
+    },
     "toast": {
       "cloning": "正在克隆仓库...",
       "installing": "正在安装 {{name}}...",
       "syncing": "正在同步到工具...",
       "success": "{{name}} 安装成功",
+      "successMany": "已安装 {{count}} 个 Skill",
       "done": "完成",
       "cancelled": "安装已取消",
       "timeout": "安装超时 — 请检查网络连接",
