@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -18,7 +18,7 @@ use crate::core::{
     repo_lock::RepoLock,
     scanner, scenario_service,
     skill_metadata::{self, is_valid_skill_dir},
-    skill_store::{SkillRecord, SkillStore, SkillTargetRecord},
+    skill_store::{LatestChangeRecord, SkillRecord, SkillStore, SkillTargetRecord},
     sync_engine, sync_metadata,
     timing::should_log_first_or_slow,
     well_known,
@@ -483,13 +483,33 @@ pub struct SkillSourceDiffDto {
     pub truncated: bool,
 }
 
+/// What the latest update of a skill changed.
 #[derive(Debug, Serialize)]
+pub struct SkillLatestChangeDto {
+    /// Epoch milliseconds.
+    pub changed_at: i64,
+    pub old_revision: Option<String>,
+    pub new_revision: Option<String>,
+    /// The library copy is not what this update left: something that is not
+    /// recorded here changed it, such as an edit or a backup sync, or the
+    /// update was interrupted. `None` when the library copy cannot be read.
+    pub changed_since: Option<bool>,
+    pub entries: Vec<SkillSourceDiffEntryDto>,
+    /// More files changed than `entries` lists ([`MAX_DIFF_ENTRIES`]).
+    pub truncated: bool,
+    /// Why the change could not be recorded; `entries` is then empty.
+    pub record_error: Option<String>,
+}
+
+/// Also the stored form of a skill's latest change (`skill_latest_change.diff`),
+/// so rows written before a field changes must still load.
+#[derive(Debug, Serialize, Deserialize)]
 pub struct SkillSourceDiffEntryDto {
     pub relative_path: String,
     /// "added" | "removed" | "modified"
     pub status: String,
-    /// "text" | "binary" | "too_large" | "permission_only" | "omitted"
-    /// ("omitted": text past the preview's [`MAX_DIFF_TEXT_BYTES`] budget)
+    /// "text" | "binary" | "too_large" | "unreadable" | "permission_only" | "omitted"
+    /// ("omitted": text past the [`MAX_DIFF_TEXT_BYTES`] budget)
     pub content_kind: String,
     /// Present only when `content_kind == "text"`.
     pub original_text: Option<String>,
@@ -877,12 +897,13 @@ fn classify_diff_side(side: DiffSide) -> (&'static str, Option<String>) {
     match side {
         DiffSide::Bytes(bytes) => classify_diff_bytes(Some(bytes)),
         DiffSide::TooLarge(_) => ("too_large", None),
-        DiffSide::Unreadable => ("binary", None),
+        DiffSide::Unreadable => ("unreadable", None),
     }
 }
 
-/// Compare two files too large to preview a block at a time.
-fn same_large_file(a: &Path, b: &Path) -> bool {
+/// Compare two files too large to preview a block at a time. `None` when one
+/// of them cannot be read.
+fn same_large_file(a: &Path, b: &Path) -> Option<bool> {
     use std::io::Read;
     fn fill(file: &mut std::fs::File, buf: &mut [u8]) -> Option<usize> {
         let mut filled = 0;
@@ -896,22 +917,22 @@ fn same_large_file(a: &Path, b: &Path) -> bool {
         Some(filled)
     }
     let (Ok(mut fa), Ok(mut fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else {
-        return false;
+        return None;
     };
     let mut ba = vec![0u8; 64 * 1024];
     let mut bb = vec![0u8; 64 * 1024];
     loop {
-        match (fill(&mut fa, &mut ba), fill(&mut fb, &mut bb)) {
-            (Some(na), Some(nb)) if na == nb && ba[..na] == bb[..nb] => {
-                if na == 0 {
-                    return true;
-                }
-            }
-            _ => return false,
+        let (na, nb) = (fill(&mut fa, &mut ba)?, fill(&mut fb, &mut bb)?);
+        if na != nb || ba[..na] != bb[..nb] {
+            return Some(false);
+        }
+        if na == 0 {
+            return Some(true);
         }
     }
 }
 
+#[derive(Default, Serialize, Deserialize)]
 struct SourceDiffEntries {
     entries: Vec<SkillSourceDiffEntryDto>,
     truncated: bool,
@@ -968,14 +989,17 @@ fn build_source_diff_entries(original_dir: &Path, updated_dir: &Path) -> SourceD
                 }
             }
             (Some(o), Some(u)) => {
-                let o_side = read_diff_side(&o.path);
+                let mut o_side = read_diff_side(&o.path);
                 let u_side = read_diff_side(&u.path);
                 let exec_before = o.is_executable();
                 let exec_after = u.is_executable();
                 let bytes_equal = match (&o_side, &u_side) {
                     (DiffSide::Bytes(a), DiffSide::Bytes(b)) => a == b,
-                    (DiffSide::TooLarge(a), DiffSide::TooLarge(b)) => {
-                        a == b && same_large_file(&o.path, &u.path)
+                    (DiffSide::TooLarge(a), DiffSide::TooLarge(b)) if a == b => {
+                        same_large_file(&o.path, &u.path).unwrap_or_else(|| {
+                            o_side = DiffSide::Unreadable;
+                            false
+                        })
                     }
                     _ => false,
                 };
@@ -999,6 +1023,8 @@ fn build_source_diff_entries(original_dir: &Path, updated_dir: &Path) -> SourceD
                     let (kind, original_text, updated_text) =
                         if o_kind == "text" && u_kind == "text" {
                             ("text", o_text, u_text)
+                        } else if o_kind == "unreadable" || u_kind == "unreadable" {
+                            ("unreadable", None, None)
                         } else if o_kind == "too_large" || u_kind == "too_large" {
                             ("too_large", None, None)
                         } else {
@@ -1122,6 +1148,48 @@ pub async fn get_skill_source_diff(
     .await?
 }
 
+/// What the latest update of the skill changed. `None` when no update has been
+/// recorded for it.
+#[tauri::command]
+pub async fn get_skill_latest_change(
+    skill_id: String,
+    store: State<'_, Arc<SkillStore>>,
+) -> Result<Option<SkillLatestChangeDto>, AppError> {
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || latest_change_of(&store, &skill_id)).await?
+}
+
+fn latest_change_of(
+    store: &SkillStore,
+    skill_id: &str,
+) -> Result<Option<SkillLatestChangeDto>, AppError> {
+    let skill = store
+        .get_skill_by_id(skill_id)
+        .map_err(AppError::db)?
+        .ok_or_else(|| AppError::not_found("Skill not found"))?;
+    let Some(change) = store.get_latest_change(skill_id).map_err(AppError::db)? else {
+        return Ok(None);
+    };
+    // From disk: the stored hash misses an edit until the next reindex.
+    let library_hash =
+        crate::core::content_hash::hash_directory_strict(Path::new(&skill.central_path))
+            .inspect_err(|e| log::warn!("Cannot read the library copy of {}: {e:#}", skill.name))
+            .ok();
+    let (diff, record_error) = match change.diff {
+        Ok(json) => (serde_json::from_str(&json).map_err(AppError::db)?, None),
+        Err(error) => (SourceDiffEntries::default(), Some(error)),
+    };
+    Ok(Some(SkillLatestChangeDto {
+        changed_at: change.changed_at,
+        old_revision: change.old_revision,
+        new_revision: change.new_revision,
+        changed_since: library_hash.map(|hash| hash != change.content_hash),
+        entries: diff.entries,
+        truncated: diff.truncated,
+        record_error,
+    }))
+}
+
 fn read_skill_document_from_dir(dir: &Path) -> Result<(String, String), AppError> {
     let candidates = [
         "SKILL.md",
@@ -1236,6 +1304,7 @@ pub fn delete_managed_skills_by_ids(
 
             store.delete_skill(skill_id)?;
             store.set_note_for_skill(skill_id, "")?;
+            store.delete_latest_change(skill_id)?;
             store.log_audit(
                 AuditDraft::new("remove")
                     .skill(skill_id.clone(), skill.name.clone())
@@ -2370,100 +2439,114 @@ pub async fn relink_local_skill_source(
 ) -> Result<ReimportSkillResult, AppError> {
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let skill = store
-            .get_skill_by_id(&skill_id)
-            .map_err(AppError::db)?
-            .ok_or_else(|| AppError::not_found("Skill not found"))?;
-
-        if !matches!(skill.source_type.as_str(), "local" | "import") {
-            return Err(AppError::invalid_input(
-                "Only local skills can relink source paths",
-            ));
-        }
-
-        let path = PathBuf::from(&source_path);
-        if !path.exists() {
-            return Err(AppError::not_found("Selected source path does not exist"));
-        }
-        if !is_valid_skill_dir(&path) {
-            return Err(AppError::invalid_input(
-                "Selected source path is not a valid skill directory",
-            ));
-        }
-
-        store
-            .update_skill_update_status(&skill_id, "updating")
-            .map_err(AppError::db)?;
-
-        let result = (|| -> Result<(Vec<PendingRemoval>, Option<String>, Vec<String>), AppError> {
-            let _lock = RepoLock::acquire_foreground("relink local skill").map_err(AppError::db)?;
-            let staged_path = staged_path_for(&skill.central_path)?;
-            let install_result = installer::install_from_local_to_destination(
-                &path,
-                Some(&skill.name),
-                &staged_path,
-            )
-            .inspect_err(|_| {
-                let _ = remove_path_if_exists(&staged_path);
-            })
-            .map_err(AppError::io)?;
-            let staged_guard = StagedPathGuard::new(&staged_path, true);
-
-            // Picking a new source says which source to follow. It does not say
-            // to discard whatever has accumulated in the library since — same
-            // replacement, same guard.
-            let pending = pending_removals_for(&skill, &staged_path, None)?;
-            let approval = removal_approval_token(&source_path, &pending);
-            if !pending.is_empty() && approved_removals.as_deref() != Some(approval.as_str()) {
-                // Put back exactly what was there. Hardcoding a status loses
-                // `source_missing` — the only state relink is reachable from —
-                // so declining would hide the Relink and Detach buttons on the
-                // next refresh, and `check_state` would also clear the recorded
-                // error and check time that nothing here has re-established.
-                store
-                    .update_skill_update_status(&skill.id, &skill.update_status)
-                    .map_err(AppError::db)?;
-                return Ok((pending, Some(approval), Vec::new()));
-            }
-
-            let unedited = unedited_copies(&store, &skill)?;
-            swap_skill_directory(&staged_path, Path::new(&skill.central_path))?;
-            staged_guard.release();
-            store
-                .update_skill_after_reinstall(
-                    &skill.id,
-                    &skill.name,
-                    install_result.description.as_deref(),
-                    &skill.source_type,
-                    Some(&source_path),
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    Some(&install_result.content_hash),
-                    "local_only",
-                )
-                .map_err(AppError::db)?;
-            let kept_copies = resync_copy_targets(&store, &skill.id, &unedited)?;
-            sync_metadata::write_all_from_db_unlocked(&store).map_err(AppError::db)?;
-            Ok((Vec::new(), None, kept_copies))
-        })();
-
-        match result {
-            Ok((pending_removals, removal_approval, kept_copies)) => Ok(ReimportSkillResult {
-                skill: managed_skill_by_id(&store, &skill_id)?,
-                pending_removals,
-                removal_approval,
-                kept_copies,
-            }),
-            Err(e) => {
-                let _ = store.update_skill_check_state(&skill_id, None, "error", Some(&e.message));
-                Err(e)
-            }
-        }
+        relink_local_skill_internal(
+            &store,
+            &skill_id,
+            &source_path,
+            approved_removals.as_deref(),
+        )
     })
     .await?
+}
+
+fn relink_local_skill_internal(
+    store: &SkillStore,
+    skill_id: &str,
+    source_path: &str,
+    approved_removals: Option<&str>,
+) -> Result<ReimportSkillResult, AppError> {
+    let skill = store
+        .get_skill_by_id(skill_id)
+        .map_err(AppError::db)?
+        .ok_or_else(|| AppError::not_found("Skill not found"))?;
+
+    if !matches!(skill.source_type.as_str(), "local" | "import") {
+        return Err(AppError::invalid_input(
+            "Only local skills can relink source paths",
+        ));
+    }
+
+    let path = PathBuf::from(source_path);
+    if !path.exists() {
+        return Err(AppError::not_found("Selected source path does not exist"));
+    }
+    if !is_valid_skill_dir(&path) {
+        return Err(AppError::invalid_input(
+            "Selected source path is not a valid skill directory",
+        ));
+    }
+
+    store
+        .update_skill_update_status(skill_id, "updating")
+        .map_err(AppError::db)?;
+
+    let result = (|| -> Result<(Vec<PendingRemoval>, Option<String>, Vec<String>), AppError> {
+        let _lock = RepoLock::acquire_foreground("relink local skill").map_err(AppError::db)?;
+        let staged_path = staged_path_for(&skill.central_path)?;
+        let install_result = installer::install_from_local_to_destination(
+            &path,
+            Some(&skill.name),
+            &staged_path,
+        )
+        .inspect_err(|_| {
+            let _ = remove_path_if_exists(&staged_path);
+        })
+        .map_err(AppError::io)?;
+        let staged_guard = StagedPathGuard::new(&staged_path, true);
+
+        // Picking a new source says which source to follow. It does not say
+        // to discard whatever has accumulated in the library since — same
+        // replacement, same guard.
+        let pending = pending_removals_for(&skill, &staged_path, None)?;
+        let approval = removal_approval_token(source_path, &pending);
+        if !pending.is_empty() && approved_removals != Some(approval.as_str()) {
+            // Put back exactly what was there. Hardcoding a status loses
+            // `source_missing` — the only state relink is reachable from —
+            // so declining would hide the Relink and Detach buttons on the
+            // next refresh, and `check_state` would also clear the recorded
+            // error and check time that nothing here has re-established.
+            store
+                .update_skill_update_status(&skill.id, &skill.update_status)
+                .map_err(AppError::db)?;
+            return Ok((pending, Some(approval), Vec::new()));
+        }
+
+        let unedited = unedited_copies(store, &skill)?;
+        replace_library_copy(store, &skill, &staged_path, None, &install_result.content_hash)?;
+        staged_guard.release();
+        store
+            .update_skill_after_reinstall(
+                &skill.id,
+                &skill.name,
+                install_result.description.as_deref(),
+                &skill.source_type,
+                Some(source_path),
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(&install_result.content_hash),
+                "local_only",
+            )
+            .map_err(AppError::db)?;
+        let kept_copies = resync_copy_targets(store, &skill.id, &unedited)?;
+        sync_metadata::write_all_from_db_unlocked(store).map_err(AppError::db)?;
+        Ok((Vec::new(), None, kept_copies))
+    })();
+
+    match result {
+        Ok((pending_removals, removal_approval, kept_copies)) => Ok(ReimportSkillResult {
+            skill: managed_skill_by_id(store, skill_id)?,
+            pending_removals,
+            removal_approval,
+            kept_copies,
+        }),
+        Err(e) => {
+            let _ = store.update_skill_check_state(skill_id, None, "error", Some(&e.message));
+            Err(e)
+        }
+    }
 }
 
 #[tauri::command]
@@ -2891,7 +2974,13 @@ fn apply_git_skill_update(
 
         let unedited = unedited_copies(store, &skill)?;
         if let Some(install_result) = install_result {
-            swap_skill_directory(&staged_path, Path::new(&skill.central_path))?;
+            replace_library_copy(
+                store,
+                skill,
+                &staged_path,
+                Some(remote_revision),
+                &install_result.content_hash,
+            )?;
             // Only now is it the library's. Releasing before the swap left the
             // staged directory behind whenever its first rename failed.
             staged_guard.release();
@@ -3095,15 +3184,46 @@ pub fn set_git_source_internal(
     )
     .map_err(AppError::classify_git_error)?;
 
+    let result = repoint_from_checkout(
+        store,
+        skill,
+        &temp_dir,
+        &parsed,
+        branch,
+        subpath,
+        remote_revision,
+        force,
+        dry_run,
+    );
+    git_fetcher::cleanup_temp(&temp_dir);
+    result
+}
+
+/// The part of [`set_git_source_internal`] after the network: re-point `skill`
+/// at `remote_revision` of the clone in `temp_dir`.
+#[allow(clippy::too_many_arguments)]
+fn repoint_from_checkout(
+    store: &SkillStore,
+    skill: SkillRecord,
+    temp_dir: &Path,
+    parsed: &git_fetcher::ParsedGitSource,
+    branch: Option<String>,
+    subpath: Option<String>,
+    remote_revision: String,
+    force: bool,
+    dry_run: bool,
+) -> Result<SetSourceResult, AppError> {
+    let skill_id = skill.id.as_str();
+
     // Nothing before this point has written to the store, so a failure during
     // the network phase leaves no state to unwind — in particular the skill is
     // never left stuck in `updating`.
     let marked_updating = std::cell::Cell::new(false);
     let source_committed = std::cell::Cell::new(false);
     let outcome = (|| -> Result<(String, bool, Vec<String>), AppError> {
-        git_fetcher::checkout_revision(&temp_dir, &remote_revision).map_err(AppError::git)?;
-        let skill_dir = resolve_repoint_skill_dir(&temp_dir, subpath.as_deref())?;
-        let resolved_subpath = git_fetcher::relative_subpath(&temp_dir, &skill_dir);
+        git_fetcher::checkout_revision(temp_dir, &remote_revision).map_err(AppError::git)?;
+        let skill_dir = resolve_repoint_skill_dir(temp_dir, subpath.as_deref())?;
+        let resolved_subpath = git_fetcher::relative_subpath(temp_dir, &skill_dir);
 
         let new_hash =
             crate::core::content_hash::hash_directory(&skill_dir).map_err(AppError::io)?;
@@ -3158,7 +3278,7 @@ pub fn set_git_source_internal(
                         let _ = std::fs::remove_dir_all(&staged_path);
                     })
                     .map_err(AppError::io)?;
-            Some((staged_path, install_result.description))
+            Some((staged_path, install_result))
         } else {
             None
         };
@@ -3168,9 +3288,15 @@ pub fn set_git_source_internal(
             }
         })?;
         let description = match staged {
-            Some((staged_path, description)) => {
-                swap_skill_directory(&staged_path, Path::new(&skill.central_path))?;
-                description
+            Some((staged_path, install_result)) => {
+                replace_library_copy(
+                    store,
+                    &skill,
+                    &staged_path,
+                    Some(&remote_revision),
+                    &install_result.content_hash,
+                )?;
+                install_result.description
             }
             None => skill.description.clone(),
         };
@@ -3197,8 +3323,6 @@ pub fn set_git_source_internal(
         Ok((resolved_subpath.unwrap_or_default(), content_changed, kept_copies))
     })();
 
-    git_fetcher::cleanup_temp(&temp_dir);
-
     match outcome {
         Ok((resolved_subpath, content_changed, kept_copies)) => Ok(SetSourceResult {
             kept_copies,
@@ -3206,7 +3330,7 @@ pub fn set_git_source_internal(
             name: skill.name,
             previous_source_type: skill.source_type,
             previous_source_ref: skill.source_ref,
-            clone_url: parsed.clone_url,
+            clone_url: parsed.clone_url.clone(),
             subpath: (!resolved_subpath.is_empty()).then_some(resolved_subpath),
             branch,
             revision: remote_revision,
@@ -3317,7 +3441,7 @@ pub fn reimport_local_skill_internal(
         }
 
         let unedited = unedited_copies(store, &skill)?;
-        swap_skill_directory(&staged_path, Path::new(&skill.central_path))?;
+        replace_library_copy(store, &skill, &staged_path, None, &install_result.content_hash)?;
         // Only now is it the library's; before this the guard still owns it.
         staged_guard.release();
         store
@@ -3960,7 +4084,9 @@ pub fn staged_path_for(central_path: &str) -> Result<PathBuf, AppError> {
     Ok(path.with_file_name(format!(".{file_name}.staged-{}", uuid::Uuid::new_v4())))
 }
 
-pub fn swap_skill_directory(staged_path: &Path, current_path: &Path) -> Result<(), AppError> {
+/// Puts `staged_path` in place of `current_path` and returns where the
+/// replaced directory is now, for the caller to remove.
+fn swap_in(staged_path: &Path, current_path: &Path) -> Result<PathBuf, AppError> {
     let backup_path = current_path.with_file_name(format!(
         ".{}.backup-{}",
         current_path
@@ -3978,12 +4104,96 @@ pub fn swap_skill_directory(staged_path: &Path, current_path: &Path) -> Result<(
         if backup_path.exists() {
             let _ = std::fs::rename(&backup_path, current_path);
         }
-        let _ = remove_path_if_exists(staged_path);
         return Err(err.into());
     }
 
-    remove_path_if_exists(&backup_path)?;
-    Ok(())
+    Ok(backup_path)
+}
+
+/// Swap an update's staged directory into the library and record what it
+/// changed. Git update, re-import, relink and `set-source` replace the library
+/// copy here, whether the app, the CLI or the automatic update runs them. Call
+/// it with the repo lock held.
+fn replace_library_copy(
+    store: &SkillStore,
+    skill: &SkillRecord,
+    staged_path: &Path,
+    new_revision: Option<&str>,
+    new_hash: &str,
+) -> Result<(), AppError> {
+    let drop_staged = || {
+        let _ = remove_path_if_exists(staged_path);
+    };
+    let previous = record_change(store, skill, staged_path, new_revision, new_hash)
+        .inspect_err(|_| drop_staged())?;
+    let replaced = swap_in(staged_path, Path::new(&skill.central_path)).inspect_err(|_| {
+        drop_staged();
+        let restored = match &previous {
+            Some(change) => store.set_latest_change(&skill.id, change),
+            None => store.delete_latest_change(&skill.id),
+        };
+        if let Err(err) = restored {
+            log::warn!("Cannot take back the recorded change of {}: {err:#}", skill.name);
+        }
+    })?;
+    remove_path_if_exists(&replaced)
+}
+
+/// Records what replacing the library copy with `staged_path` changes, and
+/// returns the record it replaced. This runs before the swap: the old files
+/// are still there to read, and nothing can fail between an applied update and
+/// its record. If the app is killed in between, the record is of an update
+/// that did not finish; the library copy then does not match it, and the
+/// detail view says so.
+///
+/// A diff that cannot be read or stored does not stop the update: the reason
+/// is stored in its place, for the detail view to show. Only when the database
+/// does not take that either is this an error; the update could not have
+/// stored its new revision and hash there.
+fn record_change(
+    store: &SkillStore,
+    skill: &SkillRecord,
+    staged_path: &Path,
+    new_revision: Option<&str>,
+    new_hash: &str,
+) -> Result<Option<LatestChangeRecord>, AppError> {
+    // Only needed to take the new record back; a damaged one is replaced.
+    let previous = store.get_latest_change(&skill.id).unwrap_or_else(|err| {
+        log::warn!("Cannot read the recorded change of {}: {err:#}", skill.name);
+        None
+    });
+    let diff = match diff_for_record(Path::new(&skill.central_path), staged_path) {
+        // Nothing the content hash covers differs, so the last change stands.
+        Ok(diff) if diff.entries.is_empty() => return Ok(previous),
+        Ok(diff) => serde_json::to_string(&diff).map_err(|e| e.to_string()),
+        Err(err) => Err(format!("{err:#}")),
+    };
+    let mut change = LatestChangeRecord {
+        changed_at: chrono::Utc::now().timestamp_millis(),
+        old_revision: skill.source_revision.clone(),
+        new_revision: new_revision.map(str::to_string),
+        content_hash: new_hash.to_string(),
+        diff,
+    };
+    if let Err(err) = store.set_latest_change(&skill.id, &change) {
+        change.diff = Err(format!("{err:#}"));
+        store.set_latest_change(&skill.id, &change).map_err(AppError::db)?;
+    }
+    if let Err(err) = &change.diff {
+        log::warn!("Cannot record what the update of {} changed: {err}", skill.name);
+    }
+    Ok(previous)
+}
+
+/// [`build_source_diff_entries`], but a folder that cannot be read is an error:
+/// skipping it would record its files as added or removed.
+fn diff_for_record(library: &Path, staged: &Path) -> anyhow::Result<SourceDiffEntries> {
+    for dir in [library, staged] {
+        if dir.exists() {
+            crate::core::content_hash::list_content_files_strict(dir)?;
+        }
+    }
+    Ok(build_source_diff_entries(library, staged))
 }
 
 /// Bring the agents' copies of a skill up to the library after it changed.
@@ -6585,5 +6795,420 @@ mod tests {
             .iter()
             .all(|f| f.relative_path != "link.txt"));
         assert!(read_skill_file_in(&skill, "link.txt").is_err());
+    }
+
+    // ── The latest change of a skill (#737) ──
+
+    #[derive(Debug, Clone, Copy)]
+    enum UpdatePath {
+        Git,
+        Reimport,
+        Relink,
+        SetSource,
+    }
+
+    const UPDATE_PATHS: [UpdatePath; 4] = [
+        UpdatePath::Git,
+        UpdatePath::Reimport,
+        UpdatePath::Relink,
+        UpdatePath::SetSource,
+    ];
+
+    /// Skill `a`, installed from the first commit of a monorepo, and a newer
+    /// commit that changes it. Returns the repository, the record and the head.
+    fn outdated_git_skill(repo: &TestRepo) -> (PathBuf, SkillRecord, String) {
+        let (dir, url, first) = monorepo(repo);
+        insert_monorepo_skill(&repo.store, "a", &url, Some("skills/a"), &first);
+        fs::write(central_repo::skills_dir().join("a/SKILL.md"), "old text\n").unwrap();
+        let head = commit_file(&dir, "skills/a/SKILL.md", "---\nname: a\n---\nnew text\n");
+        let stored = repo.store.get_skill_by_id("a").unwrap().unwrap();
+        (dir, stored, head)
+    }
+
+    /// Changes `SKILL.md` of a library skill from "old text" to "new text".
+    fn update_through(repo: &TestRepo, path: UpdatePath) -> String {
+        match path {
+            UpdatePath::Git => {
+                let (dir, stored, head) = outdated_git_skill(repo);
+                let source = git_source_from_skill(&stored).unwrap();
+                let update = |approval: Option<&str>| {
+                    apply_git_skill_update(
+                        &repo.store, &stored, &source, &dir, &head, approval, None, None,
+                    )
+                    .unwrap()
+                };
+                let asked = update(None);
+                let result = update(asked.removal_approval.as_deref());
+                assert!(result.content_changed, "precondition");
+                "a".to_string()
+            }
+            UpdatePath::Reimport => {
+                insert_local_skill(repo, "local", "old text\n", "new text\n");
+                reimport_local_skill_internal(&repo.store, "local", None).unwrap();
+                "local".to_string()
+            }
+            UpdatePath::Relink => {
+                insert_local_skill(repo, "local", "old text\n", "unused\n");
+                let elsewhere = repo._tmp.path().join("elsewhere");
+                fs::create_dir_all(&elsewhere).unwrap();
+                fs::write(elsewhere.join("SKILL.md"), "new text\n").unwrap();
+                let source = elsewhere.to_string_lossy();
+                relink_local_skill_internal(&repo.store, "local", &source, None).unwrap();
+                "local".to_string()
+            }
+            UpdatePath::SetSource => {
+                let (dir, stored, head) = outdated_git_skill(repo);
+                let parsed = git_fetcher::parse_git_source(&file_url(&dir));
+                let subpath = Some("skills/a".to_string());
+                repoint_from_checkout(
+                    &repo.store, stored, &dir, &parsed, None, subpath, head, true, false,
+                )
+                .unwrap();
+                "a".to_string()
+            }
+        }
+    }
+
+    fn latest_change(repo: &TestRepo, id: &str) -> SkillLatestChangeDto {
+        match latest_change_of(&repo.store, id).unwrap() {
+            Some(change) => change,
+            None => panic!("{id}: no recorded change"),
+        }
+    }
+
+    /// Runs SQL on the test database behind the store's back.
+    fn sql(repo: &TestRepo, statements: &str) {
+        rusqlite::Connection::open(repo._tmp.path().join("repo/test.db"))
+            .unwrap()
+            .execute_batch(statements)
+            .unwrap();
+    }
+
+    #[test]
+    fn every_update_path_records_its_change() {
+        for path in UPDATE_PATHS {
+            let repo = test_repo();
+            let before = chrono::Utc::now().timestamp_millis();
+            let id = update_through(&repo, path);
+
+            let change = latest_change(&repo, &id);
+            assert_eq!(change.record_error, None, "{path:?}");
+            assert!(change.changed_at >= before, "{path:?}");
+            assert_eq!(change.changed_since, Some(false), "{path:?}");
+            // A git source's revisions, none for a local one.
+            let record = repo.store.get_skill_by_id(&id).unwrap().unwrap();
+            assert_eq!(change.new_revision, record.source_revision, "{path:?}");
+            let from_git = matches!(path, UpdatePath::Git | UpdatePath::SetSource);
+            assert_eq!(change.old_revision.is_some(), from_git, "{path:?}");
+            assert_eq!(change.old_revision != change.new_revision, from_git, "{path:?}");
+            let entry = change.entries.iter().find(|e| e.relative_path == "SKILL.md").unwrap();
+            assert_eq!(entry.original_text.as_deref(), Some("old text\n"), "{path:?}");
+            assert!(entry.updated_text.as_ref().unwrap().contains("new text"), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_latest_change_is_kept() {
+        let repo = test_repo();
+        let id = update_through(&repo, UpdatePath::Reimport);
+        let source = repo._tmp.path().join("local-source/SKILL.md");
+        fs::write(&source, "newest text\n").unwrap();
+        reimport_local_skill_internal(&repo.store, &id, None).unwrap();
+
+        let change = latest_change(&repo, &id);
+        assert_eq!(change.entries.len(), 1);
+        assert_eq!(change.entries[0].original_text.as_deref(), Some("new text\n"));
+        assert_eq!(change.entries[0].updated_text.as_deref(), Some("newest text\n"));
+    }
+
+    /// Neither an update that changes no file nor one that was held back
+    /// replaces what the last real one recorded.
+    #[test]
+    fn an_update_that_changes_nothing_keeps_the_recorded_change() {
+        let repo = test_repo();
+        let id = update_through(&repo, UpdatePath::Reimport);
+        reimport_local_skill_internal(&repo.store, &id, None).unwrap();
+        assert_eq!(latest_change(&repo, &id).entries.len(), 1);
+
+        fs::write(central_repo::skills_dir().join("local/mine.md"), "mine").unwrap();
+        fs::write(repo._tmp.path().join("local-source/SKILL.md"), "held back\n").unwrap();
+        let held = reimport_local_skill_internal(&repo.store, &id, None).unwrap();
+        assert_eq!(held.pending_removals.len(), 1, "precondition");
+        let change = latest_change(&repo, &id);
+        assert_eq!(change.entries[0].updated_text.as_deref(), Some("new text\n"));
+    }
+
+    #[test]
+    fn a_skill_without_a_recorded_update_has_no_latest_change() {
+        let repo = test_repo();
+        insert_local_skill(&repo, "local", "a\n", "b\n");
+        assert!(latest_change_of(&repo.store, "local").unwrap().is_none());
+    }
+
+    /// The update stands when its change cannot be stored, and the older
+    /// change is not shown in its place.
+    #[test]
+    fn a_change_that_cannot_be_stored_says_why() {
+        for path in UPDATE_PATHS {
+            let repo = test_repo();
+            let id = if matches!(path, UpdatePath::Git | UpdatePath::SetSource) { "a" } else { "local" };
+            repo.store
+                .set_latest_change(
+                    id,
+                    &LatestChangeRecord {
+                        changed_at: 1,
+                        old_revision: None,
+                        new_revision: None,
+                        content_hash: "older".into(),
+                        diff: Ok(r#"{"entries":[],"truncated":false}"#.into()),
+                    },
+                )
+                .unwrap();
+            sql(
+                &repo,
+                "CREATE TRIGGER full BEFORE INSERT ON skill_latest_change WHEN NEW.diff IS NOT NULL
+                 BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END;",
+            );
+            update_through(&repo, path);
+
+            let library = central_repo::skills_dir().join(id).join("SKILL.md");
+            assert!(fs::read_to_string(library).unwrap().contains("new text"), "{path:?}");
+            let change = latest_change(&repo, id);
+            assert!(change.changed_at > 1, "{path:?}");
+            assert!(change.entries.is_empty(), "{path:?}");
+            let error = change.record_error.unwrap_or_default();
+            assert!(error.contains("database or disk is full"), "{path:?}: {error:?}");
+        }
+    }
+
+    /// Without room for even the reason, the update stops before it touches a
+    /// file; it could not have stored its new hash either.
+    #[test]
+    fn an_update_that_cannot_note_its_change_is_not_applied() {
+        for path in [UpdatePath::Reimport, UpdatePath::SetSource] {
+            let repo = test_repo();
+            sql(
+                &repo,
+                "CREATE TRIGGER full BEFORE INSERT ON skill_latest_change
+                 BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END;",
+            );
+            let id = if matches!(path, UpdatePath::SetSource) { "a" } else { "local" };
+            let error = match path {
+                UpdatePath::SetSource => {
+                    let (dir, stored, head) = outdated_git_skill(&repo);
+                    let parsed = git_fetcher::parse_git_source(&file_url(&dir));
+                    let subpath = Some("skills/a".to_string());
+                    repoint_from_checkout(
+                        &repo.store, stored, &dir, &parsed, None, subpath, head, true, false,
+                    )
+                    .err()
+                }
+                _ => {
+                    insert_local_skill(&repo, "local", "old text\n", "new text\n");
+                    reimport_local_skill_internal(&repo.store, "local", None).err()
+                }
+            };
+            let message = error.map(|e| e.message).unwrap_or_default();
+            assert!(message.contains("database or disk is full"), "{path:?}: {message:?}");
+            let library = central_repo::skills_dir().join(id).join("SKILL.md");
+            assert_eq!(fs::read_to_string(library).unwrap(), "old text\n", "{path:?}");
+            let left: Vec<_> = fs::read_dir(central_repo::skills_dir())
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|name| name.contains(".staged-"))
+                .collect();
+            assert!(left.is_empty(), "{path:?}: {left:?}");
+        }
+    }
+
+    #[test]
+    fn a_swap_that_fails_takes_its_record_back() {
+        let repo = test_repo();
+        insert_local_skill(&repo, "local", "old text\n", "new text\n");
+        let skill = repo.store.get_skill_by_id("local").unwrap().unwrap();
+        let missing = repo._tmp.path().join("missing");
+        assert!(replace_library_copy(&repo.store, &skill, &missing, None, "hash").is_err());
+        assert_eq!(repo.store.get_latest_change("local").unwrap(), None);
+
+        reimport_local_skill_internal(&repo.store, "local", None).unwrap();
+        let recorded = repo.store.get_latest_change("local").unwrap();
+        assert!(recorded.is_some());
+        assert!(replace_library_copy(&repo.store, &skill, &missing, None, "hash").is_err());
+        assert_eq!(repo.store.get_latest_change("local").unwrap(), recorded);
+    }
+
+    /// The first rename fails here: the backup's name is over the 255 bytes a
+    /// file name may have.
+    #[cfg(unix)]
+    #[test]
+    fn a_swap_that_fails_leaves_no_staged_copy() {
+        let repo = test_repo();
+        insert_local_skill(&repo, "local", "old text\n", "new text\n");
+        let mut skill = repo.store.get_skill_by_id("local").unwrap().unwrap();
+        let long = central_repo::skills_dir().join("x".repeat(230));
+        fs::rename(&skill.central_path, &long).unwrap();
+        skill.central_path = long.to_string_lossy().into_owned();
+        let staged = central_repo::skills_dir().join(".local.staged-1");
+        fs::create_dir(&staged).unwrap();
+        assert!(replace_library_copy(&repo.store, &skill, &staged, None, "hash").is_err());
+        assert!(!staged.exists());
+        assert_eq!(fs::read_to_string(long.join("SKILL.md")).unwrap(), "old text\n");
+    }
+
+    /// The new files are in place by then, so the change is shown even though
+    /// the update reports the folder it could not remove.
+    #[cfg(unix)]
+    #[test]
+    fn an_update_that_cannot_remove_the_old_copy_is_recorded() {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = test_repo();
+        insert_local_skill(&repo, "local", "old text\n", "new text\n");
+        let cache = central_repo::skills_dir().join("local/__pycache__");
+        fs::create_dir(&cache).unwrap();
+        fs::write(cache.join("x.pyc"), "x").unwrap();
+        fs::set_permissions(&cache, fs::Permissions::from_mode(0o555)).unwrap();
+        let result = reimport_local_skill_internal(&repo.store, "local", None);
+        for entry in fs::read_dir(central_repo::skills_dir()).unwrap() {
+            let cache = entry.unwrap().path().join("__pycache__");
+            if cache.exists() {
+                fs::set_permissions(&cache, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        if result.is_ok() {
+            return; // Running as root, which no permission stops.
+        }
+
+        let change = latest_change(&repo, "local");
+        assert_eq!(change.entries[0].updated_text.as_deref(), Some("new text\n"));
+        assert_eq!(change.changed_since, Some(false));
+    }
+
+    #[test]
+    fn a_recorded_change_that_cannot_be_read_is_an_error() {
+        let repo = test_repo();
+        let id = update_through(&repo, UpdatePath::Reimport);
+        sql(&repo, "UPDATE skill_latest_change SET diff = '{\"entries\":';");
+        assert!(latest_change_of(&repo.store, &id).is_err());
+        sql(&repo, "DROP TABLE skill_latest_change;");
+        assert!(latest_change_of(&repo.store, &id).is_err());
+    }
+
+    #[test]
+    fn a_damaged_record_is_replaced_by_the_next_update() {
+        let repo = test_repo();
+        let id = update_through(&repo, UpdatePath::Reimport);
+        sql(&repo, "UPDATE skill_latest_change SET diff = X'ff';");
+        assert!(repo.store.get_latest_change(&id).is_err(), "precondition");
+        fs::write(repo._tmp.path().join("local-source/SKILL.md"), "newest text\n").unwrap();
+        let result = reimport_local_skill_internal(&repo.store, &id, None);
+        assert!(result.is_ok(), "{:?}", result.err());
+        let change = latest_change(&repo, &id);
+        assert_eq!(change.entries[0].updated_text.as_deref(), Some("newest text\n"));
+    }
+
+    /// The limits are the Diff tab's: 256 KiB a file, 200 files, 2 MiB of text.
+    #[test]
+    fn a_recorded_change_stays_within_the_diff_limits() {
+        let repo = test_repo();
+        insert_local_skill(&repo, "local", "old text\n", "new text\n");
+        let source = repo._tmp.path().join("local-source");
+        fs::write(source.join("a-binary.bin"), b"\0\x01").unwrap();
+        fs::write(source.join("a-large.md"), "x".repeat(300_000)).unwrap();
+        for i in 0..10 {
+            fs::write(source.join(format!("b{i}.md")), "x".repeat(250_000)).unwrap();
+        }
+        for i in 0..200 {
+            fs::write(source.join(format!("c{i:03}.md")), "x").unwrap();
+        }
+        reimport_local_skill_internal(&repo.store, "local", None).unwrap();
+
+        let change = latest_change(&repo, "local");
+        let kind = |path: &str| {
+            let entry = change.entries.iter().find(|e| e.relative_path == path).unwrap();
+            assert_eq!(entry.updated_text.is_some(), entry.content_kind == "text", "{path}");
+            entry.content_kind.clone()
+        };
+        assert_eq!(kind("a-binary.bin"), "binary");
+        assert_eq!(kind("a-large.md"), "too_large");
+        assert_eq!(kind("b7.md"), "text");
+        assert_eq!(kind("b8.md"), "omitted");
+        assert_eq!(change.entries.len(), 200);
+        assert!(change.truncated);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_or_folder_that_cannot_be_read_is_not_recorded_as_another_change() {
+        use std::os::unix::fs::PermissionsExt;
+        let lock = |path: &Path| {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+        };
+        let (_tmp, old, new) = diff_dirs();
+        fs::write(old.join("notes.md"), "old").unwrap();
+        fs::write(new.join("notes.md"), "new").unwrap();
+        lock(&old.join("notes.md"));
+        if fs::read(old.join("notes.md")).is_ok() {
+            return; // Running as root, which no permission stops.
+        }
+        let diff = diff_for_record(&old, &new).unwrap();
+        assert_eq!(diff.entries[0].content_kind, "unreadable");
+
+        // Same size, too large to preview: only reading tells them apart.
+        fs::set_permissions(old.join("notes.md"), fs::Permissions::from_mode(0o644)).unwrap();
+        for dir in [&old, &new] {
+            fs::write(dir.join("notes.md"), "x".repeat(300_000)).unwrap();
+        }
+        assert!(diff_for_record(&old, &new).unwrap().entries.is_empty());
+        lock(&old.join("notes.md"));
+        let diff = diff_for_record(&old, &new).unwrap();
+        assert_eq!(diff.entries[0].content_kind, "unreadable");
+
+        fs::create_dir(old.join("references")).unwrap();
+        lock(&old.join("references"));
+        let folder = diff_for_record(&old, &new).map(|_| ());
+        fs::set_permissions(old.join("references"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(folder.is_err());
+    }
+
+    /// The startup reindex rebuilds the skills from their metadata files, and
+    /// can drop a skill row and bring the same id back.
+    #[test]
+    fn the_latest_change_survives_a_reindex() {
+        let repo = test_repo();
+        let id = update_through(&repo, UpdatePath::Reimport);
+        sync_metadata::write_all_from_db(&repo.store).unwrap();
+        repo.store.delete_skill(&id).unwrap();
+        sync_metadata::reindex_from_metadata(&repo.store).unwrap();
+
+        let change = latest_change(&repo, &id);
+        assert_eq!(change.entries[0].updated_text.as_deref(), Some("new text\n"));
+        assert_eq!(change.changed_since, Some(false));
+    }
+
+    /// An edit, a restore or a backup from another device changes the files
+    /// without an update here. It shows at once, not after the next reindex.
+    #[test]
+    fn a_library_copy_changed_since_the_update_is_flagged() {
+        let repo = test_repo();
+        let id = update_through(&repo, UpdatePath::Reimport);
+        assert_eq!(latest_change(&repo, &id).changed_since, Some(false));
+        let library = central_repo::skills_dir().join("local");
+        fs::write(library.join("SKILL.md"), "edited\n").unwrap();
+        assert_eq!(latest_change(&repo, &id).changed_since, Some(true));
+
+        // A copy that cannot be read is neither changed nor unchanged, and
+        // does not hide what was recorded.
+        fs::remove_dir_all(&library).unwrap();
+        let change = latest_change(&repo, &id);
+        assert_eq!(change.changed_since, None);
+        assert_eq!(change.entries.len(), 1);
+    }
+
+    #[test]
+    fn removing_a_skill_removes_its_latest_change() {
+        let repo = test_repo();
+        let id = update_through(&repo, UpdatePath::Reimport);
+        delete_managed_skills_by_ids(&repo.store, &[id.clone()]).unwrap();
+        assert!(repo.store.get_latest_change(&id).unwrap().is_none());
     }
 }

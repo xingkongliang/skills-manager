@@ -10,6 +10,8 @@ interface Props {
   entries: SkillSourceDiffEntry[];
   /** More files differ than `entries` lists (the backend stops at its limit). */
   truncated?: boolean;
+  /** Replaces the note about files past the limit, which speaks of an update still to come. */
+  truncatedHint?: string;
   className?: string;
 }
 
@@ -28,7 +30,7 @@ function fitsBudget(entry: SkillSourceDiffEntry): boolean {
   return entry.content_kind !== "text" || !diffExceedsBudget(entry.original_text ?? "", entry.updated_text ?? "");
 }
 
-export function SkillSourceDiffViewer({ entries, truncated = false, className }: Props) {
+export function SkillSourceDiffViewer({ entries, truncated = false, truncatedHint, className }: Props) {
   const { t } = useTranslation();
   const [openPath, setOpenPath] = useState<string | null>(null);
 
@@ -47,7 +49,7 @@ export function SkillSourceDiffViewer({ entries, truncated = false, className }:
       {(truncated || !expandAll) && (
         <div className="text-[12px] text-muted">
           {truncated
-            ? t("mySkills.sourceDiff.truncated", { count: entries.length })
+            ? truncatedHint ?? t("mySkills.sourceDiff.truncated", { count: entries.length })
             : t("mySkills.sourceDiff.collapsedHint", { count: entries.length })}
         </div>
       )}
