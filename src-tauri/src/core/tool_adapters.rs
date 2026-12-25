@@ -804,6 +804,23 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             project_relative_skills_dir: None,
         },
         ToolAdapter {
+            // 华为 CodeArts Doer (CodeArts 智能体). User-level skills live in
+            // `~/.codeartsdoer/skills`; every workspace keeps its own
+            // `.codeartsdoer/skills` folder (next to a `ProjectSkillStatus.txt`
+            // marker) — that project folder is what scans/discovery look for.
+            key: "codeartsdoer".into(),
+            display_name: "CodeArts Doer".into(),
+            relative_skills_dir: ".codeartsdoer/skills".into(),
+            relative_detect_dir: ".codeartsdoer".into(),
+            additional_detect_dirs: vec![],
+            additional_scan_dirs: vec![],
+            override_skills_dir: None,
+            category: ToolCategory::Coding,
+            is_custom: false,
+            recursive_scan: false,
+            project_relative_skills_dir: Some(".codeartsdoer/skills".into()),
+        },
+        ToolAdapter {
             key: "adal".into(),
             display_name: "AdaL".into(),
             relative_skills_dir: ".adal/skills".into(),
@@ -1492,5 +1509,18 @@ mod tests {
         assert!(!adapter.is_custom);
         assert!(!adapter.recursive_scan);
         assert!(adapter.additional_scan_dirs.is_empty());
+    }
+
+    #[test]
+    fn codeartsdoer_uses_workspace_skills_dir() {
+        let adapter = default_tool_adapters()
+            .into_iter()
+            .find(|adapter| adapter.key == "codeartsdoer")
+            .expect("codeartsdoer adapter should exist");
+        assert_eq!(adapter.display_name, "CodeArts Doer");
+        assert_eq!(adapter.relative_skills_dir, ".codeartsdoer/skills");
+        assert_eq!(adapter.relative_detect_dir, ".codeartsdoer");
+        assert_eq!(adapter.project_relative_skills_dir(), ".codeartsdoer/skills");
+        assert!(!adapter.recursive_scan);
     }
 }
