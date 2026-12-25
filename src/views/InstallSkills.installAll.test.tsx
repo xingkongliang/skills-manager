@@ -38,6 +38,7 @@ const installed = (name: string) =>
     source_ref: url,
     source_ref_resolved: url,
     source_subpath: `skills/${name}`,
+    central_path: `/library/${name}`,
   }) as ManagedSkill;
 const listed = (skill_id: string) => ({ id: skill_id, skill_id, name: skill_id, source: "o/r", installs: 1 });
 const calls = (cmd: string) => mocks.invoke.mock.calls.filter(([name]) => name === cmd);
@@ -55,6 +56,7 @@ beforeEach(() => {
     if (cmd === "preview_git_install") {
       return { temp_dir: "/tmp/x", skills: ["a", "b", "c"].map((name) => ({ rel_path: name, name, description: null })) };
     }
+    if (cmd === "get_managed_skills") return mocks.library;
     return null;
   });
 });
@@ -91,6 +93,21 @@ it("installs what the repository holds and the library lacks, in one click", asy
   expect(button(node, "install.installAll")).toBeDefined();
 });
 
+it("installs nothing when cancelled as the download finishes", async () => {
+  const node = await openSource();
+  let finish!: (preview: unknown) => void;
+  mocks.invoke.mockImplementation((cmd: string) =>
+    cmd === "preview_git_install" ? new Promise((resolve) => { finish = resolve; }) : Promise.resolve(null)
+  );
+  act(() => button(node, "install.installAll")!.click());
+  await settle();
+  act(() => button(node, "install.cancel")!.click());
+  finish({ temp_dir: "/tmp/x", skills: [{ rel_path: "b", name: "b", description: null }] });
+  await settle();
+  expect(calls("cancel_git_preview")).toEqual([["cancel_git_preview", { tempDir: "/tmp/x" }]]);
+  expect(calls("confirm_git_install")).toEqual([]);
+});
+
 it("installs nothing when the download is cancelled", async () => {
   const node = await openSource();
   let reject!: (error: unknown) => void;
@@ -100,7 +117,7 @@ it("installs nothing when the download is cancelled", async () => {
   act(() => button(node, "install.installAll")!.click());
   await settle();
   act(() => button(node, "install.cancel")!.click());
-  expect(calls("cancel_install")).toHaveLength(1);
+  expect(calls("cancel_install")).toEqual([["cancel_install", { key: url }]]);
   reject({ kind: "cancelled", message: "" });
   await settle();
   expect(calls("confirm_git_install")).toEqual([]);

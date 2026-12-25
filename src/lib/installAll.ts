@@ -23,8 +23,19 @@ const isHidden = (path: string) => /(^|\/)\./.test(path);
  * What "Install all" installs: the repository's skills the library lacks, each
  * name once. Repositories without a `skills/` folder often hold a copy per
  * agent (`.claude/skills/x`), and installing those would add `x-2`, `x-3`.
+ *
+ * A name whose folder another source's skill holds gets a number, as a single
+ * install does: the backend would take over that skill if the content matched.
  */
-export function missingItems(skills: GitSkillPreview[], installed: ManagedSkill[]): SkillInstallItem[] {
+export function missingItems(skills: GitSkillPreview[], library: ManagedSkill[], source: string): SkillInstallItem[] {
+  const installed = skillsFromSource(library, source);
+  const taken = new Set(library.map((skill) => skill.central_path.split(/[\\/]/).pop()!.toLowerCase()));
+  const freeName = (name: string) => {
+    let free = name;
+    for (let i = 2; taken.has(free.toLowerCase()); i += 1) free = `${name}-${i}`;
+    taken.add(free.toLowerCase());
+    return free;
+  };
   const rows = missingSelections(skills, {
     label: "",
     url: "",
@@ -38,5 +49,5 @@ export function missingItems(skills: GitSkillPreview[], installed: ManagedSkill[
     .filter((row) => row.selected)
     .sort((a, b) => Number(isHidden(a.rel_path)) - Number(isHidden(b.rel_path)))
     .filter(({ name }) => !seen.has(name.toLowerCase()) && seen.add(name.toLowerCase()))
-    .map(({ rel_path, name }) => ({ rel_path, name }));
+    .map(({ rel_path, name }) => ({ rel_path, name: freeName(name) }));
 }

@@ -75,6 +75,7 @@ export function InstallSkills() {
   const [marketReloadKey, setMarketReloadKey] = useState(0);
   const [installing, setInstalling] = useState<string | null>(null);
   const [installAllCopying, setInstallAllCopying] = useState(false);
+  const installAllCancelled = useRef(false);
   /** Sources "Install all" completed, with how many of their skills the library then held. */
   const [completeSources, setCompleteSources] = useState<Record<string, number>>({});
   const [gitUrl, setGitUrl] = useState("");
@@ -485,6 +486,7 @@ export function InstallSkills() {
   const handleInstallAll = async (source: string) => {
     const url = sourceRepoUrl(source);
     setInstalling(url);
+    installAllCancelled.current = false;
     const toastId = toast.loading(t("install.toast.cloning"));
     let unlisten: (() => void) | null = null;
 
@@ -495,9 +497,16 @@ export function InstallSkills() {
         toast.loading(`${t("install.toast.cloning")}\n${detail}`, { id: toastId });
       });
       const preview = await api.previewGitInstall(url);
+      // The backend only notices a cancel while it is downloading.
+      if (installAllCancelled.current) {
+        await api.cancelGitPreview(preview.temp_dir);
+        toast.info(t("install.toast.cancelled"), { id: toastId });
+        return;
+      }
       setInstallAllCopying(true);
-      const have = skillsFromSource(managedSkillsRef.current, source);
-      const items = missingItems(preview.skills, have);
+      // Asked for again: the library may have changed during the download.
+      const library = await api.getManagedSkills();
+      const items = missingItems(preview.skills, library, source);
       if (items.length === 0) {
         await api.cancelGitPreview(preview.temp_dir);
       } else {
@@ -513,7 +522,7 @@ export function InstallSkills() {
         toast.error(t("install.gitPreview.empty"), { id: toastId });
         return;
       }
-      setCompleteSources((prev) => ({ ...prev, [source]: have.length + items.length }));
+      setCompleteSources((prev) => ({ ...prev, [source]: skillsFromSource(library, source).length + items.length }));
       toast.success(
         items.length > 0
           ? t("install.toast.successAll", { count: items.length })
@@ -1145,7 +1154,10 @@ export function InstallSkills() {
                   {installing === sourceRepoUrl(marketSourceFilter) ? (
                     <button
                       type="button"
-                      onClick={() => handleCancelInstall(sourceRepoUrl(marketSourceFilter))}
+                      onClick={() => {
+                        installAllCancelled.current = true;
+                        handleCancelInstall(sourceRepoUrl(marketSourceFilter));
+                      }}
                       disabled={installAllCopying}
                       className="app-button-secondary shrink-0 py-1.5"
                     >
@@ -1161,7 +1173,7 @@ export function InstallSkills() {
                     <button
                       type="button"
                       onClick={() => handleInstallAll(marketSourceFilter)}
-                      disabled={installing !== null}
+                      disabled={installing !== null || gitLoading}
                       className="app-button-primary shrink-0 py-1.5"
                     >
                       <DownloadCloud className="h-3.5 w-3.5" />
@@ -1673,7 +1685,7 @@ export function InstallSkills() {
                 ) : (
                   <button
                     onClick={handleGitPreview}
-                    disabled={!gitUrl.trim()}
+                    disabled={!gitUrl.trim() || installing !== null}
                     className={cn(
                       "flex w-full",
                       gitUrl.trim() && findInstalledByGitUrl(gitUrl)
@@ -1697,7 +1709,7 @@ export function InstallSkills() {
                         key={repo.url}
                         type="button"
                         onClick={() => previewRepo(repo.url, repo)}
-                        disabled={gitLoading}
+                        disabled={gitLoading || installing !== null}
                         className="max-w-full truncate rounded-full bg-surface-hover px-2.5 py-0.5 text-[12px] font-medium text-tertiary transition-colors hover:text-primary disabled:opacity-50"
                       >
                         {repo.label} <span className="tabular-nums text-muted">{repo.installed.length}</span>

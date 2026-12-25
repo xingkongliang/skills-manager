@@ -10,9 +10,11 @@ const skill = (over: Partial<ManagedSkill>) =>
     source_ref: "https://github.com/O/R.git",
     source_ref_resolved: "https://github.com/O/R.git",
     source_subpath: "skills/a",
+    central_path: "/library/a",
     ...over,
   }) as ManagedSkill;
-const paths = (...args: Parameters<typeof missingItems>) => missingItems(...args).map((item) => item.rel_path);
+const paths = (repo: Parameters<typeof missingItems>[0], library: ManagedSkill[]) =>
+  missingItems(repo, library, "o/r").map((item) => item.rel_path);
 
 describe("missingItems", () => {
   it("skips what is installed, also when it was renamed or has no recorded path", () => {
@@ -23,6 +25,11 @@ describe("missingItems", () => {
   it("takes one copy of each name, not the ones in agent folders", () => {
     const repo = [preview(".agents/skills/x"), preview(".claude/skills/x"), preview("plugins/x"), preview(".claude/skills/y")];
     expect(paths(repo, [])).toEqual(["plugins/x", ".claude/skills/y"]);
+  });
+
+  it("does not take the folder of another source's skill", () => {
+    const other = skill({ source_type: "local", source_ref: "/tmp/a", source_ref_resolved: null, central_path: "C:\\library\\A" });
+    expect(missingItems([preview("a"), preview("b")], [other], "o/r").map((item) => item.name)).toEqual(["a-2", "b"]);
   });
 });
 
