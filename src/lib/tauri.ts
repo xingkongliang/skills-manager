@@ -328,14 +328,16 @@ export interface SkillInstallItem {
 export const previewGitInstall = (repoUrl: string) =>
   invoke<GitPreviewResult>("preview_git_install", { repoUrl });
 
+/** Resolves to the ids of the installed skills. */
 export const confirmGitInstall = (repoUrl: string, tempDir: string, items: SkillInstallItem[]) =>
-  invoke<void>("confirm_git_install", { repoUrl, tempDir, items });
+  invoke<string[]>("confirm_git_install", { repoUrl, tempDir, items });
 
 export const cancelGitPreview = (tempDir: string) =>
   invoke<void>("cancel_git_preview", { tempDir });
 
+/** Resolves to the id of the installed skill. */
 export const installFromSkillssh = (source: string, skillId: string) =>
-  invoke<void>("install_from_skillssh", { source, skillId });
+  invoke<string>("install_from_skillssh", { source, skillId });
 
 export const cancelInstall = (key: string) =>
   invoke<boolean>("cancel_install", { key });
@@ -443,6 +445,7 @@ export const detachLocalSkillSource = (skillId: string) =>
   invoke<ManagedSkill>("detach_local_skill_source", { skillId });
 
 export interface BatchImportResult {
+  skill_ids: string[];
   imported: number;
   skipped: number;
   errors: string[];

@@ -555,11 +555,17 @@
     "installing": "Installing...",
     "installed": "Installed",
     "cancel": "Cancel",
+    "addToAgents": {
+      "title": "Add {{count}} skills to agents",
+      "description": "Pick the agents that should get what you just installed.",
+      "lastUsed": "The agents you picked last time are checked."
+    },
     "toast": {
       "cloning": "Cloning repository...",
       "installing": "Installing {{name}}...",
       "syncing": "Syncing to tools...",
       "success": "{{name}} installed successfully",
+      "successMany": "{{count}} skills installed",
       "done": "Done",
       "cancelled": "Installation cancelled",
       "timeout": "Installation timed out — check your network",
