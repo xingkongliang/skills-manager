@@ -793,7 +793,7 @@ export function WorkspaceView() {
     onRemoveSkill: handlePresetRemove,
     onComplete: handlePresetComplete,
   });
-  const presetMenu = <PresetMenu actions={presetActions} />;
+  const presetMenu = <PresetMenu key={currentToolKey ?? category} actions={presetActions} />;
 
   const renderLocalSkillActions = (skill: ProjectSkill, variant: "grid" | "list") => {
     const uploadKey = `upload:${skill.relative_path}`;

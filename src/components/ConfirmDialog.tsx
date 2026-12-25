@@ -36,12 +36,12 @@ export function ConfirmDialog({
   useEffect(() => {
     if (!open) return;
     const claim = (e: KeyboardEvent) => {
-      if (e.key === "Escape") e.preventDefault();
+      if (e.key === "Escape" && !e.isComposing) e.preventDefault();
     };
     // Closing waits for the last phase: what is covered starts to listen as
     // soon as the dialog is gone, and must not get this same key press.
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !loading) onClose();
+      if (e.key === "Escape" && !e.isComposing && !loading) onClose();
     };
     window.addEventListener("keydown", claim, true);
     window.addEventListener("keydown", onKey);

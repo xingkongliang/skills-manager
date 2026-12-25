@@ -116,6 +116,19 @@ it.each([
   spy.mockRestore();
 });
 
+it("leaves an Escape that a dialog on top has claimed", () => {
+  const node = mount(<AgentDots agents={agents(["a"])} onToggle={vi.fn()} />);
+  click(trigger(node));
+  const behind = vi.fn();
+  window.addEventListener("keydown", behind);
+  const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  event.preventDefault();
+  act(() => { document.body.dispatchEvent(event); });
+  window.removeEventListener("keydown", behind);
+  expect(switches(node)).toHaveLength(4);
+  expect(behind).toHaveBeenCalledOnce();
+});
+
 it("has no button where nothing can be changed", () => {
   const node = mount(<AgentDots agents={agents(["a", "b", "c"])} limit={2} />);
   expect(node.querySelector("button")).toBeNull();

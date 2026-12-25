@@ -10,7 +10,7 @@ import { usePresetAdd } from "./usePresetAdd";
 type SkillAgentPair = { skill: ManagedSkill; agentKey: string };
 
 export interface PresetActionsOptions {
-  /** What the page shows: a question asked for something else is dropped. */
+  /** What the page shows. Going on to something else drops an open question. */
   scope: string;
   presets: Preset[];
   managedSkills: ManagedSkill[];
@@ -31,7 +31,6 @@ export interface PresetActionsOptions {
 /** Asked before going on. Everything is fixed when asking: neither a refresh
  *  nor another page may change what the answer does. */
 interface Question {
-  scope: string;
   kind: "add" | "remove";
   preset: Preset;
   message: string;
@@ -56,8 +55,11 @@ export function usePresetActions({
   confirmRemove,
 }: PresetActionsOptions) {
   const { t } = useTranslation();
-  const [asked, setAsked] = useState<Question | null>(null);
+  const [question, setQuestion] = useState<Question | null>(null);
   const [removingId, setRemovingId] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
+
+  useEffect(() => () => setQuestion(null), [scope]);
 
   // Refresh what the page shows by the time the work is done.
   const completeRef = useRef(onComplete);
@@ -66,8 +68,7 @@ export function usePresetActions({
   }, [onComplete]);
   const complete = useCallback(() => completeRef.current(), []);
 
-  const { add, addingId, dialog: blockedDialog } = usePresetAdd(complete);
-  const question = asked?.scope === scope ? asked : null;
+  const { add, addingId, dialog: blockedDialog } = usePresetAdd(complete, scope);
 
   const rows = useMemo(() => {
     const agentKeys = agents.map((agent) => agent.key);
@@ -104,7 +105,11 @@ export function usePresetActions({
     // Busy before asking, so a second click cannot start another removal.
     setRemovingId(preset.id);
     try {
-      if (confirmRemove && !(await confirmRemove(pairs))) return;
+      if (confirmRemove) {
+        setConfirming(true);
+        const confirmed = await confirmRemove(pairs).finally(() => setConfirming(false));
+        if (!confirmed) return;
+      }
       const failures: string[] = [];
       for (const { skill, agentKey } of pairs) {
         try { await onRemoveSkill(skill, agentKey); }
@@ -123,14 +128,14 @@ export function usePresetActions({
   const askAdd = (preset: Preset) => {
     const { others, message } = plan("add", preset);
     const proceed = () => add(preset, () => onAddPreset(preset));
-    if (agents.length > 1 || others.length > 0) setAsked({ scope, kind: "add", preset, message, proceed });
+    if (agents.length > 1 || others.length > 0) setQuestion({ kind: "add", preset, message, proceed });
     else void proceed();
   };
 
   const askRemove = (preset: Preset) => {
     const { pairs, skills, message } = plan("remove", preset);
-    setAsked({
-      scope, kind: "remove", preset, message,
+    setQuestion({
+      kind: "remove", preset, message,
       details: [...new Set(skills)],
       proceed: () => remove(preset, pairs),
     });
@@ -147,7 +152,7 @@ export function usePresetActions({
           tone={question.kind === "remove" ? "danger" : "warning"}
           confirmLabel={t(`presetActions.${question.kind}`)}
           // The answer closes the dialog at once and the menu shows progress.
-          onClose={() => setAsked((current) => (current === question ? null : current))}
+          onClose={() => setQuestion((current) => (current === question ? null : current))}
           onConfirm={async () => void question.proceed()}
         />
       )}
@@ -160,8 +165,8 @@ export function usePresetActions({
     rows,
     /** The preset being added or removed right now. */
     busyId: addingId ?? removingId,
-    /** A dialog is open on top. `confirmRemove` may ask while removing. */
-    covered: question !== null || blockedDialog !== null || removingId !== null,
+    /** A dialog is open on top. */
+    covered: question !== null || blockedDialog !== null || confirming,
     askAdd,
     askRemove,
     dialogs,

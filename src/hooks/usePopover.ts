@@ -68,7 +68,7 @@ export function usePopover({ onOpenChange, covered = false, width = 0, maxHeight
       }
     };
     const handleEscape = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || e.defaultPrevented) return;
       // The open menu consumes this Escape: it must not also reach the window
       // listeners behind it (multi-select mode would exit and drop the selection).
       e.stopPropagation();

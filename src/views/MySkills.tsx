@@ -478,7 +478,7 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
     add: addPreset,
     addingId: addingPresetId,
     dialog: presetBlockedDialog,
-  } = usePresetAdd(refreshDeployments);
+  } = usePresetAdd(refreshDeployments, viewedPreset?.id ?? "");
 
   const {
     isMultiSelect, setIsMultiSelect,

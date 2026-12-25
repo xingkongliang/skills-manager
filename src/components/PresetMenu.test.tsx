@@ -279,9 +279,37 @@ describe("PresetMenu", () => {
     await open();
     await click((kind === "add" ? addButton() : removeButton())!);
     expect(container.querySelector(".fixed")).not.toBeNull();
-    props.scope = "another project";
+    for (const scope of ["another project", "codex"]) { // there and back
+      props.scope = scope;
+      await render();
+      expect(container.querySelector(".fixed"), scope).toBeNull();
+    }
+  });
+
+  it("does not take a blocked add along to another page", async () => {
+    vi.mocked(props.onAddPreset).mockRejectedValue(conflict);
+    await open();
+    await click(addButton()!);
+    expect(container.querySelector(".fixed")).not.toBeNull();
+    props.scope = "claude_code";
     await render();
     expect(container.querySelector(".fixed")).toBeNull();
+  });
+
+  it("closes on Escape while removing, without the page behind noticing", async () => {
+    props.existsInWorkspace = () => true;
+    vi.mocked(props.onRemoveSkill).mockImplementation(() => new Promise(() => {}));
+    const behind = vi.fn();
+    window.addEventListener("keydown", behind);
+    await open();
+    await click(removeButton()!);
+    await answer("presetActions.remove");
+    await act(async () => {
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    window.removeEventListener("keydown", behind);
+    expect(removeButton()).toBeNull();
+    expect(behind).not.toHaveBeenCalled();
   });
 
   it("refreshes what the page shows by the time the work is done", async () => {

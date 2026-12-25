@@ -998,6 +998,7 @@ export function ProjectDetail() {
 
   const presetMenu = presetAgentOptions.length > 0 && presets.some((preset) => preset.skill_count > 0) && (
     <PresetMenu
+      key={id}
       actions={presetActions}
       header={(presetAgentOptions.length > 1 || pickedPresetAgents.length > 0) && (
         <PresetAgentPicker

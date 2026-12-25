@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { ConfirmDialog } from "../components/ConfirmDialog";
@@ -10,9 +10,10 @@ import { compactHomePath } from "../utils";
  * Adding a preset to agents: says how it went, and when something is in the way
  * names it and offers to retry. `write` adds what the agents lack as one batch.
  * It resolves to why each item that could not be written failed, and rejects if
- * nothing was written. Render `dialog`.
+ * nothing was written. Render `dialog`; it goes away when the page goes on to
+ * another `scope`.
  */
-export function usePresetAdd(onComplete: () => Promise<void>) {
+export function usePresetAdd(onComplete: () => Promise<void>, scope: string) {
   const { t } = useTranslation();
   const [addingId, setAddingId] = useState<string | null>(null);
   const [blocked, setBlocked] = useState<{
@@ -20,6 +21,8 @@ export function usePresetAdd(onComplete: () => Promise<void>) {
     paths: string[];
     retry: () => Promise<void>;
   } | null>(null);
+
+  useEffect(() => () => setBlocked(null), [scope]);
 
   const add = useCallback((preset: Preset, write: () => Promise<string[]>) => {
     // A retry runs the same `write`: the page may show other agents by then.
