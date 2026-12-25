@@ -1,8 +1,57 @@
 use std::process::Command;
 
 pub(super) fn git_command() -> Command {
-    #[allow(unused_mut)]
-    let mut cmd = Command::new("git");
+    git_command_with_env(&[])
+}
+
+pub(super) fn git_command_with_env(env: &[(String, String)]) -> Command {
+    let mut cmd = git_process("git", env);
+    // Git tries askpass before consulting GIT_TERMINAL_PROMPT. Keep helpers
+    // enabled, but only allow prompts answered by our own keychain script.
+    if !env.iter().any(|(key, _)| key == "GIT_ASKPASS") {
+        cmd.args(["-c", "credential.interactive=never"]);
+        // Older Git for Windows doesn't know credential.interactive. An empty
+        // value also blocks fallback to core.askPass and SSH_ASKPASS.
+        #[cfg(target_os = "windows")]
+        cmd.env("GIT_ASKPASS", "");
+    }
+    cmd
+}
+
+/// Pass options directly to the executable. No shell or PATH lookup.
+pub(super) fn credential_helper_command(
+    path: &std::path::Path,
+    args: &[String],
+) -> Option<Command> {
+    if !path.is_absolute() || !path.is_file() {
+        return None;
+    }
+    #[cfg(windows)]
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
+        return None; // Never launch a batch file via cmd.exe.
+    }
+    // Do not turn an explicit shell invocation into a standalone helper.
+    let name = path.file_stem()?.to_str()?.to_ascii_lowercase();
+    if matches!(
+        name.as_str(),
+        "sh" | "bash" | "dash" | "zsh" | "fish" | "cmd" | "powershell" | "pwsh"
+    ) {
+        return None;
+    }
+    let mut cmd = git_process(path, &[]);
+    cmd.args(args).arg("get");
+    Some(cmd)
+}
+
+// Standalone credential helpers need the same launch policy, but not Git's -c flags.
+fn git_process(program: impl AsRef<std::ffi::OsStr>, env: &[(String, String)]) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.envs(env.iter().map(|(k, v)| (k, v)))
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never");
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -13,6 +62,25 @@ pub(super) fn git_command() -> Command {
         cmd.env_remove("LD_LIBRARY_PATH");
     }
     cmd
+}
+
+#[test]
+fn git_disables_interactive_prompts() {
+    let cmd = git_command();
+    let helper = credential_helper_command(&std::env::current_exe().unwrap(), &[]).unwrap();
+    for command in [&cmd, &helper] {
+        for (key, expected) in [("GIT_TERMINAL_PROMPT", "0"), ("GCM_INTERACTIVE", "never")] {
+            assert!(command
+                .get_envs()
+                .any(|(k, v)| k == key && v == Some(expected.as_ref())));
+        }
+    }
+    assert!(helper.get_args().eq(["get"]));
+    assert!(cmd.get_args().eq(["-c", "credential.interactive=never"]));
+    #[cfg(target_os = "windows")]
+    assert!(cmd
+        .get_envs()
+        .any(|(k, v)| k == "GIT_ASKPASS" && v == Some("".as_ref())));
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -37,6 +105,8 @@ fi
 [ "$GIT_CONFIG_KEY_0" = 'credential.helper' ] || exit 6
 [ "$GIT_CONFIG_VALUE_0" = '/sentinel/credential-helper' ] || exit 7
 [ "$PATH" = "$EXPECTED_PATH" ] || exit 8
+[ "$GIT_TERMINAL_PROMPT" = 0 ] || exit 9
+[ "$GCM_INTERACTIVE" = never ] || exit 10
 "#).unwrap();
         std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
         let path = std::env::join_paths(std::iter::once(temp.path().to_path_buf()).chain(
@@ -65,6 +135,8 @@ fi
                 .env("EXPECTED_PATH", &path)
                 .env("HTTPS_PROXY", "http://proxy.invalid:8080")
                 .env("GIT_ASKPASS", "/sentinel/askpass")
+                .env("GIT_TERMINAL_PROMPT", "1")
+                .env("GCM_INTERACTIVE", "always")
                 .env("GIT_CONFIG_COUNT", "1")
                 .env("GIT_CONFIG_KEY_0", "credential.helper")
                 .env("GIT_CONFIG_VALUE_0", "/sentinel/credential-helper")

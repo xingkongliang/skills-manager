@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::git2_engine;
-use super::git_command::git_command;
+use super::git_command::{git_command, git_command_with_env};
 use super::git_credentials;
 use super::merge::protocol;
 use super::repo_lock::RepoLock;
@@ -409,18 +409,14 @@ pub fn remote_has_heads(url: &str) -> Result<bool> {
         return Ok(refs.iter().any(|r| r.starts_with("refs/heads/")));
     }
     let env = git_credentials::credential_env_for_url(url);
-    let output = git_command()
+    let output = git_command_with_env(&env)
         .args(["ls-remote", "--heads"])
         .arg(url)
-        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .output()
         .context("Failed to run git command")?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!(
-            "git ls-remote failed: {}",
-            redact_urls_in_text(stderr.trim())
-        );
+        anyhow::bail!("git ls-remote failed: {}", git_error_detail(stderr.trim()));
     }
     Ok(!String::from_utf8_lossy(&output.stdout).trim().is_empty())
 }
@@ -1081,12 +1077,11 @@ pub(crate) fn clone_into_unlocked(
         git2_engine::clone(url, skills_dir)
     } else {
         let env = git_credentials::credential_env_for_url(url);
-        let output = git_command()
+        let output = git_command_with_env(&env)
             .args(["-c", "init.defaultRefFormat=files", "clone"])
             .env_remove("GIT_DEFAULT_REF_FORMAT")
             .arg(url)
             .arg(skills_dir)
-            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
             .output();
@@ -1098,10 +1093,7 @@ pub(crate) fn clone_into_unlocked(
                 if detail.is_empty() {
                     Err(anyhow::anyhow!("git clone failed with exit code {}", o.status))
                 } else {
-                    Err(anyhow::anyhow!(
-                        "git clone failed: {}",
-                        redact_urls_in_text(detail)
-                    ))
+                    Err(anyhow::anyhow!("git clone failed: {}", git_error_detail(detail)))
                 }
             }
             Err(e) => Err(anyhow::Error::new(e).context("Failed to spawn git clone")),
@@ -1811,11 +1803,10 @@ fn run_git_env(dir: &Path, args: &[&str], envs: &[(String, String)]) -> Result<S
     if is_network_command(args) {
         return run_git_env_killable(dir, args, envs);
     }
-    let output = git_command()
+    let output = git_command_with_env(envs)
         .arg("-C")
         .arg(dir)
         .args(args)
-        .envs(envs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .output()
         .context("Failed to run git command")?;
     check_git_output(&output)
@@ -1868,7 +1859,7 @@ fn run_git_env_killable_with_timeout(
     // low-speed flags on the URL text (reviewer point 2): every backup call
     // addresses `origin`, so sniffing args for `://` only ever matched the
     // test.
-    let mut cmd = git_command();
+    let mut cmd = git_command_with_env(envs);
     cmd.arg("-C").arg(dir);
     for arg in network_runner_global_args() {
         cmd.arg(arg);
@@ -1876,11 +1867,7 @@ fn run_git_env_killable_with_timeout(
     let extra_envs = network_runner_extra_envs();
     let mut child = cmd
         .args(args)
-        .envs(envs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .envs(extra_envs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        // Never let a remote ask for input: without this a credential or
-        // host-key prompt blocks reads on stdin forever, past any timeout.
-        .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1952,8 +1939,21 @@ fn check_git_output(output: &std::process::Output) -> Result<String> {
         } else {
             filtered.trim()
         };
-        anyhow::bail!("git command failed: {}", redact_urls_in_text(msg))
+        anyhow::bail!("git command failed: {}", git_error_detail(msg))
     }
+}
+
+fn git_error_detail(stderr: &str) -> String {
+    // With credential.interactive=never Git no longer says "could not read
+    // Username". Restore the marker used by the backup UI and GitHub reconnect
+    // without forwarding helper diagnostics. The fatal prefix can be localized.
+    if stderr
+        .lines()
+        .any(|line| line.trim_end().ends_with("unable to get password from user"))
+    {
+        return "Authentication failed: no credentials available".to_string();
+    }
+    redact_urls_in_text(stderr)
 }
 
 fn run_git_checked(dir: &Path, args: &[&str]) -> Result<()> {
@@ -2460,6 +2460,92 @@ mod tests {
     fn parse_restored_tag_non_snapshot_tag() {
         let msg = "restore: switch skills library to v1.0.0";
         assert_eq!(parse_restored_from_tag_message(msg), None);
+    }
+
+    #[test]
+    fn backup_cache_miss_discards_helper_diagnostics() {
+        let msg = git_error_detail("helper: secret\r\n致命错误：unable to get password from user\r\n");
+        assert!(msg.contains("Authentication failed"));
+        assert!(!msg.contains("secret"));
+        assert_eq!(
+            git_error_detail("Failed to connect to https://user:secret@host.invalid/repo"),
+            "Failed to connect to https://***@host.invalid/repo"
+        );
+    }
+
+    #[test]
+    fn backup_cache_miss_keeps_auth_recovery() {
+        use std::io::{BufRead, BufReader, Write};
+
+        // Give real Git a clean configuration without changing other tests'
+        // environment or invoking the developer's credential helpers.
+        let tmp = tempfile::tempdir().unwrap();
+        if std::env::var_os("SKILLS_MANAGER_BACKUP_AUTH_PROBE").is_none() {
+            let name = concat!(module_path!(), "::backup_cache_miss_keeps_auth_recovery");
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name.split_once("::").unwrap().1, "--nocapture"])
+                .current_dir(tmp.path())
+                .env("SKILLS_MANAGER_BACKUP_AUTH_PROBE", "1")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", tmp.path().join("empty.config"))
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE")
+                .env_remove("GIT_CONFIG_PARAMETERS")
+                .env_remove("GIT_CONFIG_COUNT")
+                .env("GIT_ASKPASS", "")
+                .env("NO_PROXY", "*")
+                .env("no_proxy", "*")
+                .env("LC_ALL", "C")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        git_credentials::use_mock_keyring();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/private.git", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                for line in BufReader::new(&stream).lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                stream
+                    .write_all(
+                        b"HTTP/1.1 401 Unauthorized\r\n\
+                          WWW-Authenticate: Basic realm=\"test\"\r\n\
+                          Content-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .unwrap();
+            }
+        });
+
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        init_repo_unlocked(&repo, "test").unwrap();
+        set_remote_url_only(&repo, &url).unwrap();
+        let errors = [
+            pull_unlocked(&repo).unwrap_err().to_string(),
+            remote_has_heads(&url).unwrap_err().to_string(),
+            clone_into_unlocked(&tmp.path().join("clone"), &url, &[])
+                .unwrap_err()
+                .to_string(),
+        ];
+        // Both gitErrors.ts and the GitHub reconnect action recognize these
+        // markers. Older Git still emits the second one on a cache miss.
+        assert!(
+            errors.iter().all(|e| e.contains("Authentication failed")
+                || e.contains("could not read Username")),
+            "{errors:?}"
+        );
     }
 
     #[test]
