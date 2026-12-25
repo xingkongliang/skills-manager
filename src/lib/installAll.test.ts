@@ -18,7 +18,7 @@ const paths = (repo: Parameters<typeof missingItems>[0], library: ManagedSkill[]
 
 describe("missingItems", () => {
   it("skips what is installed, also when it was renamed or has no recorded path", () => {
-    const repo = [preview("a"), preview("b"), preview("c")];
+    const repo = [preview("a"), preview("moved", " b "), preview("c")];
     expect(paths(repo, [skill({ name: "renamed" }), skill({ name: "b", source_subpath: null })])).toEqual(["c"]);
   });
 
@@ -29,7 +29,9 @@ describe("missingItems", () => {
 
   it("does not take the folder of another source's skill", () => {
     const other = skill({ source_type: "local", source_ref: "/tmp/a", source_ref_resolved: null, central_path: "C:\\library\\A" });
-    expect(missingItems([preview("x", " a "), preview("b")], [other], "o/r").map((item) => item.name)).toEqual(["a-2", "b"]);
+    const names = (repo: Parameters<typeof missingItems>[0]) => missingItems(repo, [other], "o/r").map((item) => item.name);
+    expect(names([preview("x", " a ."), preview("b")])).toEqual(["a-2", "b"]);
+    expect(names([preview("more/a", ".."), preview("b", ".")])).toEqual(["a-2", "b"]);
   });
 });
 

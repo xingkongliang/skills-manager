@@ -17,9 +17,9 @@ export function gitMarketRefs(library: ManagedSkill[]): string[] {
   });
 }
 
-/** The folder name the backend makes of a skill's name; empty when it falls back to the directory's. */
+/** The folder name the backend makes of a skill's name. */
 const folderName = (name: string) =>
-  name.split("/").pop()!.replace(/[<>:"\\|?*]/g, "_").trim().replace(/\.+$/, "");
+  name.split("/").pop()!.replace(/[<>:"\\|?*]/g, "_").replace(/[\s.]+$/, "").trim();
 
 const isHidden = (path: string) => /(^|\/)\./.test(path);
 
@@ -40,7 +40,8 @@ export function missingItems(skills: GitSkillPreview[], library: ManagedSkill[],
     taken.add(free.toLowerCase());
     return free;
   };
-  const rows = missingSelections(skills, {
+  const named = skills.map((skill) => ({ ...skill, name: folderName(skill.name) || folderName(skill.rel_path) }));
+  const rows = missingSelections(named, {
     label: "",
     url: "",
     installed: installed.map((skill) => skill.source_subpath),
@@ -53,5 +54,5 @@ export function missingItems(skills: GitSkillPreview[], library: ManagedSkill[],
     .filter((row) => row.selected)
     .sort((a, b) => Number(isHidden(a.rel_path)) - Number(isHidden(b.rel_path)))
     .filter(({ name }) => !seen.has(name.toLowerCase()) && seen.add(name.toLowerCase()))
-    .map(({ rel_path, name }) => ({ rel_path, name: freeName(folderName(name)) }));
+    .map(({ rel_path, name }) => ({ rel_path, name: freeName(name) }));
 }
