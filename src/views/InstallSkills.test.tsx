@@ -114,7 +114,7 @@ it("keeps the offer on the leaderboard card after the toast is gone", async () =
       ? ["alpha", "beta"].map((name) => ({ id: name, skill_id: name, name, source: "o/r", installs: 1 }))
       : []);
   await open();
-  const offers = [...node.querySelectorAll("button")].filter((b) => b.textContent === "presetActions.addToAgents");
+  const offers = [...node.querySelectorAll("button")].filter((b) => b.getAttribute("aria-label") === "presetActions.addToAgents");
   expect(offers).toHaveLength(1);
   act(() => offers[0].click());
   expect(app.setSkillsToDeploy).toHaveBeenLastCalledWith(["lib-1"]);

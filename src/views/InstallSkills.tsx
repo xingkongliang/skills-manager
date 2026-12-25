@@ -1170,14 +1170,14 @@ export function InstallSkills() {
                           </div>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-1">
+                        <div className="flex items-center gap-1">
                           <button
                             type="button"
                             onClick={() => setMarketSourceFilter(skill.source)}
                             disabled={marketSourceFilter === skill.source}
-                            title={t("install.onlyThisContributor")}
+                            title={`@${skill.source} · ${t("install.onlyThisContributor")}`}
                             className={cn(
-                              "rounded-full bg-accent-bg px-1.5 py-0.5 text-[13px] leading-4 font-medium text-accent-light transition-colors",
+                              "min-w-0 truncate rounded-full bg-accent-bg px-1.5 py-0.5 text-[13px] leading-4 font-medium text-accent-light transition-colors",
                               marketSourceFilter === skill.source
                                 ? "cursor-default opacity-90"
                                 : "hover:bg-accent-bg/80"
@@ -1186,7 +1186,7 @@ export function InstallSkills() {
                             @{skill.source}
                           </button>
                           {marketTab === "alltime" && skill.installs > 0 && (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-border-subtle bg-background px-1.5 py-0.5 text-[13px] leading-4 text-muted">
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border-subtle bg-background px-1.5 py-0.5 text-[13px] leading-4 text-muted">
                               <DownloadCloud className="h-3 w-3" />
                               {skill.installs >= 1_000_000
                                 ? `${(skill.installs / 1_000_000).toFixed(1)}M`
@@ -1199,10 +1199,12 @@ export function InstallSkills() {
                             <button
                               type="button"
                               onClick={() => setSkillsToDeploy([installedId])}
-                              className="inline-flex items-center gap-1 rounded-full border border-border-subtle px-1.5 py-0.5 text-[13px] leading-4 font-medium text-secondary transition-colors hover:bg-surface-hover"
+                              title={t("presetActions.addToAgents")}
+                              aria-label={t("presetActions.addToAgents")}
+                              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-border-subtle px-1.5 py-0.5 text-[13px] leading-4 font-medium text-secondary transition-colors hover:bg-surface-hover"
                             >
                               <Plus className="h-3 w-3" />
-                              {t("presetActions.addToAgents")}
+                              {t("install.addToAgents.short")}
                             </button>
                           ) : null}
                         </div>
