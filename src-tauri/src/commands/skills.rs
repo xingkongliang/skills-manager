@@ -390,10 +390,34 @@ pub struct BatchDeleteSkillsResult {
     pub kept_copies: Vec<String>,
 }
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InstallDecision {
+    KeepBoth,
+    Replace {
+        skill_id: String,
+        approved_removals: Option<String>,
+    },
+}
+
 #[derive(Debug, Serialize)]
-pub struct InstallLocalResult {
-    pub skill_id: String,
-    pub name: String,
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InstallOutcome {
+    Installed {
+        skill_id: String,
+        name: String,
+        kept_copies: Vec<String>,
+    },
+    Conflict {
+        skill_id: String,
+        name: String,
+        library_path: String,
+    },
+    ApprovalRequired {
+        name: String,
+        pending_removals: Vec<PendingRemoval>,
+        removal_approval: String,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -536,6 +560,14 @@ pub struct GitPreviewResult {
 pub struct SkillInstallItem {
     pub rel_path: String,
     pub name: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct GitInstallResult {
+    /// One outcome per processed selection, in selection order. A question
+    /// stops the batch before that item or any later item is installed.
+    pub outcomes: Vec<InstallOutcome>,
+    pub error: Option<AppError>,
 }
 
 struct CancelRegistrationGuard {
@@ -1352,11 +1384,12 @@ fn log_reimport_outcome(
 pub async fn install_local(
     source_path: String,
     name: Option<String>,
+    decision: Option<InstallDecision>,
     store: State<'_, Arc<SkillStore>>,
-) -> Result<InstallLocalResult, AppError> {
+) -> Result<InstallOutcome, AppError> {
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let outcome = (|| -> Result<(String, String), AppError> {
+        let outcome = (|| {
             let path = PathBuf::from(&source_path);
             let metadata = InstallSourceMetadata {
                 source_type: "local".to_string(),
@@ -1370,18 +1403,127 @@ pub async fn install_local(
             };
             let _lock =
                 RepoLock::acquire_foreground("install local skill").map_err(AppError::db)?;
+            if path.is_dir() || decision.is_some() {
+                return install_directory_unlocked(
+                    &store,
+                    &path,
+                    name.as_deref(),
+                    &metadata,
+                    decision.as_ref(),
+                );
+            }
             let result =
                 installer::install_from_local(&path, name.as_deref()).map_err(AppError::io)?;
-            let skill_name = result.name.clone();
-            // Install only adds the skill to the central library; preset
-            // membership is an explicit action (see issue #213).
             let skill_id = store_installed_skill_unlocked(&store, &result, &metadata, None)?;
-            Ok((skill_id, skill_name))
+            Ok(InstallOutcome::Installed {
+                skill_id,
+                name: result.name,
+                kept_copies: Vec::new(),
+            })
         })();
-        log_install_outcome(&store, "local", outcome.as_ref());
-        outcome.map(|(skill_id, name)| InstallLocalResult { skill_id, name })
+        match &outcome {
+            Ok(InstallOutcome::Installed { skill_id, name, .. }) => {
+                log_install_outcome(&store, "local", Ok(&(skill_id.clone(), name.clone())));
+            }
+            Err(error) => log_install_outcome(&store, "local", Err(error)),
+            _ => {}
+        }
+        outcome
     })
     .await?
+}
+
+/// Install a directory or replace the library skill explicitly selected by the
+/// user. The caller holds the repo lock for lookup, approval and application.
+fn install_directory_unlocked(
+    store: &SkillStore,
+    source: &Path,
+    name: Option<&str>,
+    metadata: &InstallSourceMetadata,
+    decision: Option<&InstallDecision>,
+) -> Result<InstallOutcome, AppError> {
+    if !source.is_dir() {
+        return Err(AppError::invalid_input("The skill folder no longer exists"));
+    }
+    let base_name = installer::resolve_local_skill_name(source, name).map_err(AppError::io)?;
+    let skills = store.get_all_skills().map_err(AppError::db)?;
+    let base_path = central_repo::skills_dir().join(&base_name);
+    let existing = skills
+        .iter()
+        .filter(|skill| skill.name == base_name)
+        .min_by_key(|&skill| (Path::new(&skill.central_path) != base_path, &skill.central_path));
+
+    if let Some(InstallDecision::Replace {
+        skill_id,
+        approved_removals,
+    }) = decision
+    {
+        let skill = existing
+            .filter(|skill| &skill.id == skill_id)
+            .ok_or_else(|| {
+                AppError::invalid_input("The skill with this name has changed; try again")
+            })?;
+        let staged_path = staged_path_for(&skill.central_path)?;
+        if !path_guard::is_path_safe(&central_repo::skills_dir(), &staged_path) {
+            return Err(AppError::invalid_input("The skill is outside the library"));
+        }
+        let staged_guard = StagedPathGuard::new(&staged_path, true);
+        let result = installer::install_skill_dir_to_destination(source, &skill.name, &staged_path)
+            .map_err(AppError::io)?;
+        // A new install can come from an unrelated source. With no common
+        // baseline, ask about every file whose contents would be overwritten.
+        let empty_baseline = tempfile::tempdir()?;
+        let pending = pending_removals_for(skill, &staged_path, Some(empty_baseline.path()))?;
+        let approval = removal_approval_token(
+            &format!("install:{}:{}", skill.id, result.content_hash),
+            &pending,
+        );
+        if !pending.is_empty() && approved_removals.as_deref() != Some(approval.as_str()) {
+            return Ok(InstallOutcome::ApprovalRequired {
+                name: skill.name.clone(),
+                pending_removals: pending,
+                removal_approval: approval,
+            });
+        }
+
+        let unedited = unedited_copies(store, skill)?;
+        swap_skill_directory(&staged_path, Path::new(&skill.central_path))?;
+        staged_guard.release();
+        update_reinstalled_skill(store, &skill.id, &result, metadata)?;
+        let resync = resync_copy_targets(store, &skill.id, &unedited);
+        sync_metadata::write_all_from_db_unlocked(store).map_err(AppError::db)?;
+        return Ok(InstallOutcome::Installed {
+            skill_id: skill.id.clone(),
+            name: skill.name.clone(),
+            kept_copies: resync?,
+        });
+    }
+
+    if let (None, Some(skill)) = (decision, existing) {
+        return Ok(InstallOutcome::Conflict {
+            skill_id: skill.id.clone(),
+            name: skill.name.clone(),
+            library_path: skill.central_path.clone(),
+        });
+    }
+
+    // A second copy needs a fresh destination even if the files are identical.
+    let (name, destination) = available_install_target(&base_name, |name, path| {
+        Ok(skills
+            .iter()
+            .any(|skill| skill.name == name || skill.central_path == path))
+    })?;
+    let result = installer::install_skill_dir_to_destination(source, &name, &destination)
+        .inspect_err(|_| {
+            let _ = remove_path_if_exists(&destination);
+        })
+        .map_err(AppError::io)?;
+    let skill_id = store_installed_skill_unlocked(store, &result, metadata, None)?;
+    Ok(InstallOutcome::Installed {
+        skill_id,
+        name,
+        kept_copies: Vec::new(),
+    })
 }
 
 /// Install a skill a website publishes itself (skills.sh `/site/<domain>/<skill>`).
@@ -1686,7 +1828,8 @@ pub async fn install_from_skillssh(
 }
 
 /// Clone a git repo and return a preview list of skills found, without installing.
-/// The caller must follow up with `confirm_git_install` using the returned `temp_dir`.
+/// The caller may install selected items with `confirm_git_install`, then
+/// releases the checkout with `cancel_git_preview`.
 #[tauri::command]
 pub async fn preview_git_install(
     repo_url: String,
@@ -1832,90 +1975,85 @@ pub async fn confirm_git_install(
     repo_url: String,
     temp_dir: String,
     items: Vec<SkillInstallItem>,
+    mut decision: Option<InstallDecision>,
     store: State<'_, Arc<SkillStore>>,
-) -> Result<(), AppError> {
+) -> Result<GitInstallResult, AppError> {
     let store = store.inner().clone();
     let proxy_url = store.proxy_url();
     tauri::async_runtime::spawn_blocking(move || {
-        if well_known::is_site_ref(&repo_url) {
-            let temp_path = validate_clone_temp_path(&temp_dir)?;
-            let result: Result<(), AppError> = (|| {
-                if items.is_empty() {
-                    return Ok(());
-                }
-                let skill_dir = well_known::skill_dir_from_temp(&temp_path)
-                    .map_err(|error| AppError::invalid_input(error.to_string()))?;
-                let all_dirs = collect_git_skill_dirs(&skill_dir);
-                let _lock = RepoLock::acquire_foreground("confirm website skill install")
-                    .map_err(AppError::db)?;
-                for dir in &all_dirs {
-                    let rel_key = skill_rel_key(&skill_dir, dir);
-                    let item = match items.iter().find(|item| item.rel_path == rel_key) {
-                        Some(item) => item,
-                        None => continue,
-                    };
-                    install_site_skill_dir(
+        let temp_path = validate_clone_temp_path(&temp_dir)?;
+        let is_site = well_known::is_site_ref(&repo_url);
+        let parsed = git_fetcher::parse_git_source_resolved(&repo_url, proxy_url.as_deref());
+        let skill_dir = if is_site {
+            well_known::skill_dir_from_temp(&temp_path)
+                .map_err(|error| AppError::invalid_input(error.to_string()))?
+        } else {
+            resolve_skill_dir(&temp_path, parsed.subpath.as_deref(), None)?
+        };
+        let dirs = collect_git_skill_dirs(&skill_dir)
+            .into_iter()
+            .map(|dir| (skill_rel_key(&skill_dir, &dir), dir))
+            .collect::<HashMap<_, _>>();
+        let revision = if is_site {
+            None
+        } else {
+            Some(git_fetcher::get_head_revision(&temp_path).map_err(AppError::git)?)
+        };
+        let _lock = RepoLock::acquire_foreground("confirm git install").map_err(AppError::db)?;
+
+        let mut outcomes = Vec::new();
+        let result = (|| {
+            for item in items {
+                let dir = dirs.get(&item.rel_path).ok_or_else(|| {
+                    AppError::not_found("Selected skill was not found in the preview")
+                })?;
+                let outcome = if is_site {
+                    let (skill_id, result) = install_site_skill_dir(
                         &store,
                         &repo_url,
                         dir,
-                        Some(item.name.as_str()),
+                        Some(&item.name),
                         &repo_url,
                         None,
                         None,
                     )?;
-                }
-                Ok(())
-            })();
-            well_known::cleanup_temp(&temp_path);
-            return result;
-        }
-        let temp_path = validate_clone_temp_path(&temp_dir)?;
-
-        let result: Result<(), AppError> = (|| {
-            if items.is_empty() {
-                return Ok(());
-            }
-
-            let parsed = git_fetcher::parse_git_source_resolved(&repo_url, proxy_url.as_deref());
-            let skill_dir = resolve_skill_dir(&temp_path, parsed.subpath.as_deref(), None)?;
-            let all_dirs = collect_git_skill_dirs(&skill_dir);
-            let revision = git_fetcher::get_head_revision(&temp_path).map_err(AppError::git)?;
-            let _lock =
-                RepoLock::acquire_foreground("confirm git install").map_err(AppError::db)?;
-
-            for dir in &all_dirs {
-                let rel_key = skill_rel_key(&skill_dir, dir);
-                let item = match items.iter().find(|i| i.rel_path == rel_key) {
-                    Some(i) => i,
-                    None => continue,
-                };
-                let custom_name = item.name.trim();
-                let install_name = if custom_name.is_empty() {
-                    None
+                    InstallOutcome::Installed {
+                        skill_id,
+                        name: result.name,
+                        kept_copies: Vec::new(),
+                    }
                 } else {
-                    Some(custom_name)
+                    let name = item.name.trim();
+                    let metadata = InstallSourceMetadata {
+                        source_type: "git".to_string(),
+                        source_ref: Some(repo_url.clone()),
+                        source_ref_resolved: Some(parsed.clone_url.clone()),
+                        source_subpath: git_fetcher::relative_subpath(&temp_path, dir),
+                        source_branch: parsed.branch.clone(),
+                        source_revision: revision.clone(),
+                        remote_revision: revision.clone(),
+                        update_status: "up_to_date".to_string(),
+                    };
+                    install_directory_unlocked(
+                        &store,
+                        dir,
+                        (!name.is_empty()).then_some(name),
+                        &metadata,
+                        decision.take().as_ref(),
+                    )?
                 };
-                let result =
-                    installer::install_from_git_dir(dir, install_name).map_err(AppError::io)?;
-                let subpath = git_fetcher::relative_subpath(&temp_path, dir);
-                let metadata = InstallSourceMetadata {
-                    source_type: "git".to_string(),
-                    source_ref: Some(repo_url.clone()),
-                    source_ref_resolved: Some(parsed.clone_url.clone()),
-                    source_subpath: subpath,
-                    source_branch: parsed.branch.clone(),
-                    source_revision: Some(revision.clone()),
-                    remote_revision: Some(revision.clone()),
-                    update_status: "up_to_date".to_string(),
-                };
-                store_installed_skill_unlocked(&store, &result, &metadata, None)?;
+                let blocked = !matches!(outcome, InstallOutcome::Installed { .. });
+                outcomes.push(outcome);
+                if blocked {
+                    break;
+                }
             }
             Ok(())
         })();
-
-        // Always clean up temp directory, regardless of success or failure.
-        git_fetcher::cleanup_temp(&temp_path);
-        result
+        Ok(GitInstallResult {
+            outcomes,
+            error: result.err(),
+        })
     })
     .await?
 }
@@ -3366,22 +3504,7 @@ pub fn store_installed_skill_unlocked(
         .get_skill_by_central_path(&central_path)
         .map_err(AppError::db)?
     {
-        store
-            .update_skill_after_reinstall(
-                &existing.id,
-                &result.name,
-                result.description.as_deref(),
-                &metadata.source_type,
-                metadata.source_ref.as_deref(),
-                metadata.source_ref_resolved.as_deref(),
-                metadata.source_subpath.as_deref(),
-                metadata.source_branch.as_deref(),
-                metadata.source_revision.as_deref(),
-                metadata.remote_revision.as_deref(),
-                Some(&result.content_hash),
-                &metadata.update_status,
-            )
-            .map_err(AppError::db)?;
+        update_reinstalled_skill(store, &existing.id, result, metadata)?;
         if let Some(scenario_id) = add_to_preset {
             store
                 .add_skill_to_scenario(scenario_id, &existing.id)
@@ -3425,6 +3548,30 @@ pub fn store_installed_skill_unlocked(
     sync_metadata::write_all_from_db_unlocked(store).map_err(AppError::db)?;
 
     Ok(id)
+}
+
+fn update_reinstalled_skill(
+    store: &SkillStore,
+    id: &str,
+    result: &installer::InstallResult,
+    metadata: &InstallSourceMetadata,
+) -> Result<(), AppError> {
+    store
+        .update_skill_after_reinstall(
+            id,
+            &result.name,
+            result.description.as_deref(),
+            &metadata.source_type,
+            metadata.source_ref.as_deref(),
+            metadata.source_ref_resolved.as_deref(),
+            metadata.source_subpath.as_deref(),
+            metadata.source_branch.as_deref(),
+            metadata.source_revision.as_deref(),
+            metadata.remote_revision.as_deref(),
+            Some(&result.content_hash),
+            &metadata.update_status,
+        )
+        .map_err(AppError::db)
 }
 
 /// Check one skill end to end: resolve its remote, then write the status.
@@ -3879,12 +4026,7 @@ fn resolve_install_target(
     if skill_id.trim().is_empty() {
         return Err(AppError::invalid_input("Skill id is empty"));
     }
-    // Judged as given: trimming first would rewrite `demo ` into `demo`.
-    let base_name = skill_id;
-    // The id comes from a skills.sh listing or a CLI argument and becomes a
-    // directory name under the library: anything but one plain path segment
-    // could land the install elsewhere (#422).
-    if !skill_metadata::is_portable_dir_name(base_name) {
+    if !skill_metadata::is_portable_dir_name(skill_id) {
         return Err(AppError::invalid_input(format!(
             "Invalid skill id: '{skill_id}'"
         )));
@@ -3899,6 +4041,23 @@ fn resolve_install_target(
         return Ok((existing.name, central_path));
     }
 
+    available_install_target(skill_id, |_, path| {
+        store
+            .get_skill_by_central_path(path)
+            .map(|skill| skill.is_some())
+            .map_err(AppError::db)
+    })
+}
+
+fn available_install_target(
+    base_name: &str,
+    is_recorded: impl Fn(&str, &str) -> Result<bool, AppError>,
+) -> Result<(String, PathBuf), AppError> {
+    if !skill_metadata::is_portable_dir_name(base_name) {
+        return Err(AppError::invalid_input(format!(
+            "Invalid skill name: '{base_name}'"
+        )));
+    }
     let mut attempt = 1;
     loop {
         let candidate_name = if attempt == 1 {
@@ -3907,14 +4066,12 @@ fn resolve_install_target(
             format!("{base_name}-{attempt}")
         };
         let candidate_path = central_repo::skills_dir().join(&candidate_name);
-        let candidate_path_str = candidate_path.to_string_lossy().to_string();
-        let occupied = candidate_path.exists()
-            || store
-                .get_skill_by_central_path(&candidate_path_str)
-                .map_err(AppError::db)?
-                .is_some();
-
-        if !occupied {
+        let exists = match candidate_path.symlink_metadata() {
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error.into()),
+        };
+        if !exists && !is_recorded(&candidate_name, &candidate_path.to_string_lossy())? {
             return Ok((candidate_name, candidate_path));
         }
 
@@ -4468,6 +4625,84 @@ mod tests {
         fs::write(source.join("SKILL.md"), "---\nname: gen\n---\nv2").unwrap();
         fs::write(source.join(".gitignore"), "*.tmp\n").unwrap();
         fs::remove_file(source.join("old.md")).unwrap();
+    }
+
+    #[test]
+    fn installing_a_same_name_skill_can_keep_both_or_replace_with_approval() {
+        let repo = test_repo();
+        let (source, central, copy) = copy_deployed_from_a_local_source(&repo);
+        let metadata = InstallSourceMetadata {
+            source_type: "local".to_string(),
+            source_ref: Some(source.to_string_lossy().into_owned()),
+            source_ref_resolved: None,
+            source_subpath: None,
+            source_branch: None,
+            source_revision: None,
+            remote_revision: None,
+            update_status: "local_only".to_string(),
+        };
+        let install = |decision: Option<InstallDecision>| {
+            install_directory_unlocked(&repo.store, &source, None, &metadata, decision.as_ref())
+                .unwrap()
+        };
+        let InstallOutcome::Conflict { skill_id, .. } = install(None) else {
+            panic!("an existing name should require a decision");
+        };
+        let InstallOutcome::Installed {
+            skill_id: second_id,
+            name,
+            ..
+        } = install(Some(InstallDecision::KeepBoth))
+        else {
+            panic!("keep both should install a new record");
+        };
+        assert_eq!(name, "gen-2");
+        assert_ne!(skill_id, second_id);
+
+        publish_v2(&source);
+        fs::write(copy.join("SKILL.md"), "my edit").unwrap();
+        let replace = |approved_removals| {
+            install(Some(InstallDecision::Replace {
+                skill_id: skill_id.clone(),
+                approved_removals,
+            }))
+        };
+        let InstallOutcome::ApprovalRequired {
+            removal_approval,
+            pending_removals,
+            ..
+        } = replace(None)
+        else {
+            panic!("replace should ask before taking away library files");
+        };
+        assert!(pending_removals.iter().any(|r| r.path == "old.md"));
+        assert!(pending_removals.iter().any(|r| {
+            r.path == "SKILL.md" && r.kind == PendingRemovalKind::Overwritten
+        }));
+        assert!(central.join("old.md").exists());
+        fs::write(central.join("notes.md"), "added while the dialog was open").unwrap();
+        let InstallOutcome::ApprovalRequired {
+            removal_approval: new_approval,
+            ..
+        } = replace(Some(removal_approval))
+        else {
+            panic!("approval for the old list must not delete the new file");
+        };
+        assert!(central.join("notes.md").exists());
+        let InstallOutcome::Installed {
+            skill_id: replaced_id,
+            kept_copies,
+            ..
+        } = replace(Some(new_approval))
+        else {
+            panic!("current approval should allow replacement");
+        };
+        assert_eq!(replaced_id, skill_id);
+        assert_eq!(kept_copies, [copy.to_string_lossy()]);
+        assert_eq!(fs::read_to_string(copy.join("SKILL.md")).unwrap(), "my edit");
+        assert!(fs::read_to_string(central.join("SKILL.md")).unwrap().ends_with("v2"));
+        assert!(!central.join("notes.md").exists());
+        assert_eq!(repo.store.get_all_skills().unwrap().len(), 2);
     }
 
     /// Update the skill, accepting that the library loses `old.md`.

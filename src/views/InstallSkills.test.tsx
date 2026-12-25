@@ -7,12 +7,14 @@ import { InstallSkills } from "./InstallSkills";
 // Stable references: effects in the view depend on them.
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
+  message: vi.fn(),
   i18n: { t: (key: string) => key, i18n: { language: "en" } },
   navigate: () => {},
   location: { key: "k", state: null },
   search: [new URLSearchParams("tab=git"), () => {}],
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ message: mocks.message, open: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 vi.mock("react-i18next", () => ({ useTranslation: () => mocks.i18n }));
 vi.mock("react-router-dom", () => ({
@@ -51,8 +53,17 @@ const open = async () => {
 
 beforeEach(() => {
   app.managedSkills = [];
-  mocks.invoke.mockReset().mockImplementation(async (cmd: string) =>
-    cmd === "preview_git_install" ? { temp_dir: "/tmp/x", skills: repo } : []);
+  mocks.message.mockReset();
+  mocks.invoke.mockReset().mockImplementation(async (cmd: string, args?: { items: { name: string }[] }) => {
+    if (cmd === "preview_git_install") return { temp_dir: "/tmp/x", skills: repo };
+    if (cmd === "confirm_git_install") {
+      return {
+        outcomes: args!.items.map(({ name }) => ({ kind: "installed", name, kept_copies: [] })),
+        error: null,
+      };
+    }
+    return [];
+  });
 });
 afterEach(cleanup);
 
@@ -86,4 +97,34 @@ it("offers what is missing from a repository installed from before", async () =>
   await act(async () => node.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[2].click());
   await press("install.gitPreview.selectAll"); // and leaves alone what was ticked by hand
   expect(await imported()).toEqual(["beta", "beta-two", "alpha"]);
+});
+
+it("resumes a Git batch at the conflicting skill after choosing to keep both", async () => {
+  mocks.message.mockResolvedValue("install.conflict.keepBoth");
+  const ordinaryInvoke = mocks.invoke.getMockImplementation()!;
+  mocks.invoke.mockImplementation(async (cmd, args) => {
+    if (cmd === "confirm_git_install" && !args.decision) {
+      return {
+        outcomes: [
+          { kind: "installed", name: "alpha", kept_copies: [] },
+          { kind: "conflict", skill_id: "existing-beta", name: "beta", library_path: "/library/beta" },
+        ],
+        error: null,
+      };
+    }
+    return ordinaryInvoke(cmd, args);
+  });
+
+  await open();
+  await type(field("repoUrlPlaceholder"), "https://github.com/o/r");
+  await press("install.installClone");
+  await press("install.gitPreview.confirm");
+
+  const confirms = mocks.invoke.mock.calls.filter(([cmd]) => cmd === "confirm_git_install");
+  expect(confirms).toHaveLength(2);
+  expect(confirms[1][1]).toMatchObject({
+    decision: { kind: "keep_both" },
+    items: [{ name: "beta" }, { name: "beta-two" }],
+  });
+  expect(mocks.invoke).toHaveBeenLastCalledWith("cancel_git_preview", { tempDir: "/tmp/x" });
 });
