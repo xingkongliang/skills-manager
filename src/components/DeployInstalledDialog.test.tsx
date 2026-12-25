@@ -16,6 +16,7 @@ const app = {
   managedSkills: [
     { id: "new", name: "new-skill", targets: [] },
     { id: "old", name: "old-skill", targets: [] },
+    { id: "there", name: "there-skill", targets: [{ tool: "codex" }] },
   ],
   skillsToDeploy: [] as string[],
   setSkillsToDeploy: vi.fn(), refreshManagedSkills: vi.fn(), refreshTools: vi.fn(),
@@ -64,6 +65,20 @@ it("leaves out a remembered agent that is off now", async () => {
   expect(button("presetActions.add").disabled).toBe(true);
   expect(node.textContent).not.toContain("kiro");
   expect(node.textContent).toContain("install.addToAgents.description"); // not "last time's are checked"
+});
+
+it("leaves out a remembered agent that already has the skill", () => {
+  localStorage.setItem("skills-manager.lastAgents", JSON.stringify(["codex"]));
+  app.skillsToDeploy = ["there"];
+  node = mount(<DeployInstalledDialog />);
+  expect(button("presetActions.add").disabled).toBe(true);
+  expect(node.textContent).toContain("install.addToAgents.description");
+});
+
+it("forgets skills that are gone, instead of opening at a later refresh", () => {
+  app.skillsToDeploy = ["deleted"];
+  expect(mount(<DeployInstalledDialog />).textContent).toBe("");
+  expect(app.setSkillsToDeploy).toHaveBeenCalledWith([]);
 });
 
 it("starts empty when the stored value is unreadable", () => {

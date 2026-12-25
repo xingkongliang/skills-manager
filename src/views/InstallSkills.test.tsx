@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   search: [new URLSearchParams("tab=git"), () => {}],
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: async () => "/folder" }));
 vi.mock("sonner", () => ({ toast: mocks.toast }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 vi.mock("react-i18next", () => ({ useTranslation: () => mocks.i18n }));
@@ -55,6 +56,7 @@ beforeEach(() => {
   // Not in jsdom; the leaderboard measures its filter row with it.
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   app.managedSkills = [];
+  mocks.search = [new URLSearchParams("tab=git"), () => {}];
   mocks.invoke.mockReset().mockImplementation(async (cmd: string) =>
     cmd === "preview_git_install" ? { temp_dir: "/tmp/x", skills: repo } : []);
 });
@@ -118,4 +120,18 @@ it("keeps the offer on the leaderboard card after the toast is gone", async () =
   expect(offers).toHaveLength(1);
   act(() => offers[0].click());
   expect(app.setSkillsToDeploy).toHaveBeenLastCalledWith(["lib-1"]);
+});
+
+it("offers what a folder import brought in only once the library has it", async () => {
+  mocks.search = [new URLSearchParams("tab=local"), () => {}];
+  mocks.invoke.mockImplementation(async (cmd: string) =>
+    cmd === "batch_import_folder" ? { skill_ids: ["lib-1"], imported: 1, skipped: 0, errors: [] } : []);
+  await open();
+  mocks.toast.success.mockClear();
+  let refreshed = () => {};
+  app.refreshManagedSkills.mockImplementationOnce(() => new Promise<void>((resolve) => { refreshed = resolve; }));
+  await press("install.local.batchImport");
+  expect(mocks.toast.success).not.toHaveBeenCalled();
+  await act(async () => refreshed());
+  expect(mocks.toast.success).toHaveBeenCalledTimes(1);
 });

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useApp } from "../context/AppContext";
 import { deployMissing, isDeployedTo } from "../lib/deployMissing";
@@ -11,10 +11,17 @@ import { BatchSyncAgentDialog } from "./BatchSyncAgentDialog";
  * install page: a clone can take longer than the user stays there.
  */
 export function DeployInstalledDialog() {
-  const { managedSkills, skillsToDeploy } = useApp();
+  const { managedSkills, skillsToDeploy, setSkillsToDeploy } = useApp();
   const skills = managedSkills.filter((skill) => skillsToDeploy.includes(skill.id));
+  // Deleted since, or the library failed to load. Forget them rather than wait
+  // unseen and open at some later refresh.
+  const nothingToDeploy = skillsToDeploy.length > 0 && skills.length === 0;
+  useEffect(() => {
+    if (nothingToDeploy) setSkillsToDeploy([]);
+  }, [nothingToDeploy, setSkillsToDeploy]);
+
   // Mounted per opening: what starts checked is decided once.
-  return skills.length > 0 ? <PickAgents skills={skills} /> : null;
+  return skills.length > 0 ? <PickAgents key={skillsToDeploy.join()} skills={skills} /> : null;
 }
 
 function PickAgents({ skills }: { skills: ManagedSkill[] }) {

@@ -394,6 +394,8 @@ export function InstallSkills() {
       const result: BatchImportResult = await api.batchImportFolder(
         selected as string
       );
+      // First: the notice offers the new skills, so the library has to have them.
+      await Promise.allSettled([refreshPresets(), refreshManagedSkills()]);
 
       if (result.imported > 0) {
         toast.success(
@@ -420,7 +422,6 @@ export function InstallSkills() {
         );
       }
 
-      await Promise.all([refreshPresets(), refreshManagedSkills()]);
       runScan();
     } catch (error: unknown) {
       const message = getErrorMessage(error, t("common.error"));
