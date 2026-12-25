@@ -42,6 +42,7 @@ const press = (target: EventTarget, init: KeyboardEventInit) =>
 
 beforeEach(() => {
   navigate.mockClear();
+  app.closeSkillDetail.mockClear();
   Element.prototype.scrollIntoView = () => {};
 });
 afterEach(cleanup);
@@ -73,15 +74,16 @@ it("reaches the backup page", () => {
   type(node, "backup");
   act(() => node.querySelector<HTMLElement>('[role="option"]')!.click());
   expect(navigate).toHaveBeenCalledWith("/backup");
+  expect(app.closeSkillDetail).toHaveBeenCalled();
 });
 
 it("opens and closes by the shortcut, and starts empty again", () => {
   const node = mount(<Host />);
-  press(window, { key: "k", metaKey: true });
+  press(document.body, { key: "k", metaKey: true });
   type(node, "codex");
-  press(window, { key: "k", metaKey: true });
+  press(document.body, { key: "k", metaKey: true });
   expect(node.querySelector('[role="dialog"]')).toBeNull();
-  press(window, { key: "k", metaKey: true });
+  press(document.body, { key: "k", metaKey: true });
   expect(node.querySelector("input")!.value).toBe("");
 });
 
@@ -95,4 +97,16 @@ it("lists skills by name before those that only mention the word", () => {
   expect(options(node)[0]).toBe("pdf");
   expect(options(node)).toHaveLength(8);
   app.managedSkills = [];
+});
+
+it("keeps Escape to itself, so that a dialog behind it stays open", () => {
+  const behind = vi.fn();
+  window.addEventListener("keydown", behind);
+  const node = openByButton();
+  press(node.querySelector("input")!, { key: "Escape" });
+  expect(node.querySelector('[role="dialog"]')).toBeNull();
+  expect(behind).not.toHaveBeenCalled();
+  press(document.body, { key: "Escape" });
+  expect(behind).toHaveBeenCalledTimes(1);
+  window.removeEventListener("keydown", behind);
 });

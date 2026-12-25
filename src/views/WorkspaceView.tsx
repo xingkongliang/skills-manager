@@ -204,7 +204,7 @@ function WorkspaceSkillCard({
           </span>
         )}
         {!status && actions && (
-          <div className="-my-1 -mr-1.5 flex shrink-0 items-center opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+          <div className="-my-1 -mr-1.5 flex shrink-0 items-center opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 has-[:disabled]:opacity-100">
             {actions}
           </div>
         )}

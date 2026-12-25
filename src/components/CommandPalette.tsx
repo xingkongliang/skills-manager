@@ -75,12 +75,14 @@ export function CommandPalette({ open, onOpenChange }: Props) {
         if (open) close();
         else onOpenChange(true);
       } else if (e.key === "Escape" && open) {
-        e.preventDefault();
+        // Dialogs and drawers listen on `window`: one that is open behind the
+        // search stays.
+        e.stopPropagation();
         close();
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
   }, [open, close, onOpenChange]);
 
   useEffect(() => {
@@ -126,7 +128,6 @@ export function CommandPalette({ open, onOpenChange }: Props) {
         label: tool.display_name,
         icon: <AgentIcon agentKey={tool.key} displayName={tool.display_name} className="h-5 w-5" />,
         run: () => {
-          closeSkillDetail();
           navigate(`/global-workspace/${tool.key}`);
         },
       }));
@@ -144,7 +145,6 @@ export function CommandPalette({ open, onOpenChange }: Props) {
           sublabel: s.description || `${s.skill_count} skills`,
           icon: <Icon className="h-3.5 w-3.5" />,
           run: () => {
-            closeSkillDetail();
             navigate(`/preset/${s.id}`);
           },
         };
@@ -222,7 +222,6 @@ export function CommandPalette({ open, onOpenChange }: Props) {
     presets,
     projects,
     openSkillDetailById,
-    closeSkillDetail,
     navigate,
     t,
   ]);
@@ -250,6 +249,13 @@ export function CommandPalette({ open, onOpenChange }: Props) {
     { kind: "action", label: t("commandPalette.actions") },
   ];
 
+  const pick = (item: PaletteItem) => {
+    // A skill's sheet would come back with the library page.
+    if (item.kind !== "skill") closeSkillDetail();
+    item.run();
+    close();
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.key === "ArrowDown") {
       e.preventDefault();
@@ -261,8 +267,7 @@ export function CommandPalette({ open, onOpenChange }: Props) {
       e.preventDefault();
       const item = items[activeIndex];
       if (item) {
-        item.run();
-        close();
+        pick(item);
       }
     }
   };
@@ -289,8 +294,7 @@ export function CommandPalette({ open, onOpenChange }: Props) {
                 aria-selected={active}
                 onMouseEnter={() => setActiveIndex(idx)}
                 onClick={() => {
-                  item.run();
-                  close();
+                  pick(item);
                 }}
                 className={cn(
                   "flex cursor-pointer items-center gap-3 px-4 py-2 text-[13px]",
