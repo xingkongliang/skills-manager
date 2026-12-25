@@ -22,6 +22,7 @@ import {
   X,
   MoreHorizontal,
   Pencil,
+  Trash2,
   Calendar,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -29,11 +30,12 @@ import { toast } from "sonner";
 import { cn } from "../utils";
 import { useApp } from "../context/AppContext";
 import * as api from "../lib/tauri";
-import type { ScanResult, SkillsShSkill, BatchImportResult, GitPreviewResult } from "../lib/tauri";
+import type { ManagedSkill, ScanResult, SkillsShSkill, BatchImportResult, GitPreviewResult } from "../lib/tauri";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "../lib/openUrl";
 import { useLocation, useSearchParams, useNavigate } from "react-router-dom";
 import { listen } from "@tauri-apps/api/event";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { StatusBanner } from "../components/StatusBanner";
 import { getErrorMessage, getErrorKind } from "../lib/error";
 import {
@@ -78,6 +80,8 @@ export function InstallSkills() {
   const installAllCancelled = useRef(false);
   /** Sources "Install all" completed, with how many of their skills the library then held. */
   const [completeSources, setCompleteSources] = useState<Record<string, number>>({});
+  /** What "Remove all" asks about: exactly these are deleted, whatever changes meanwhile. */
+  const [removal, setRemoval] = useState<{ source: string; skills: ManagedSkill[] } | null>(null);
   const [gitUrl, setGitUrl] = useState("");
   const [gitLoading, setGitLoading] = useState(false);
   const [gitCancelKey, setGitCancelKey] = useState<string | null>(null);
@@ -543,6 +547,22 @@ export function InstallSkills() {
     }
   };
 
+  const handleRemoveAll = async () => {
+    if (!removal) return;
+    try {
+      const result = await api.deleteManagedSkills(removal.skills.map((skill) => skill.id));
+      if (result.deleted > 0) toast.success(t("mySkills.batchDeleted", { count: result.deleted }));
+      if (result.failed.length > 0) toast.error(t("mySkills.batchDeleteFailed", { count: result.failed.length }));
+      if (result.kept_copies.length > 0) {
+        toast.warning(t("mySkills.keptCopiesOnDelete", { paths: result.kept_copies.join(", ") }));
+      }
+    } catch (error: unknown) {
+      toast.error(getErrorMessage(error, t("common.error")));
+    } finally {
+      await Promise.all([refreshManagedSkills(), refreshPresets()]);
+    }
+  };
+
   const handleCancelInstall = (cancelKey: string) => {
     api.cancelInstall(cancelKey).catch(() => {
       // Ignore race: install may have completed before cancel request arrives.
@@ -788,8 +808,9 @@ export function InstallSkills() {
   }, [marketSkills, marketSourceFilter, debouncedMarketQuery]);
 
   // Removing one of its skills brings the button back.
+  const sourceSkills = skillsFromSource(managedSkills, marketSourceFilter);
   const sourceComplete =
-    skillsFromSource(managedSkills, marketSourceFilter).length >=
+    sourceSkills.length >=
     (completeSources[marketSourceFilter] ?? Infinity);
 
   const totalMarketPages = Math.max(1, Math.ceil(filteredMarketSkills.length / MARKET_PAGE_SIZE));
@@ -1152,6 +1173,17 @@ export function InstallSkills() {
                   <h2 className="min-w-0 flex-1 truncate text-[14px] font-semibold text-secondary">
                     @{marketSourceFilter}
                   </h2>
+                  {sourceSkills.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setRemoval({ source: marketSourceFilter, skills: sourceSkills })}
+                      disabled={installing !== null || gitLoading}
+                      className="app-button-secondary shrink-0 py-1.5"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      {t("install.removeAll")}
+                    </button>
+                  ) : null}
                   {installing === sourceRepoUrl(marketSourceFilter) ? (
                     <button
                       type="button"
@@ -1723,6 +1755,16 @@ export function InstallSkills() {
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={removal !== null}
+        title={t("install.removeAll")}
+        message={t("install.removeAllConfirm", { count: removal?.skills.length ?? 0, source: removal?.source ?? "" })}
+        details={removal?.skills.map((skill) => skill.name)}
+        lockWhileRunning
+        onClose={() => setRemoval(null)}
+        onConfirm={handleRemoveAll}
+      />
 
       {/* Git preview / selection dialog */}
       {gitPreview && (

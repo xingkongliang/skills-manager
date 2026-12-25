@@ -93,6 +93,21 @@ it("installs what the repository holds and the library lacks, in one click", asy
   expect(button(node, "install.installAll")).toBeDefined();
 });
 
+it("removes the source's skills, and only those, once confirmed", async () => {
+  mocks.library = [installed("a"), installed("b"), { ...installed("c"), source_ref_resolved: "https://github.com/o/fork.git" }];
+  const node = await openSource();
+  act(() => button(node, "install.removeAll")!.click());
+  expect(calls("delete_managed_skills")).toEqual([]);
+  mocks.invoke.mockResolvedValue({ deleted: 2, failed: [], kept_copies: [] });
+  act(() => button(node, "common.delete")!.click());
+  await settle();
+  expect(calls("delete_managed_skills")).toEqual([["delete_managed_skills", { skillIds: ["a", "b"] }]]);
+
+  mocks.library = [mocks.library[2]];
+  mount(<InstallSkills />);
+  expect(button(node, "install.removeAll")).toBeUndefined();
+});
+
 it("installs nothing when cancelled as the download finishes", async () => {
   const node = await openSource();
   let finish!: (preview: unknown) => void;
