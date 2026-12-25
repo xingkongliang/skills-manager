@@ -567,6 +567,15 @@
       "timeout": "Installation timed out — check your network",
       "view": "View"
     },
+    "conflict": {
+      "title": "Skill already in library",
+      "message": "Replace the existing {{name}} or install a second copy?\n\n{{path}}",
+      "keepBoth": "Keep both",
+      "replace": "Replace",
+      "approvalTitle": "Review files before replacing",
+      "approvalMessage": "Replacing {{name}} will remove or replace these files from the library. Nothing has changed yet.",
+      "replacedFile": "{{path}} (replaced)"
+    },
     "local": {
       "title": "Import a local skill source",
       "description": "Choose a folder that contains `SKILL.md`, or import a `.zip` or `.skill` package.",

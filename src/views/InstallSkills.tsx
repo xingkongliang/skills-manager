@@ -30,12 +30,14 @@ import { cn } from "../utils";
 import { useApp } from "../context/AppContext";
 import * as api from "../lib/tauri";
 import type { ScanResult, SkillsShSkill, BatchImportResult, GitPreviewResult } from "../lib/tauri";
-import { open } from "@tauri-apps/plugin-dialog";
+import { message, open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "../lib/openUrl";
 import { useLocation, useSearchParams, useNavigate } from "react-router-dom";
 import { listen } from "@tauri-apps/api/event";
 import { StatusBanner } from "../components/StatusBanner";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { getErrorMessage, getErrorKind } from "../lib/error";
+import { warnKeptCopies } from "../lib/keptCopies";
 import {
   installedRepos,
   missingSelections,
@@ -79,6 +81,12 @@ export function InstallSkills() {
   const [gitSelections, setGitSelections] = useState<GitPreviewSelection[]>([]);
   const [gitSearchQuery, setGitSearchQuery] = useState("");
   const [gitConfirmLoading, setGitConfirmLoading] = useState(false);
+  const [localInstalling, setLocalInstalling] = useState(false);
+  const [pendingInstallApproval, setPendingInstallApproval] = useState<
+    Extract<api.InstallOutcome, { kind: "approval_required" }> | null
+  >(null);
+  const resolveInstallApproval = useRef<((approved: boolean) => void) | null>(null);
+  useEffect(() => () => resolveInstallApproval.current?.(false), []);
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
   const [scanLoading, setScanLoading] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -309,16 +317,65 @@ export function InstallSkills() {
     }
   }, [activeTab, scanLoading, scanResult, runScan]);
 
+  const finishInstallApproval = (approved: boolean) => {
+    const resolve = resolveInstallApproval.current;
+    resolveInstallApproval.current = null;
+    setPendingInstallApproval(null);
+    resolve?.(approved);
+  };
+
+  const askInstallDecision = async (
+    outcome: Exclude<api.InstallOutcome, api.InstalledSkill>,
+    decision?: api.InstallDecision | null,
+  ): Promise<api.InstallDecision | null> => {
+    if (outcome.kind === "conflict") {
+      const keepBoth = t("install.conflict.keepBoth");
+      const replace = t("install.conflict.replace");
+      const choice = await message(t("install.conflict.message", {
+        name: outcome.name,
+        path: outcome.library_path,
+      }), {
+        title: t("install.conflict.title"),
+        kind: "warning",
+        buttons: { yes: keepBoth, no: replace, cancel: t("common.cancel") },
+      });
+      if (choice === keepBoth) return { kind: "keep_both" };
+      if (choice === replace) return { kind: "replace", skill_id: outcome.skill_id };
+      return null;
+    }
+    if (decision?.kind !== "replace") return null;
+    const approved = await new Promise<boolean>((resolve) => {
+      resolveInstallApproval.current = resolve;
+      setPendingInstallApproval(outcome);
+    });
+    return approved ? { ...decision, approved_removals: outcome.removal_approval } : null;
+  };
+
   const installLocalSource = async (sourcePath: string) => {
+    setLocalInstalling(true);
     const name = sourcePath.replace(/\\/g, "/").split("/").pop() || sourcePath;
     const toastId = toast.loading(t("install.toast.installing", { name }));
-    let installed: api.InstallLocalResult;
+    let installed: api.InstalledSkill | null = null;
     try {
-      installed = await api.installLocal(sourcePath);
+      let decision: api.InstallDecision | null | undefined;
+      while (decision !== null) {
+        const outcome = await api.installLocal(sourcePath, decision);
+        if (outcome.kind === "installed") {
+          installed = outcome;
+          break;
+        }
+        decision = await askInstallDecision(outcome, decision);
+      }
     } catch (e) {
       const message = getErrorMessage(e, t("common.error"));
       setLocalError(message);
       toast.error(message, { id: toastId });
+      return;
+    } finally {
+      setLocalInstalling(false);
+    }
+    if (!installed) {
+      toast.dismiss(toastId);
       return;
     }
     // Install succeeded — post-install refresh is best-effort and must not
@@ -339,6 +396,7 @@ export function InstallSkills() {
         },
       },
     });
+    if (installed.kept_copies.length > 0) warnKeptCopies(t, [installed.name]);
   };
 
   const handleLocalFolderInstall = async () => {
@@ -572,24 +630,44 @@ export function InstallSkills() {
     if (!gitPreview) return;
     const repoUrl = gitPreviewRepoUrl ?? gitUrl.trim();
     if (!repoUrl) return;
-    const selected = gitSelections.filter((s) => s.selected);
+    const selected = gitSelections
+      .filter((s) => s.selected)
+      .map(({ rel_path, name }) => ({ rel_path, name }));
     if (selected.length === 0) return;
     setGitConfirmLoading(true);
+    const installed: api.InstalledSkill[] = [];
     try {
-      await api.confirmGitInstall(
-        repoUrl,
-        gitPreview.temp_dir,
-        selected.map((s) => ({ rel_path: s.rel_path, name: s.name }))
-      );
-      await Promise.all([refreshPresets(), refreshManagedSkills()]);
-      toast.success(t("install.toast.success", { name: selected.map((s) => s.name).join(", ") }));
-      setGitUrl("");
-      setGitPreview(null);
-      setGitPreviewRepoUrl(null);
-      setGitSelections([]);
+      let decision: api.InstallDecision | null | undefined;
+      while (installed.length < selected.length && decision !== null) {
+        const { outcomes, error } = await api.confirmGitInstall(
+          repoUrl, gitPreview.temp_dir, selected.slice(installed.length), decision,
+        );
+        for (const outcome of outcomes) {
+          if (outcome.kind === "installed") {
+            installed.push(outcome);
+            decision = undefined;
+          } else {
+            decision = await askInstallDecision(outcome, decision);
+          }
+        }
+        if (error) throw error;
+      }
     } catch (error: unknown) {
       toast.error(getErrorMessage(error, t("common.error")));
     } finally {
+      await api.cancelGitPreview(gitPreview.temp_dir).catch(console.warn);
+      if (installed.length > 0) {
+        warnRejected(
+          await Promise.allSettled([refreshPresets(), refreshManagedSkills()]),
+          "post-install refresh",
+        );
+        toast.success(t("install.toast.success", { name: installed.map((skill) => skill.name).join(", ") }));
+        warnKeptCopies(t, installed.filter((skill) => skill.kept_copies.length > 0).map((skill) => skill.name));
+      }
+      if (installed.length === selected.length) setGitUrl("");
+      setGitPreview(null);
+      setGitPreviewRepoUrl(null);
+      setGitSelections([]);
       setGitConfirmLoading(false);
     }
   };
@@ -1298,6 +1376,7 @@ export function InstallSkills() {
                   <button
                     type="button"
                     onClick={handleLocalFolderInstall}
+                    disabled={localInstalling}
                     className="app-button-primary"
                   >
                     <FolderUp className="h-4 w-4" />
@@ -1306,6 +1385,7 @@ export function InstallSkills() {
                   <button
                     type="button"
                     onClick={handleLocalFileInstall}
+                    disabled={localInstalling}
                     className="app-button-secondary bg-background"
                   >
                     <UploadCloud className="h-4 w-4" />
@@ -1735,7 +1815,7 @@ export function InstallSkills() {
               <button
                 type="button"
                 onClick={handleGitConfirm}
-                disabled={gitConfirmLoading || gitSelections.every((s) => !s.selected)}
+                disabled={localInstalling || gitConfirmLoading || gitSelections.every((s) => !s.selected)}
                 className="app-button-primary"
               >
                 {gitConfirmLoading ? (
@@ -1748,6 +1828,19 @@ export function InstallSkills() {
             </div>
           </div>
         </div>
+      )}
+      {pendingInstallApproval && (
+        <ConfirmDialog
+          open
+          title={t("install.conflict.approvalTitle")}
+          message={t("install.conflict.approvalMessage", { name: pendingInstallApproval.name })}
+          details={pendingInstallApproval.pending_removals.map(({ path, kind }) =>
+            kind === "overwritten" ? t("install.conflict.replacedFile", { path }) : path,
+          )}
+          confirmLabel={t("install.conflict.replace")}
+          onClose={() => finishInstallApproval(false)}
+          onConfirm={async () => finishInstallApproval(true)}
+        />
       )}
     </div>
   );

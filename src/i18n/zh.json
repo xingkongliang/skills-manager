@@ -567,6 +567,15 @@
       "timeout": "安装超时 — 请检查网络连接",
       "view": "查看"
     },
+    "conflict": {
+      "title": "库中已有同名 Skill",
+      "message": "要替换库中已有的 {{name}}，还是安装第二份？\n\n{{path}}",
+      "keepBoth": "保留两份",
+      "replace": "替换",
+      "approvalTitle": "确认将变动的文件",
+      "approvalMessage": "替换 {{name}} 会移除或覆盖库中的以下文件。目前尚未修改任何文件。",
+      "replacedFile": "{{path}}（覆盖）"
+    },
     "local": {
       "title": "导入本地 Skill 源",
       "description": "选择包含 `SKILL.md` 的文件夹，或导入 `.zip` / `.skill` 文件。",

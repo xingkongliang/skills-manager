@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { AppError } from "./error";
 
 // ── Types ──
 
@@ -294,16 +295,32 @@ export interface BatchDeleteSkillsResult {
   kept_copies: string[];
 }
 
-export interface InstallLocalResult {
+export type InstallDecision =
+  | { kind: "keep_both" }
+  | { kind: "replace"; skill_id: string; approved_removals?: string };
+
+export interface InstalledSkill {
+  kind: "installed";
   skill_id: string;
   name: string;
+  kept_copies: string[];
 }
+
+export type InstallOutcome =
+  | InstalledSkill
+  | { kind: "conflict"; skill_id: string; name: string; library_path: string }
+  | {
+      kind: "approval_required";
+      name: string;
+      pending_removals: PendingRemoval[];
+      removal_approval: string;
+    };
 
 export const deleteManagedSkills = (skillIds: string[]) =>
   invoke<BatchDeleteSkillsResult>("delete_managed_skills", { skillIds });
 
-export const installLocal = (sourcePath: string, name?: string) =>
-  invoke<InstallLocalResult>("install_local", { sourcePath, name: name || null });
+export const installLocal = (sourcePath: string, decision?: InstallDecision) =>
+  invoke<InstallOutcome>("install_local", { sourcePath, decision });
 
 export const installGit = (repoUrl: string, name?: string) =>
   invoke<void>("install_git", { repoUrl, name: name || null });
@@ -328,8 +345,14 @@ export interface SkillInstallItem {
 export const previewGitInstall = (repoUrl: string) =>
   invoke<GitPreviewResult>("preview_git_install", { repoUrl });
 
-export const confirmGitInstall = (repoUrl: string, tempDir: string, items: SkillInstallItem[]) =>
-  invoke<void>("confirm_git_install", { repoUrl, tempDir, items });
+export const confirmGitInstall = (
+  repoUrl: string,
+  tempDir: string,
+  items: SkillInstallItem[],
+  decision?: InstallDecision,
+) => invoke<{ outcomes: InstallOutcome[]; error: AppError | null }>(
+  "confirm_git_install", { repoUrl, tempDir, items, decision },
+);
 
 export const cancelGitPreview = (tempDir: string) =>
   invoke<void>("cancel_git_preview", { tempDir });
