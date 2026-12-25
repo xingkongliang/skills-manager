@@ -38,6 +38,19 @@ pub struct SkillRecord {
     pub last_check_error: Option<String>,
 }
 
+/// What the latest update of a skill changed (`skill_latest_change`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LatestChangeRecord {
+    /// Epoch milliseconds.
+    pub changed_at: i64,
+    pub old_revision: Option<String>,
+    pub new_revision: Option<String>,
+    /// The library copy's hash once the update was in place.
+    pub content_hash: String,
+    /// The changed files as JSON, or why they could not be recorded.
+    pub diff: std::result::Result<String, String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SkillTargetRecord {
     pub id: String,
@@ -1342,6 +1355,57 @@ impl SkillStore {
                 params![skill_id, note],
             )?;
         }
+        Ok(())
+    }
+
+    // ── Latest change: what the last update of a skill did, one per skill ──
+
+    /// Replaces the skill's previous row.
+    pub fn set_latest_change(&self, skill_id: &str, change: &LatestChangeRecord) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO skill_latest_change \
+             (skill_id, changed_at, old_revision, new_revision, content_hash, diff, error) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                skill_id,
+                change.changed_at,
+                change.old_revision,
+                change.new_revision,
+                change.content_hash,
+                change.diff.as_ref().ok(),
+                change.diff.as_ref().err(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_latest_change(&self, skill_id: &str) -> Result<Option<LatestChangeRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT changed_at, old_revision, new_revision, content_hash, diff, error \
+             FROM skill_latest_change WHERE skill_id = ?1",
+        )?;
+        let mut rows = stmt.query_map(params![skill_id], |row| {
+            let diff: Option<String> = row.get(4)?;
+            let error: Option<String> = row.get(5)?;
+            Ok(LatestChangeRecord {
+                changed_at: row.get(0)?,
+                old_revision: row.get(1)?,
+                new_revision: row.get(2)?,
+                content_hash: row.get(3)?,
+                diff: diff.ok_or_else(|| error.unwrap_or_default()),
+            })
+        })?;
+        Ok(rows.next().transpose()?)
+    }
+
+    pub fn delete_latest_change(&self, skill_id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM skill_latest_change WHERE skill_id = ?1",
+            params![skill_id],
+        )?;
         Ok(())
     }
 

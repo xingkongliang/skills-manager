@@ -1023,6 +1023,7 @@ pub fn run() {
             commands::skills::get_skill_document,
             commands::skills::get_source_skill_document,
             commands::skills::get_skill_source_diff,
+            commands::skills::get_skill_latest_change,
             commands::skills::list_skill_files,
             commands::skills::read_skill_file,
             commands::skills::reveal_skill_folder,
