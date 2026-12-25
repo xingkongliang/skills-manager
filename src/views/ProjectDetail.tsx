@@ -1363,7 +1363,7 @@ export function ProjectDetail() {
                   </div>
 
                   <div className="px-3.5 pb-3">
-                    <p className="text-[13px] leading-[18px] text-muted truncate">
+                    <p className="line-clamp-2 text-[13px] leading-[18px] text-muted">
                       {skill.description || "\u2014"}
                     </p>
                     {skill.tags.length > 0 && (

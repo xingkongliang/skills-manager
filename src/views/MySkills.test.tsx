@@ -3,6 +3,7 @@ import { act, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mount, cleanup } from "../test-utils/mount";
 import type { ManagedSkill, Preset, ToolInfo } from "../lib/tauri";
+import { forgetSessionState } from "../hooks/useSessionState";
 import { MySkills } from "./MySkills";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), openDetail: vi.fn() }));
@@ -42,7 +43,7 @@ beforeEach(() => {
     return [];
   });
 });
-afterEach(() => { cleanup(); localStorage.clear(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); localStorage.clear(); forgetSessionState(""); vi.restoreAllMocks(); });
 
 async function render(mode: "grid" | "list", page = <MySkills preset={preset} />) {
   localStorage.setItem("skills-manager.skillViewMode", mode);
@@ -51,6 +52,10 @@ async function render(mode: "grid" | "list", page = <MySkills preset={preset} />
   return node;
 }
 
+const button = (node: HTMLElement, text: string) =>
+  Array.from(node.querySelectorAll("button")).find((b) => b.textContent === text);
+const shown = (node: HTMLElement) =>
+  ["alpha", "beta"].filter((name) => node.textContent!.includes(name));
 function click(element: HTMLElement) { act(() => element.click()); }
 async function key(element: HTMLElement, code: string) {
   await act(async () => {
@@ -223,9 +228,6 @@ describe("the order on a preset's page", () => {
 });
 
 describe("adding a preset to agents from its page", () => {
-  const button = (node: HTMLElement, text: string) =>
-    Array.from(node.querySelectorAll("button")).find((b) => b.textContent === text);
-
   beforeEach(() => {
     app.tools = [["codex", ["cursor"]], ["cursor", []], ["amp", []]].map(([key, read_by]) => ({
       key, display_name: `name-${key}`, installed: true, enabled: true, read_by, also_reads: [],
@@ -280,12 +282,8 @@ it("shows the user's note in the list, with the description on hover", async () 
 });
 
 describe("updates", () => {
-  const button = (node: HTMLElement, text: string) =>
-    Array.from(node.querySelectorAll("button")).find((b) => b.textContent === text);
   const listed = (node: HTMLElement) =>
     Array.from(node.querySelectorAll("li")).map((row) => row.querySelector("span")!.textContent);
-  const shown = (node: HTMLElement) =>
-    ["alpha", "beta"].filter((name) => node.textContent!.includes(name));
 
   /** Every update is held back until it is approved. Returns the approved ids. */
   function holdBack(ids: string[]) {
@@ -391,4 +389,74 @@ describe("updates", () => {
     click(button(node, "mySkills.selectAll")!);
     expect(button(node, "mySkills.batchUpdate")).toBeDefined();
   });
+});
+
+describe("search and filters", () => {
+  const mixed: ManagedSkill[] = [
+    { ...skills[0], tags: ["docs"] },
+    { ...skills[1], source_type: "local", source_ref: null },
+  ];
+  beforeEach(() => { app.managedSkills = mixed; });
+  afterEach(() => { app.managedSkills = skills; });
+
+  const type = (node: HTMLElement, value: string) => act(() => {
+    const input = node.querySelector<HTMLInputElement>('input[placeholder="mySkills.searchPlaceholder"]')!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const starting = (node: HTMLElement, text: string) =>
+    Array.from(node.querySelectorAll("button")).find((b) => b.textContent!.startsWith(text));
+  const pick = (node: HTMLElement, row: string) => {
+    if (!starting(node, row)) click(starting(node, "mySkills.filterMenu.label")!);
+    click(starting(node, row)!);
+  };
+  const reopen = async (page = <MySkills />) => { cleanup(); return render("grid", page); };
+
+  it("come back with the user, for the library and each preset apart", async () => {
+    let node = await render("grid", <MySkills />);
+    pick(node, "mySkills.sourceFilter.git");
+    type(node, "alp");
+    expect(shown(node)).toEqual(["alpha"]);
+
+    node = await reopen(<MySkills preset={preset} />);
+    expect(shown(node)).toEqual(["alpha", "beta"]);
+    click(button(node, "mySkills.filters.available")!);
+
+    node = await reopen();
+    expect(shown(node)).toEqual(["alpha"]);
+    expect(node.querySelector<HTMLInputElement>("input")!.value).toBe("alp");
+    click(starting(node, "mySkills.shownOf")!);
+    expect(shown(node)).toEqual(["alpha", "beta"]);
+    expect(starting(node, "mySkills.shownOf")).toBeUndefined();
+
+    node = await reopen(<MySkills preset={preset} />);
+    expect(shown(node)).toEqual([]);
+  });
+
+  it("drop a channel and a source whose last skill is gone, not one a search hides", async () => {
+    const node = await render("grid", <MySkills />);
+    pick(node, "mySkills.sourceFilter.local");
+    pick(node, "mySkills.filterMenu.unknownSource");
+    type(node, "nothing like it");
+    type(node, "");
+    expect(shown(node)).toEqual(["beta"]);
+
+    app.managedSkills = [mixed[0]];
+    await render("grid", <MySkills />);
+    expect(shown(node)).toEqual(["alpha"]);
+  });
+});
+
+it.each(["grid", "list"] as const)("edits a note from the menu (%s)", async (mode) => {
+  const node = await render(mode, <MySkills />);
+  expect(button(node, "mySkills.notePlaceholder")).toBeUndefined(); // no empty line on the card
+  click(node.querySelector<HTMLElement>('[aria-label="mySkills.moreActions"]')!);
+  click(button(node, "mySkills.notePlaceholder")!);
+  const input = node.querySelector<HTMLInputElement>('input[placeholder="mySkills.notePlaceholder"]')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "for PDFs");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await key(input, "Enter");
+  expect(mocks.invoke).toHaveBeenCalledWith("set_skill_note", { skillId: "alpha", note: "for PDFs" });
 });

@@ -120,14 +120,14 @@ describe("TagFilterPills", () => {
   it("folds the tail behind a control that says how many there are", () => {
     foldFrom(2);
     const shown = render();
-    expect(shown.foldControl()?.textContent).toBe("mySkills.tags.showAll");
+    expect(shown.foldControl()?.textContent).toBe("mySkills.tags.more");
     expect(shown.foldControl()?.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("folds only the clipped tail, leaving the visible chips usable", () => {
     foldFrom(2);
     const shown = render();
-    // alpha and beta are on the visible rows; gamma is the whole folded tail.
+    // alpha and beta are on the visible row; gamma is the whole folded tail.
     expect(shown.folded()?.contains(shown.chipNamed("gamma"))).toBe(true);
     expect(shown.folded()?.contains(shown.chipNamed("alpha"))).toBe(false);
     expect(shown.folded()?.contains(shown.chipNamed("beta"))).toBe(false);
@@ -147,7 +147,7 @@ describe("TagFilterPills", () => {
     foldFrom(2);
     const shown = render({ selected: new Set(["alpha", "gamma"]) });
     expect(shown.foldControl()?.textContent).toBe(
-      "mySkills.tags.showAll mySkills.tags.foldedSelected"
+      "mySkills.tags.more · mySkills.tags.moreSelected"
     );
     expect(shown.foldControl()?.textContent).not.toContain("two");
   });
@@ -155,7 +155,7 @@ describe("TagFilterPills", () => {
   it("says nothing about selection when the folded tags are unselected", () => {
     foldFrom(2);
     const shown = render({ selected: new Set(["alpha"]) });
-    expect(shown.foldControl()?.textContent).toBe("mySkills.tags.showAll");
+    expect(shown.foldControl()?.textContent).toBe("mySkills.tags.more");
   });
 
   it("drops that note once expanded, since the tags are visible again", () => {

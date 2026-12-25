@@ -1,36 +1,29 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-/** How many rows stay visible before the tail folds away. */
-export const FOLDED_ROWS = 2;
-
-/** The height the first `rows` rows of a wrapping flex container need. */
-export function heightForRows(rowHeight: number, gap: number, rows: number): number {
-  return rowHeight * rows + gap * (rows - 1);
-}
-
 export interface RowFold {
-  /** Height of the rows that stay visible; 0 until measured. */
+  /** Height of the first row; 0 until measured. */
   height: number;
-  /** Index of the first child that falls below the fold, or null when nothing does. */
+  /** Index of the first tag below the first row, or null when they all fit. */
   firstFoldedIndex: number | null;
 }
 
 const NOTHING_FOLDED: RowFold = { height: 0, firstFoldedIndex: null };
 
 /**
- * Where a wrapping list has to fold, measured from the rendered DOM.
+ * Where a wrapping list of `[data-foldable]` elements has to fold to be one row,
+ * measured from the rendered DOM.
  *
- * The fold point is geometric, not a count: the same seven tags are two rows in
- * the narrow drawer and one row on the full-width page, and the text-size
- * setting moves it again. Per-child geometry (rather than a single overflow
- * test) is what lets the caller keep the visible part interactive and fold only
- * the tail.
+ * The fold point is geometric, not a count: the same tags are two rows in the
+ * narrow drawer and one row on the full-width page, and the text-size setting
+ * moves it again. Per-child geometry (rather than a single overflow test) is
+ * what lets the caller keep the visible part interactive and fold only the tail.
  *
  * Two guards keep the measurement from feeding itself. The result is only
  * written when it actually changed, and a measurement only runs when the
- * content or the container's width changed — folding changes the container's
- * height, which fires the ResizeObserver, which would otherwise measure, write
- * the same numbers back, re-render, and do it again.
+ * content or the container's width changed: folding changes the container's
+ * height, which fires the ResizeObserver. A control the caller shows beside the
+ * list only while it is folded is safe: it makes the list narrower, so what did
+ * not fit without it does not fit with it either.
  */
 export function useRowOverflow(contentKey: string) {
   const ref = useRef<HTMLDivElement | null>(null);
@@ -40,7 +33,7 @@ export function useRowOverflow(contentKey: string) {
   const measure = useCallback(
     (force = false) => {
       const node = ref.current;
-      const children = node ? (Array.from(node.children) as HTMLElement[]) : [];
+      const children = node ? [...node.querySelectorAll<HTMLElement>("[data-foldable]")] : [];
       if (!node || children.length === 0) {
         setFold((prev) => (prev === NOTHING_FOLDED ? prev : NOTHING_FOLDED));
         return;
@@ -53,16 +46,12 @@ export function useRowOverflow(contentKey: string) {
       }
       lastMeasured.current = { contentKey, width };
 
-      const rowGap = parseFloat(getComputedStyle(node).rowGap || "0") || 0;
-      const height = heightForRows(children[0].offsetHeight, rowGap, FOLDED_ROWS);
-      // Children flow in order, so the first one whose centre sits below the
-      // fold bounds everything that follows.
-      const top = node.getBoundingClientRect().top;
-      const found = children.findIndex((child) => {
-        const rect = child.getBoundingClientRect();
-        return rect.top + rect.height / 2 > top + height;
-      });
+      // They flow in order, so the first one that starts below the first row
+      // bounds everything that follows.
+      const firstRow = children[0].getBoundingClientRect();
+      const found = children.findIndex((child) => child.getBoundingClientRect().top >= firstRow.bottom);
       const firstFoldedIndex = found === -1 ? null : found;
+      const height = children[0].offsetHeight;
 
       setFold((prev) =>
         prev.height === height && prev.firstFoldedIndex === firstFoldedIndex
@@ -74,7 +63,7 @@ export function useRowOverflow(contentKey: string) {
   );
 
   // Before the first paint: a fold applied one frame later is a visible jump
-  // from five rows to two. The measurement above is guarded, so it cannot
+  // from five rows to one. The measurement above is guarded, so it cannot
   // cascade — the rule cannot see that far.
   useLayoutEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
