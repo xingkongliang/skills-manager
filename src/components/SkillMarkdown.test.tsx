@@ -42,6 +42,11 @@ describe("SkillMarkdown frontmatter", () => {
     expect(render(`---\nname: example\ndescription: before---after\n---\n${body}`)).toBe(render(body));
   });
 
+  it("hides metadata after a byte order mark and between delimiters with trailing spaces", () => {
+    expect(render(`\uFEFF---\nname: example\n---\n${body}`)).toBe(render(body));
+    expect(render(`---  \r\nname: example\r\n---\t\r\n${body}`)).toBe(render(body));
+  });
+
   it("preserves a document without frontmatter", () => {
     const markup = render(body);
     expect(markup).toContain("Visible skill");

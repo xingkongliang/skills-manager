@@ -4943,7 +4943,7 @@ checksum = "b2aa850e253778c88a04c3d7323b043aeda9d3e30d5971937c1855769763678e"
 
 [[package]]
 name = "skills-manager"
-version = "1.48.0"
+version = "1.49.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -4961,6 +4961,7 @@ dependencies = [
  "keyring",
  "log",
  "notify",
+ "open",
  "rand 0.8.5",
  "regex",
  "reqwest 0.12.28",

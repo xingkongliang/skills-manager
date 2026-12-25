@@ -1,5 +1,6 @@
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { openUrl } from "../lib/openUrl";
 import { cn } from "../utils";
 import { relativeLinkPath } from "../lib/relativeLink";
 
@@ -30,12 +31,14 @@ const SUPPORTS_LOOKBEHIND = (() => {
 const REMARK_PLUGINS = SUPPORTS_LOOKBEHIND ? [remarkGfm] : [];
 
 function stripMarkdownFrontmatter(content: string) {
-  const opening = /^---\r?\n/.exec(content);
+  // Same delimiters as the backend: a BOM and spaces after --- are allowed.
+  const text = content.replace(/^\uFEFF/, "");
+  const opening = /^---[ \t]*\r?\n/.exec(text);
   if (!opening) return content;
 
-  const rest = content.slice(opening[0].length);
+  const rest = text.slice(opening[0].length);
   // Match a complete line, including an empty block or a delimiter at EOF.
-  const closing = /(?:^|\n)---(?:\r?\n|$)/.exec(rest);
+  const closing = /(?:^|\n)---[ \t]*(?:\r?\n|$)/.exec(rest);
   if (!closing) return content;
 
   return rest.slice(closing.index + closing[0].length).trimStart();
@@ -81,14 +84,16 @@ export function SkillMarkdown({ content, className, onRelativeLink }: SkillMarkd
                 target="_blank"
                 rel="noreferrer"
                 {...props}
-                {...(relativePath !== null && onRelativeLink
-                  ? {
-                      onClick: (e: React.MouseEvent<HTMLAnchorElement>) => {
-                        e.preventDefault();
-                        onRelativeLink(relativePath);
-                      },
-                    }
-                  : {})}
+                onClick={(e) => {
+                  if (relativePath !== null && onRelativeLink) {
+                    e.preventDefault();
+                    onRelativeLink(relativePath);
+                  } else if (safeHref && /^(https?|mailto):/i.test(safeHref)) {
+                    // Left alone, the opener plugin opens it, without what openUrl is for.
+                    e.preventDefault();
+                    openUrl(safeHref).catch(() => {});
+                  }
+                }}
               />
             );
           },

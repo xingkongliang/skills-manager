@@ -131,6 +131,14 @@ Claude Code、Codex、Grok Build 等可以替你装一个 Skill、把它部署�
 npx skills add xingkongliang/skills-manager
 ```
 
+## 哪些功能会做，哪些不会
+
+一个功能至少要帮上其中一件事：让你不读文档就能在应用里看清、管好自己的 Skill；或者让你的 Agent 能通过命令行可靠地管理它们。高级、批量、低频的操作可以只在命令行里提供。
+
+所以有些需求即使代码已经写好也不会收：管理 MCP 服务器、管理远程机器上的 Skill、WebDAV、做成网页服务，每一个都等于再做一个产品。新的界面语言也暂时不收，因为项目里没有人能审校。
+
+打算提交较大的 PR 之前，请先开 issue 讨论。
+
 ## 备份与多设备同步
 
 **备份** 页把技能库托管在一个 Git 仓库里：单台设备是带版本历史、可恢复快照的备份；多台设备连接同一仓库时会自动保持一致。远端始终是纯 Git 仓库——随时可以 `git clone` 走，没有锁定。
@@ -158,9 +166,9 @@ npx skills add xingkongliang/skills-manager
 
 ## 支持的工具
 
-开箱支持 57 个 Agent，包括：
+开箱支持 59 个 Agent，包括：
 
-Claude Code · Codex · Grok Build（原 Cursor）· GitHub Copilot · Gemini CLI · GitLab Duo · OpenCode · OpenClaw · Hermes Agent · OpenHands · Cline · Goose · Windsurf · Continue · Grok Build CLI · Antigravity · Qwen Code · Rovo CLI · ZCode · Crush · Kilo Code · Roo Code · Amp · Kiro CLI · Droid · TRAE IDE · Warp · Qoder · CodeBuddy · MiniMax Code
+Claude Code · Codex · Grok Build（原 Cursor）· GitHub Copilot · Gemini CLI · GitLab Duo · OpenCode · OpenClaw · Hermes Agent · OpenHands · Cline · Goose · Windsurf · Continue · Grok Build CLI · Antigravity · Qwen Code · Rovo CLI · ZCode · Crush · Kilo Code · Roo Code · Amp · Kiro CLI · Droid · TRAE IDE · Warp · Qoder · CodeBuddy · CodeArts Doer · MiniMax Code · Freebuff
 
 **设置**页会列出全部，并优先展示在你机器上检测到的那些。你也可以在那里添加自定义工具，以相同方式管理其 Skills。
 

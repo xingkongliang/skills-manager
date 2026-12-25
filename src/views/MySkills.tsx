@@ -42,6 +42,7 @@ import { alsoReadBy, readersOf } from "../lib/sharedFolders";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { TagRenameDialog } from "../components/TagRenameDialog";
 import { SkillDetailPanel } from "../components/SkillDetailPanel";
+import { HeldBackDialog } from "../components/HeldBackDialog";
 import { MultiSelectToolbar } from "../components/MultiSelectToolbar";
 import { AgentControlSetupCard } from "../components/AgentControlSetupCard";
 import { NewRepoSkillsNotice } from "../components/NewRepoSkillsNotice";
@@ -102,6 +103,14 @@ interface SortableSkillItemProps {
   handleTitle?: string;
   children: (dragHandle: React.ReactNode) => React.ReactNode;
 }
+
+const canRefresh = (skill: ManagedSkill) =>
+  skill.source_type === "git" ||
+  skill.source_type === "skillssh" ||
+  ((skill.source_type === "local" || skill.source_type === "import") && !!skill.source_ref);
+
+const hasUpdate = (skill: ManagedSkill) =>
+  skill.update_status === "update_available" && canRefresh(skill);
 
 function SortableSkillItem({
   id,
@@ -174,6 +183,8 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
     closeSkillDetail,
     projects,
     refreshProjects,
+    heldBack,
+    setHeldBack,
   } = useApp();
   const [viewMode, setViewMode, groupBySource, setGroupBySource] = useSkillViewMode();
   // Grouping is a view preference, so it persists; which groups are open is
@@ -188,6 +199,18 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
   // Which channel (`source_type`) a skill came through — git, skills.sh, a
   // site, a local install, an import. Distinct from the Source grouping below.
   const [channelFilters, setChannelFilters] = useState<Set<string>>(new Set());
+  const [updatesOnly, setUpdatesOnly] = useState(false);
+  /** The update the user has been asked to confirm, and what it would remove. */
+  const [pendingRemoval, setPendingRemoval] = useState<{
+    skill: ManagedSkill;
+    removals: api.PendingRemoval[];
+    approval: string | null;
+    /** Set when the pending replacement is a relink, so confirming re-uses the
+     *  directory the user already chose instead of asking for it again. */
+    relinkSource?: string;
+  } | null>(null);
+  const pendingRemovalOverwrites =
+    pendingRemoval?.removals.some((r) => r.kind === "overwritten") ?? false;
   const [tagFilters, setTagFilters] = useState<Set<string>>(new Set());
   const [allTags, setAllTags] = useState<string[]>([]);
   // Tag management from the filter bar (#233): right-click a tag pill to
@@ -303,12 +326,14 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
   // that leaves one of them on is a lie.
   const hasActiveFilters =
     normalizedQuery !== "" ||
+    updatesOnly ||
     channelFilters.size > 0 ||
     tagFilters.size > 0 ||
     sourceSelection.size > 0 ||
     filterMode !== "all";
   const clearFilters = () => {
     setSearch("");
+    setUpdatesOnly(false);
     setChannelFilters(new Set());
     setTagFilters(new Set());
     setSourceSelection(new Set());
@@ -365,6 +390,8 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
       ]);
       if (!matchesSearch) return false;
 
+      if (updatesOnly && !hasUpdate(skill)) return false;
+
       if (channelFilters.size > 0 && !channelFilters.has(skill.source_type)) return false;
 
       if (tagFilters.size > 0) {
@@ -404,7 +431,7 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
       sourceOptions: candidates,
       preSelectionSourceGroups: groups,
     };
-  }, [skills, skillDisplayNames, normalizedQuery, channelFilters, tagFilters, sourceSelection, filterMode, viewedPreset, pageOrder]);
+  }, [skills, skillDisplayNames, normalizedQuery, updatesOnly, channelFilters, tagFilters, sourceSelection, filterMode, viewedPreset, pageOrder]);
 
   // Without a source selection the groups from above already describe
   // `filtered`; only a narrowing selection forces a rebuild. That rebuild must
@@ -435,6 +462,12 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
     [sourceGroups, filtered, groupOpen, searching]
   );
 
+  const pagePresetId = viewedPreset?.id ?? null;
+  const heldBackSkills = (heldBack.presetId === pagePresetId ? heldBack.ids : []).flatMap((id) => {
+    const skill = skills.find((s) => s.id === id);
+    return skill ? [{ id, name: skillDisplayNames.get(id) || skill.name }] : [];
+  });
+
   const {
     isMultiSelect, setIsMultiSelect,
     selectedIds,
@@ -453,13 +486,16 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
     isItemActive: (s) => viewedPreset ? s.preset_ids.includes(viewedPreset.id) : true,
     filterSignal: JSON.stringify([
       search,
+      updatesOnly,
       [...channelFilters].sort(),
       [...tagFilters].sort(),
       [...sourceSelection].sort(),
       filterMode,
       viewedPreset?.id ?? null,
     ]),
-    escapeEnabled: !batchTagDialogOpen && !batchSyncDialogOpen && !batchDeleteConfirm,
+    escapeEnabled:
+      !batchTagDialogOpen && !batchSyncDialogOpen && !batchDeleteConfirm &&
+      heldBackSkills.length === 0 && !pendingRemoval,
   });
 
   // Selected skills with no row on screen: the skills of a Source collapsed
@@ -762,13 +798,12 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
     await Promise.all([refreshManagedSkills(), refreshTools()]);
   };
 
-  const handleBatchRefresh = async () => {
-    const refreshableSkills = skills.filter((skill) => selectedIds.has(skill.id) && canRefresh(skill));
-    if (refreshableSkills.length === 0) return;
+  const runBatchUpdate = async (targets: ManagedSkill[]) => {
+    if (targets.length === 0) return;
 
     setBatchUpdating(true);
     try {
-      const result = await api.batchUpdateSkills(refreshableSkills.map((skill) => skill.id));
+      const result = await api.batchUpdateSkills(targets.map((skill) => skill.id));
       if (result.refreshed > 0) {
         toast.success(t("mySkills.batchUpdated", { count: result.refreshed }));
       }
@@ -778,13 +813,8 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
       if (result.unchanged > 0) {
         toast.info(t("mySkills.batchAlreadyUpToDate", { count: result.unchanged }));
       }
-      if (result.held_back.length > 0) {
-        toast.warning(
-          t("mySkills.batchHeldBack", {
-            count: result.held_back.length,
-            names: result.held_back.slice(0, 3).join("、"),
-          })
-        );
+      if (result.held_back_ids.length > 0) {
+        setHeldBack({ ids: result.held_back_ids, presetId: pagePresetId });
       }
       warnKeptCopies(t, result.kept_copies);
       if (result.failed.length > 0) {
@@ -798,53 +828,10 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
     }
   };
 
-  /** The update the user has been asked to confirm, and what it would remove. */
-  const [pendingRemoval, setPendingRemoval] = useState<{
-    skill: ManagedSkill;
-    removals: api.PendingRemoval[];
-    approval: string | null;
-    /** Set when the pending replacement is a relink, so confirming re-uses the
-     *  directory the user already chose instead of asking for it again. */
-    relinkSource?: string;
-  } | null>(null);
+  const handleBatchRefresh = () =>
+    runBatchUpdate(skills.filter((skill) => selectedIds.has(skill.id) && canRefresh(skill)));
 
-  const handleUpdateAvailableSkills = async () => {
-    const updatableSkills = skills.filter(
-      (skill) => skill.update_status === "update_available" && canRefresh(skill)
-    );
-    if (updatableSkills.length === 0) return;
-
-    setBatchUpdating(true);
-    try {
-      const result = await api.batchUpdateSkills(updatableSkills.map((skill) => skill.id));
-      if (result.refreshed > 0) {
-        toast.success(t("mySkills.batchUpdated", { count: result.refreshed }));
-      }
-      if (result.source_gone.length > 0) {
-        toast.info(t("mySkills.batchSourceGone", { count: result.source_gone.length }));
-      }
-      if (result.unchanged > 0) {
-        toast.info(t("mySkills.batchAlreadyUpToDate", { count: result.unchanged }));
-      }
-      if (result.held_back.length > 0) {
-        toast.warning(
-          t("mySkills.batchHeldBack", {
-            count: result.held_back.length,
-            names: result.held_back.slice(0, 3).join("、"),
-          })
-        );
-      }
-      warnKeptCopies(t, result.kept_copies);
-      if (result.failed.length > 0) {
-        toast.error(t("mySkills.batchUpdateFailed", { count: result.failed.length }));
-      }
-    } catch (error: unknown) {
-      toast.error(getErrorMessage(error, t("common.error")));
-    } finally {
-      await refreshManagedSkills();
-      setBatchUpdating(false);
-    }
-  };
+  const handleUpdateAvailableSkills = () => runBatchUpdate(skills.filter(hasUpdate));
 
   const handleTogglePreset = async (skill: ManagedSkill) => {
     if (!viewedPreset) return;
@@ -922,6 +909,7 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
         }
         warnKeptCopies(t, result.kept_copies.length > 0 ? [skill.name] : []);
       }
+      setHeldBack((held) => ({ ...held, ids: held.ids.filter((id) => id !== skill.id) }));
       await refreshManagedSkills();
     } catch (error: unknown) {
       toast.error(getErrorMessage(error, t("common.error")));
@@ -1150,17 +1138,12 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
     }
   };
 
-  const canRefresh = (skill: ManagedSkill) =>
-    skill.source_type === "git" ||
-    skill.source_type === "skillssh" ||
-    ((skill.source_type === "local" || skill.source_type === "import") && !!skill.source_ref);
-
   const anyRefreshableSelected = useMemo(
     () => skills.some((skill) => selectedIds.has(skill.id) && canRefresh(skill)),
     [skills, selectedIds]
   );
   const availableUpdateCount = useMemo(
-    () => skills.filter((skill) => skill.update_status === "update_available" && canRefresh(skill)).length,
+    () => skills.filter(hasUpdate).length,
     [skills]
   );
   const refreshableSelectedCount = useMemo(
@@ -1399,6 +1382,22 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
       </div>
 
       <div className="flex flex-wrap items-center gap-1 px-1 -mt-2 -mb-3">
+        {/* Stays while it is on: updating the last one must not strand the filter. */}
+        {(availableUpdateCount > 0 || updatesOnly) && (
+          <button
+            type="button"
+            aria-pressed={updatesOnly}
+            onClick={() => setUpdatesOnly(!updatesOnly)}
+            className={cn(
+              "rounded-full px-2.5 py-0.5 text-[12px] font-medium tabular-nums transition-colors",
+              updatesOnly
+                ? "bg-accent text-white dark:bg-accent dark:text-white"
+                : "bg-surface-hover text-muted hover:text-secondary"
+            )}
+          >
+            {t("mySkills.updatesOnly", { count: availableUpdateCount })}
+          </button>
+        )}
         <ChannelPills
           channels={channels}
           selected={channelFilters}
@@ -1451,6 +1450,15 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
                   onSelect: handleBatchTogglePreset,
                 }]
               : []),
+            ...(anyRefreshableSelected
+              ? [{
+                  key: "update",
+                  label: t("mySkills.batchUpdate", { count: refreshableSelectedCount }),
+                  icon: <RotateCcw className="h-3.5 w-3.5" />,
+                  busy: batchUpdating,
+                  onSelect: handleBatchRefresh,
+                }]
+              : []),
             {
               key: "sync",
               label: t("mySkills.batchSyncAgents", { count: selectedIds.size }),
@@ -1465,15 +1473,6 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
             },
           ]}
           overflowActions={[
-            ...(anyRefreshableSelected
-              ? [{
-                  key: "update",
-                  label: t("mySkills.batchUpdate", { count: refreshableSelectedCount }),
-                  icon: <RotateCcw className="h-3.5 w-3.5" />,
-                  busy: batchUpdating,
-                  onSelect: handleBatchRefresh,
-                }]
-              : []),
             {
               key: "delete",
               tone: "danger" as const,
@@ -2018,19 +2017,45 @@ export function MySkills({ preset: viewedPreset = null }: { preset?: Preset | nu
         onSaveNote={selectedSkill ? (value) => { void handleSaveNote(selectedSkill, value); } : undefined}
       />
 
+      {/* Before the confirmation, which opens on top of it. */}
+      <HeldBackDialog
+        skills={heldBackSkills}
+        updatingId={updatingSkillId}
+        covered={pendingRemoval !== null}
+        onUpdate={(skillId) => {
+          const skill = skills.find((s) => s.id === skillId);
+          if (skill) void handleRefreshSkill(skill);
+        }}
+        onClose={() => setHeldBack({ ids: [], presetId: null })}
+      />
       <ConfirmDialog
         open={pendingRemoval !== null}
         tone="warning"
-        title={t("mySkills.updateActions.removalTitle")}
-        message={t("mySkills.updateActions.removalMessage", {
-          name: pendingRemoval?.skill.name ?? "",
-          count: pendingRemoval?.removals.length ?? 0,
-        })}
+        title={t(
+          pendingRemovalOverwrites
+            ? "mySkills.updateActions.overwriteTitle"
+            : "mySkills.updateActions.removalTitle"
+        )}
+        message={t(
+          pendingRemovalOverwrites
+            ? "mySkills.updateActions.overwriteMessage"
+            : "mySkills.updateActions.removalMessage",
+          {
+            name: pendingRemoval?.skill.name ?? "",
+            count: pendingRemoval?.removals.length ?? 0,
+          }
+        )}
         // Every path, never a truncated sample: recognising one's own file is
         // the whole point, and it might be the twenty-first.
-        details={pendingRemoval?.removals.map((r) => r.path)}
+        details={pendingRemoval?.removals.map((r) =>
+          r.kind === "overwritten"
+            ? `${r.path}${t("mySkills.updateActions.overwrittenMark")}`
+            : r.path
+        )}
         confirmLabel={t("mySkills.updateActions.removalConfirm")}
-        onClose={() => setPendingRemoval(null)}
+        // Runs after onConfirm too, which brings up a new question when the
+        // files changed since this one: only take down the one asked here.
+        onClose={() => setPendingRemoval((now) => (now === pendingRemoval ? null : now))}
         onConfirm={async () => {
           const target = pendingRemoval?.skill;
           const approval = pendingRemoval?.approval ?? undefined;

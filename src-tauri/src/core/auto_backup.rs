@@ -627,6 +627,7 @@ mod tests {
                     ref_: None,
                     subpath: None,
                     branch: None,
+                    revision: None,
                 },
             };
             std::fs::write(

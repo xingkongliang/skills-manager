@@ -107,7 +107,8 @@ enum ToolsCommand {
     /// Every known agent: key, folder, whether it is installed and enabled
     ///
     /// `key` is what --agent takes. `read_by` names the other agents that read
-    /// the same folder.
+    /// the same folder. `also_reads` lists the other folders this agent reads;
+    /// nothing is deployed into them.
     List,
     /// Make agents available again. Deploys nothing
     Enable {
@@ -233,18 +234,22 @@ enum SkillsCommand {
     /// what --all passes over. A skill that failed carries `error`, the exit
     /// code is 1, and the others stay updated.
     ///
-    /// An update replaces the skill's library directory. Files there that the
-    /// new version does not have would be lost, so such an update is held
-    /// back: `refreshed: false` with `held_back_removals` listing them.
-    /// Nothing changed and retrying does not help. Show the user the paths;
-    /// only the desktop app can go ahead. A library file the user edited and
-    /// the new version also has is overwritten without a word.
+    /// An update replaces the skill's library directory. When that would lose
+    /// files there, it is held back: `refreshed: false`, the paths in
+    /// `held_back_removals`, and in `held_back_changes` the `kind` of each:
+    /// `removed` (the new version does not have it) or `overwritten` (the user
+    /// edited it and the new version also has it). Nothing changed and retrying
+    /// does not help. Show the user the paths; only the desktop app can go
+    /// ahead. Edits are found by fetching the installed version. When that is
+    /// not possible, or the skill came from a local folder, they are
+    /// overwritten without a word.
     ///
     /// Agents' copies are refreshed too, except edited ones: `kept_copies`
     /// lists those, still on the old version. To replace one, let the user
     /// save their edits first, then `skills undeploy --force` and deploy again.
     ///
-    /// `held_back_removals` and `kept_copies` are omitted when empty.
+    /// `held_back_removals`, `held_back_changes` and `kept_copies` are omitted
+    /// when empty.
     Update {
         /// Skill ids, names, directory names or library paths. All of them
         /// are looked up before any is updated
@@ -915,6 +920,11 @@ struct InstallReport {
     not_deployed_to: Vec<String>,
 }
 
+/// The legacy `held_back_removals` string for one held-back change.
+fn describe_pending_removal(p: &cmd::PendingRemoval) -> String {
+    format!("library: {}", p.path)
+}
+
 #[derive(Debug, Serialize)]
 struct UpdateReport {
     update_status: String,
@@ -927,12 +937,16 @@ struct UpdateReport {
     /// website snapshot) instead of failing on it, as `skills check` does.
     skipped: bool,
     /// Present when the update was held back because it would have removed
-    /// these paths (#256). Nothing changed, and the CLI offers no way to
+    /// these paths, or overwritten the user's edits to them (#256). Nothing changed, and the CLI offers no way to
     /// accept: approving means seeing the list, which needs a person, so it
     /// only exists in the app. A bare `refreshed: false` would read as
     /// "already up to date".
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     held_back_removals: Vec<String>,
+    /// Structured companion to `held_back_removals`: the same paths, each with
+    /// whether it would be removed or overwritten.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    held_back_changes: Vec<cmd::PendingRemoval>,
     /// Present when the library was updated but these agent copies were not:
     /// they were edited, and an update never overwrites that.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
@@ -2581,6 +2595,7 @@ fn run_update(
                 error: None,
                 skipped: true,
                 held_back_removals: Vec::new(),
+                held_back_changes: Vec::new(),
                 kept_copies: Vec::new(),
             });
             continue;
@@ -2599,8 +2614,9 @@ fn run_update(
                         held_back_removals: r
                             .pending_removals
                             .iter()
-                            .map(|p| format!("library: {}", p.path))
+                            .map(describe_pending_removal)
                             .collect(),
+                        held_back_changes: r.pending_removals,
                         kept_copies: r.kept_copies,
                     },
                     Err(e) => UpdateReport {
@@ -2612,6 +2628,7 @@ fn run_update(
                         error: Some(e.message.clone()),
                         skipped: false,
                         held_back_removals: Vec::new(),
+                        held_back_changes: Vec::new(),
                         kept_copies: Vec::new(),
                     },
                 }
@@ -2628,8 +2645,9 @@ fn run_update(
                     held_back_removals: r
                         .pending_removals
                         .iter()
-                        .map(|p| format!("library: {}", p.path))
+                        .map(describe_pending_removal)
                         .collect(),
+                    held_back_changes: r.pending_removals,
                     kept_copies: r.kept_copies,
                 },
                 Err(e) => UpdateReport {
@@ -2641,6 +2659,7 @@ fn run_update(
                     error: Some(e.message.clone()),
                     skipped: false,
                     held_back_removals: Vec::new(),
+                    held_back_changes: Vec::new(),
                     kept_copies: Vec::new(),
                 },
             },
@@ -2655,6 +2674,7 @@ fn run_update(
                 error: (!all).then(|| format!("source type '{other}' cannot be refreshed")),
                 skipped: all,
                 held_back_removals: Vec::new(),
+                held_back_changes: Vec::new(),
                 kept_copies: Vec::new(),
             },
         };
@@ -6298,6 +6318,7 @@ mod tests {
             error: None,
             skipped: false,
             held_back_removals: vec!["library: notes.md".to_string()],
+            held_back_changes: Vec::new(),
             kept_copies: Vec::new(),
         };
         assert!(update_outcome(&[held_back]).is_ok());
@@ -6340,6 +6361,49 @@ mod tests {
         assert!(update_outcome(&reports).is_ok());
         let check = run_check(&store, &[], true, false, false).unwrap();
         assert_eq!(check[0].update_status, "source_gone");
+    }
+
+    #[test]
+    fn held_back_update_keeps_legacy_strings_and_serializes_change_kinds() {
+        let changes = vec![
+            cmd::PendingRemoval {
+                path: "gone.md".into(),
+                kind: cmd::PendingRemovalKind::Removed,
+            },
+            cmd::PendingRemoval {
+                path: "edited.md".into(),
+                kind: cmd::PendingRemovalKind::Overwritten,
+            },
+        ];
+        let mut report = UpdateReport {
+            update_status: "update_available".into(),
+            skill_id: "x".into(),
+            name: "x".into(),
+            source_type: "git".into(),
+            refreshed: false,
+            error: None,
+            skipped: false,
+            held_back_removals: changes.iter().map(describe_pending_removal).collect(),
+            held_back_changes: changes,
+            kept_copies: Vec::new(),
+        };
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(
+            json["held_back_removals"],
+            serde_json::json!(["library: gone.md", "library: edited.md"])
+        );
+        assert_eq!(
+            json["held_back_changes"],
+            serde_json::json!([
+                {"path": "gone.md", "kind": "removed"},
+                {"path": "edited.md", "kind": "overwritten"},
+            ])
+        );
+        report.held_back_removals.clear();
+        report.held_back_changes.clear();
+        let json = serde_json::to_value(&report).unwrap();
+        assert!(json.get("held_back_removals").is_none());
+        assert!(json.get("held_back_changes").is_none());
     }
 
     /// A dry run has to fail where the real run fails; it used to preview a

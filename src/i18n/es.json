@@ -244,7 +244,6 @@
     "batchEditTags": "Etiquetas ({{count}})",
     "batchEnable": "Habilitar {{count}}",
     "batchEnabled": "{{count}} skills habilitados",
-    "batchHeldBack": "{{count}} skill(s) no se tocaron — actualizarlos eliminaría archivos ({{names}}). Actualízalos uno a la vez para ver qué.",
     "batchSyncAgents": "Sincronizar con agentes ({{count}})",
     "batchSyncDialog": {
       "allSynced": "Cada skill seleccionado ya está en este agente",

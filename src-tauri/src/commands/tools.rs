@@ -28,6 +28,7 @@ pub struct ToolInfoDto {
     pub has_project_path_override: bool,
     pub category: ToolCategory,
     pub icon: Option<String>,
+    pub also_reads: Vec<String>,
     pub read_by: Vec<String>,
 }
 
@@ -56,6 +57,7 @@ pub async fn get_tool_status(
                 has_project_path_override: info.has_project_path_override,
                 category: info.category,
                 icon: info.icon,
+                also_reads: info.also_reads,
                 read_by: info.read_by,
             })
             .collect();

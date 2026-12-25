@@ -63,10 +63,31 @@ pub struct ReimportSkillResult {
     pub kept_copies: Vec<String>,
 }
 
-/// A path in the library directory about to be removed.
+/// A path in the library directory the replacement would take away.
 #[derive(Debug, Clone, Serialize)]
 pub struct PendingRemoval {
     pub path: String,
+    pub kind: PendingRemovalKind,
+}
+
+/// How a replacement takes a path away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PendingRemovalKind {
+    /// The new version does not have it. See [`crate::core::removals::removed_paths`].
+    Removed,
+    /// The user changed it and the new version writes over it. See
+    /// [`crate::core::removals::overwritten_paths`].
+    Overwritten,
+}
+
+impl PendingRemovalKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Removed => "removed",
+            Self::Overwritten => "overwritten",
+        }
+    }
 }
 
 enum UpdateOutcome {
@@ -89,16 +110,38 @@ enum UpdateOutcome {
 /// Compared against the *staged* tree rather than the source it came from: the
 /// installer drops `.git` and every symlink, so anything else would report a
 /// path as surviving that the swap goes on to remove.
+///
+/// `baseline` is the installed revision's files, prepared as the installer
+/// prepares a library copy (see [`InstalledBaseline`]). With it, files the user
+/// changed that the new version writes over are reported too; without one —
+/// a local source has no upstream revision, and a revision may not be
+/// fetchable — only removals are.
 pub(crate) fn pending_removals_for(
     skill: &SkillRecord,
     staged: &Path,
+    baseline: Option<&Path>,
 ) -> Result<Vec<PendingRemoval>, AppError> {
-    let paths = crate::core::removals::removed_paths(Path::new(&skill.central_path), staged)
-        .map_err(AppError::io)?;
-    Ok(paths
+    let library = Path::new(&skill.central_path);
+    let mut pending: Vec<PendingRemoval> = crate::core::removals::removed_paths(library, staged)
+        .map_err(AppError::io)?
         .into_iter()
-        .map(|path| PendingRemoval { path })
-        .collect())
+        .map(|path| PendingRemoval {
+            path,
+            kind: PendingRemovalKind::Removed,
+        })
+        .collect();
+    if let Some(baseline) = baseline {
+        pending.extend(
+            crate::core::removals::overwritten_paths(library, baseline, staged)
+                .map_err(AppError::io)?
+                .into_iter()
+                .map(|path| PendingRemoval {
+                    path,
+                    kind: PendingRemovalKind::Overwritten,
+                }),
+        );
+    }
+    Ok(pending)
 }
 
 /// The agents whose copy of `skill` nobody has edited, so an update may rewrite
@@ -161,15 +204,135 @@ fn copies_on_disk(targets: &[SkillTargetRecord]) -> Vec<String> {
     paths.into_iter().cloned().collect()
 }
 
+/// The installed revision of a git-sourced skill, as a fixed reference for
+/// telling the user's edits from upstream's changes (#256).
+///
+/// It cannot be the library itself, nor its recorded `content_hash`: both follow
+/// whatever is on disk, and the hash is rewritten from disk on every re-index.
+/// The upstream files at `source_revision` do not drift.
+///
+/// Prepared by the installer, so it has exactly the shape a library copy of
+/// that revision had. Both directories are removed on drop.
+struct InstalledBaseline {
+    checkout: Option<PathBuf>,
+    prepared: PathBuf,
+}
+
+impl InstalledBaseline {
+    fn path(&self) -> &Path {
+        &self.prepared
+    }
+}
+
+impl Drop for InstalledBaseline {
+    fn drop(&mut self) {
+        let _ = remove_path_if_exists(&self.prepared);
+        if let Some(checkout) = &self.checkout {
+            git_fetcher::cleanup_temp(checkout);
+        }
+    }
+}
+
+/// Build the [`InstalledBaseline`] for an update, or `None` when there is none
+/// to be had: the skill predates recorded revisions, or the revision cannot be
+/// fetched (rewritten history, a server that will not serve a commit by id).
+/// The update then checks for removals alone, as it did before baselines
+/// existed — it is never blocked on one.
+///
+/// `checkout` and `checkout_skill_dir` are the update's own checkout at
+/// `remote_revision`. When nothing has moved upstream they already are the
+/// installed revision, and no fetch is needed.
+///
+/// Errs only on cancellation, which belongs to the whole update.
+fn installed_baseline(
+    skill: &SkillRecord,
+    git_source: &GitSkillSource,
+    checkout_skill_dir: &Path,
+    remote_revision: &str,
+    proxy_url: Option<&str>,
+    cancel: Option<&Arc<AtomicBool>>,
+) -> Result<Option<InstalledBaseline>, AppError> {
+    let Some(installed_revision) = skill.source_revision.as_deref() else {
+        return Ok(None);
+    };
+
+    let fetched = if installed_revision == remote_revision {
+        None
+    } else {
+        match git_fetcher::checkout_commit_scoped(
+            &git_source.clone_url,
+            installed_revision,
+            git_source.subpath.as_deref(),
+            cancel,
+            proxy_url,
+        ) {
+            Ok(dir) => Some(dir),
+            Err(e) if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst)) => {
+                return Err(AppError::classify_git_error(e));
+            }
+            Err(e) => {
+                log::warn!(
+                    "no baseline for '{}' at {installed_revision}; checking removals only: {e:#}",
+                    skill.name
+                );
+                return Ok(None);
+            }
+        }
+    };
+
+    let source_dir = match &fetched {
+        None => checkout_skill_dir.to_path_buf(),
+        Some(dir) => match resolve_skill_dir(
+            dir,
+            git_source.subpath.as_deref(),
+            git_source.locator_skill_id.as_deref(),
+        ) {
+            Ok(found) => found,
+            Err(e) => {
+                git_fetcher::cleanup_temp(dir);
+                log::warn!(
+                    "no baseline for '{}': skill not found at {installed_revision}: {}",
+                    skill.name,
+                    e.message
+                );
+                return Ok(None);
+            }
+        },
+    };
+
+    let prepared = std::env::temp_dir().join(format!(
+        "skills-manager-baseline-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let baseline = InstalledBaseline {
+        checkout: fetched,
+        prepared,
+    };
+    match installer::install_skill_dir_to_destination(&source_dir, &skill.name, &baseline.prepared) {
+        Ok(_) => Ok(Some(baseline)),
+        Err(e) => {
+            log::warn!("no baseline for '{}': {e:#}", skill.name);
+            Ok(None)
+        }
+    }
+}
+
 /// A stable name for one exact set of removals at one exact revision.
 fn removal_approval_token(revision: &str, pending: &[PendingRemoval]) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(revision.as_bytes());
-    let mut rows: Vec<&str> = pending.iter().map(|p| p.path.as_str()).collect();
+    // The kind is part of the question: approving the removal of a path must
+    // not answer an overwrite of the same path.
+    let mut rows: Vec<(&str, &str)> = pending
+        .iter()
+        .map(|p| (p.kind.as_str(), p.path.as_str()))
+        .collect();
     rows.sort_unstable();
-    for row in rows {
-        hasher.update(row.as_bytes());
+    for (kind, path) in rows {
+        hasher.update(kind.as_bytes());
+        hasher.update([0]);
+        hasher.update(path.as_bytes());
         hasher.update([0]);
     }
     hex::encode(hasher.finalize())
@@ -212,10 +375,9 @@ pub struct BatchUpdateSkillsResult {
     pub refreshed: usize,
     pub unchanged: usize,
     pub failed: Vec<String>,
-    /// Skills left alone because updating would have removed files the new
-    /// version does not have. Named so the user can go and look, rather than
-    /// wondering why the badge did not clear.
-    pub held_back: Vec<String>,
+    /// Ids of skills left alone because updating would have removed or
+    /// overwritten files. The user goes through them one by one.
+    pub held_back_ids: Vec<String>,
     /// Updated skills with an edited agent copy left on the old version.
     pub kept_copies: Vec<String>,
 }
@@ -2117,7 +2279,7 @@ pub async fn batch_update_skills(
         let mut unchanged = 0usize;
         let mut source_gone = Vec::new();
         let mut failed = Vec::new();
-        let mut held_back = Vec::new();
+        let mut held_back_ids = Vec::new();
         let mut kept_copies = Vec::new();
 
         for skill_id in skill_ids {
@@ -2147,7 +2309,7 @@ pub async fn batch_update_skills(
                             // Held back rather than applied: it would have taken
                             // away files the new version does not have, and a
                             // batch has nobody to ask.
-                            held_back.push(skill.name.clone());
+                            held_back_ids.push(skill_id);
                         }
                         Ok(result) => {
                             if !result.kept_copies.is_empty() {
@@ -2167,7 +2329,7 @@ pub async fn batch_update_skills(
                     log_reimport_outcome(&store, &skill_id, outcome.as_ref());
                     match outcome {
                         Ok(result) if !result.pending_removals.is_empty() => {
-                            held_back.push(skill.name.clone());
+                            held_back_ids.push(skill_id);
                         }
                         Ok(result) => {
                             if !result.kept_copies.is_empty() {
@@ -2187,7 +2349,7 @@ pub async fn batch_update_skills(
             refreshed,
             unchanged,
             failed,
-            held_back,
+            held_back_ids,
             kept_copies,
         })
     })
@@ -2250,7 +2412,7 @@ pub async fn relink_local_skill_source(
             // Picking a new source says which source to follow. It does not say
             // to discard whatever has accumulated in the library since — same
             // replacement, same guard.
-            let pending = pending_removals_for(&skill, &staged_path)?;
+            let pending = pending_removals_for(&skill, &staged_path, None)?;
             let approval = removal_approval_token(&source_path, &pending);
             if !pending.is_empty() && approved_removals.as_deref() != Some(approval.as_str()) {
                 // Put back exactly what was there. Hardcoding a status loses
@@ -2495,6 +2657,8 @@ pub fn update_git_skill_internal(
         &temp_dir,
         &remote_revision,
         approved_removals,
+        proxy_url,
+        cancel,
     );
     git_fetcher::cleanup_temp(&temp_dir);
     result
@@ -2608,6 +2772,8 @@ fn apply_git_skill_update(
     temp_dir: &Path,
     remote_revision: &str,
     approved_removals: Option<&str>,
+    proxy_url: Option<&str>,
+    cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<UpdateSkillResult, AppError> {
     let skill_id = &skill.id;
     let update_result = (|| -> Result<UpdateOutcome, AppError> {
@@ -2633,7 +2799,40 @@ fn apply_git_skill_update(
             crate::core::content_hash::hash_directory(&skill_dir).map_err(AppError::io)?;
         let content_changed = skill.content_hash.as_deref() != Some(new_hash.as_str());
         let source_subpath = git_fetcher::relative_subpath(temp_dir, &skill_dir);
+
+        // Only a replacement can overwrite anything. Fetched before the repo
+        // lock, which would otherwise hold off every other library operation
+        // for the length of a network round trip.
+        let baseline = if content_changed {
+            installed_baseline(skill, git_source, &skill_dir, remote_revision, proxy_url, cancel)?
+        } else {
+            None
+        };
+
         let _lock = RepoLock::acquire_foreground("update installed skill").map_err(AppError::db)?;
+
+        if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst)) {
+            return Err(AppError::cancelled("Installation cancelled"));
+        }
+        // A sync can replace the local record while the baseline fetch is in
+        // flight. Never apply a preflight derived from the previous install.
+        let current = store
+            .get_skill_by_id(skill_id)
+            .map_err(AppError::db)?
+            .ok_or_else(|| AppError::not_found("Skill not found"))?;
+        if current.content_hash != skill.content_hash
+            || current.central_path != skill.central_path
+            || current.source_type != skill.source_type
+            || current.source_ref != skill.source_ref
+            || current.source_ref_resolved != skill.source_ref_resolved
+            || current.source_subpath != skill.source_subpath
+            || current.source_branch != skill.source_branch
+            || current.source_revision != skill.source_revision
+        {
+            return Err(AppError::invalid_input(
+                "Skill changed while preparing the update; retry to check the current installation",
+            ));
+        }
 
         // Stage first, then compare. The tree that lands in the library is the
         // installer's output, not the raw checkout — it drops `.git` and every
@@ -2655,7 +2854,11 @@ fn apply_git_skill_update(
 
         // With no new content the library keeps what it has.
         let pending = match &install_result {
-            Some(_) => pending_removals_for(&skill, &staged_path)?,
+            Some(_) => pending_removals_for(
+                skill,
+                &staged_path,
+                baseline.as_ref().map(InstalledBaseline::path),
+            )?,
             None => Vec::new(),
         };
 
@@ -3097,7 +3300,7 @@ pub fn reimport_local_skill_internal(
         // *source*, not about discarding whatever has accumulated in the
         // library since — and for a local skill the "update" button runs this,
         // so leaving it uncovered would guard one path and not its twin.
-        let pending = pending_removals_for(&skill, &staged_path)?;
+        let pending = pending_removals_for(&skill, &staged_path, None)?;
         // Bound to the set itself, not to a constant. A constant would match on
         // the approving call no matter what the recomputed list said, so a file
         // written while the dialog was open would be deleted having never been
@@ -4534,16 +4737,191 @@ mod tests {
         }
     }
 
+    /// An upstream repo holding `skills/demo` at two commits, and a skill
+    /// record installed from the first. The library copy starts identical to
+    /// that install. Returns `(upstream, first, second)`.
+    fn installed_from_upstream(repo: &TestRepo) -> (PathBuf, String, String) {
+        let upstream = repo._tmp.path().join("upstream");
+        let skill_src = upstream.join("skills/demo");
+        fs::create_dir_all(skill_src.join("templates")).unwrap();
+        // The library copy is taken from this tree and the baseline from a
+        // checkout of it: keep both byte-identical under `core.autocrlf`.
+        fs::write(upstream.join(".gitattributes"), "* -text\n").unwrap();
+        fs::write(skill_src.join("SKILL.md"), "---\nname: demo\n---\nv1\n").unwrap();
+        fs::write(skill_src.join("templates/default.md"), "default v1\n").unwrap();
+        git_in(&upstream, &["init", "--quiet"]);
+        git_in(&upstream, &["config", "uploadpack.allowFilter", "true"]);
+        git_in(&upstream, &["add", "-A"]);
+        git_in(&upstream, &["commit", "--quiet", "-m", "v1"]);
+        let first = git_in(&upstream, &["rev-parse", "HEAD"]);
+
+        let central = central_repo::skills_dir().join("demo");
+        installer::install_skill_dir_to_destination(&skill_src, "demo", &central).unwrap();
+        let mut record = sample_skill("skill-1", "demo", &central);
+        record.source_type = "git".to_string();
+        record.source_ref = Some(file_url(&upstream));
+        record.source_subpath = Some("skills/demo".to_string());
+        record.source_revision = Some(first.clone());
+        repo.store.insert_skill(&record).unwrap();
+
+        fs::write(skill_src.join("SKILL.md"), "---\nname: demo\n---\nv2\n").unwrap();
+        fs::write(skill_src.join("templates/default.md"), "default v2\n").unwrap();
+        git_in(&upstream, &["commit", "--quiet", "-am", "v2"]);
+        let second = git_in(&upstream, &["rev-parse", "HEAD"]);
+        (upstream, first, second)
+    }
+
+    fn git_source_for(upstream: &Path) -> GitSkillSource {
+        GitSkillSource {
+            clone_url: file_url(upstream),
+            branch: None,
+            subpath: Some("skills/demo".to_string()),
+            locator_skill_id: None,
+        }
+    }
+
+    /// The remaining #256 gap, end to end below the network-facing entry point:
+    /// the installed revision is fetched as the baseline, so the user's edit to
+    /// a file the new version also ships is reported, and upstream's change to
+    /// a file the user never touched is not.
+    #[test]
+    fn an_edit_the_new_version_would_overwrite_is_reported_against_the_installed_revision() {
+        let repo = test_repo();
+        let (upstream, _first, second) = installed_from_upstream(&repo);
+        let central = central_repo::skills_dir().join("demo");
+        fs::write(central.join("templates/default.md"), "default v1, tuned by hand\n").unwrap();
+
+        // The update's own checkout and staged tree, at the new revision.
+        let staged = repo._tmp.path().join("staged");
+        installer::install_skill_dir_to_destination(&upstream.join("skills/demo"), "demo", &staged)
+            .unwrap();
+
+        let skill = repo.store.get_skill_by_id("skill-1").unwrap().unwrap();
+        let baseline = installed_baseline(
+            &skill,
+            &git_source_for(&upstream),
+            &upstream.join("skills/demo"),
+            &second,
+            None,
+            None,
+        )
+        .unwrap()
+        .expect("the installed revision is fetchable");
+        assert_eq!(
+            fs::read_to_string(baseline.path().join("templates/default.md")).unwrap(),
+            "default v1\n",
+            "the baseline is the installed revision, not the tip"
+        );
+
+        let pending = pending_removals_for(&skill, &staged, Some(baseline.path())).unwrap();
+        let found: Vec<(String, PendingRemovalKind)> =
+            pending.iter().map(|p| (p.path.clone(), p.kind)).collect();
+        assert_eq!(
+            found,
+            vec![("templates/default.md".to_string(), PendingRemovalKind::Overwritten)],
+            "only the edited file; SKILL.md changed upstream alone"
+        );
+
+        let prepared = baseline.path().to_path_buf();
+        drop(baseline);
+        assert!(!prepared.exists(), "the baseline cleans up after itself");
+
+        let source = git_source_for(&upstream);
+        let held =
+            apply_git_skill_update(&repo.store, &skill, &source, &upstream, &second, None, None, None)
+                .unwrap();
+        let approval = held
+            .removal_approval
+            .as_deref()
+            .expect("an overwrite requires approval");
+        assert_eq!(approval, removal_approval_token(&second, &pending));
+        assert_eq!(held.pending_removals.len(), pending.len());
+        assert!(!held.content_changed);
+        assert_eq!(
+            fs::read_to_string(central.join("templates/default.md")).unwrap(),
+            "default v1, tuned by hand\n"
+        );
+
+        let applied = apply_git_skill_update(
+            &repo.store,
+            &skill,
+            &source,
+            &upstream,
+            &second,
+            Some(approval),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(applied.pending_removals.is_empty());
+        assert!(applied.content_changed);
+        assert_eq!(
+            fs::read_to_string(central.join("templates/default.md")).unwrap(),
+            "default v2\n"
+        );
+    }
+
+    /// Nothing moved upstream: the update's checkout already is the installed
+    /// revision, and serves as the baseline without a fetch.
+    #[test]
+    fn an_unmoved_revision_uses_the_update_checkout_as_the_baseline() {
+        let repo = test_repo();
+        let (upstream, first, _second) = installed_from_upstream(&repo);
+        let skill = repo.store.get_skill_by_id("skill-1").unwrap().unwrap();
+
+        let checkout = repo._tmp.path().join("checkout-at-first");
+        fs::create_dir_all(&checkout).unwrap();
+        fs::write(checkout.join("SKILL.md"), "---\nname: demo\n---\nfrom the checkout\n").unwrap();
+
+        // A URL nothing listens on: any fetch would fail and yield no baseline.
+        let mut source = git_source_for(&upstream);
+        source.clone_url = file_url(&repo._tmp.path().join("nowhere"));
+        let baseline = installed_baseline(&skill, &source, &checkout, &first, None, None)
+            .unwrap()
+            .expect("no fetch is needed");
+        assert_eq!(
+            fs::read_to_string(baseline.path().join("SKILL.md")).unwrap(),
+            "---\nname: demo\n---\nfrom the checkout\n"
+        );
+    }
+
+    /// No baseline is not a reason to block an update: the check falls back to
+    /// removals alone.
+    #[test]
+    fn an_unfetchable_or_unrecorded_revision_yields_no_baseline() {
+        let repo = test_repo();
+        let (upstream, _first, second) = installed_from_upstream(&repo);
+        let mut skill = repo.store.get_skill_by_id("skill-1").unwrap().unwrap();
+        let source = git_source_for(&upstream);
+        let checkout = upstream.join("skills/demo");
+
+        skill.source_revision = Some("0".repeat(40));
+        assert!(installed_baseline(&skill, &source, &checkout, &second, None, None)
+            .unwrap()
+            .is_none());
+
+        skill.source_revision = None;
+        assert!(installed_baseline(&skill, &source, &checkout, &second, None, None)
+            .unwrap()
+            .is_none());
+    }
+
     /// An approval answers one exact question: this revision, this list.
     #[test]
     fn an_approval_does_not_carry_to_a_different_revision_or_list() {
         let a = vec![PendingRemoval {
             path: "templates/mine.pptx".to_string(),
+            kind: PendingRemovalKind::Removed,
         }];
         let mut b = a.clone();
         b.push(PendingRemoval {
             path: "templates/another.pptx".to_string(),
+            kind: PendingRemovalKind::Removed,
         });
+        // Same path, but now it survives and only the user's edit to it goes:
+        // a different question, and approving one must not answer the other.
+        let mut c = a.clone();
+        c[0].kind = PendingRemovalKind::Overwritten;
 
         assert_eq!(
             removal_approval_token("rev1", &a),
@@ -4559,6 +4937,11 @@ mod tests {
             removal_approval_token("rev1", &a),
             removal_approval_token("rev1", &b),
             "the skill wrote another file while the dialog was open"
+        );
+        assert_ne!(
+            removal_approval_token("rev1", &a),
+            removal_approval_token("rev1", &c),
+            "a removal and an overwrite of the same path are different losses"
         );
     }
 
@@ -5164,6 +5547,9 @@ mod tests {
         let repo = test_repo();
         let (dir, url, first) = monorepo(&repo);
         insert_monorepo_skill(&repo.store, "a", &url, Some("skills/a"), &first);
+        // The library copy is what was installed at `first`, so nothing in it
+        // counts as an edit.
+        write_skill(&central_repo::skills_dir().join("a"), "a");
         git_in(&dir, &["mv", "skills/a", "skills/moved"]);
         git_in(&dir, &["commit", "-qm", "move a"]);
         let stored = repo.store.get_skill_by_id("a").unwrap().unwrap();
@@ -5171,7 +5557,7 @@ mod tests {
         source.locator_skill_id = Some("a".to_string());
         let head = git_in(&dir, &["rev-parse", "HEAD"]);
         let result =
-            apply_git_skill_update(&repo.store, &stored, &source, &dir, &head, None).unwrap();
+            apply_git_skill_update(&repo.store, &stored, &source, &dir, &head, None, None, None).unwrap();
         assert_eq!(result.skill.update_status, "up_to_date");
         assert_eq!(result.skill.source_subpath.as_deref(), Some("skills/moved"));
 
@@ -5179,7 +5565,7 @@ mod tests {
         git_in(&dir, &["commit", "-qm", "retire a"]);
         let head = git_in(&dir, &["rev-parse", "HEAD"]);
         let result =
-            apply_git_skill_update(&repo.store, &stored, &source, &dir, &head, None).unwrap();
+            apply_git_skill_update(&repo.store, &stored, &source, &dir, &head, None, None, None).unwrap();
         assert_eq!(result.skill.update_status, "source_gone");
 
         // An explicit retry can recover the same locator at another location.
@@ -5189,7 +5575,7 @@ mod tests {
         let stored = repo.store.get_skill_by_id("a").unwrap().unwrap();
         let head = git_in(&dir, &["rev-parse", "HEAD"]);
         let result =
-            apply_git_skill_update(&repo.store, &stored, &source, &dir, &head, None).unwrap();
+            apply_git_skill_update(&repo.store, &stored, &source, &dir, &head, None, None, None).unwrap();
         assert_eq!(result.skill.update_status, "up_to_date");
     }
 
@@ -5276,7 +5662,7 @@ mod tests {
         let source = git_source_from_skill(&stored).unwrap();
         let head = git_in(&dir, &["rev-parse", "HEAD"]);
         let result =
-            apply_git_skill_update(&repo.store, &stored, &source, &dir, &head, None).unwrap();
+            apply_git_skill_update(&repo.store, &stored, &source, &dir, &head, None, None, None).unwrap();
         assert_eq!(result.skill.update_status, "source_gone");
         assert!(!result.content_changed);
         assert!(result.pending_removals.is_empty());

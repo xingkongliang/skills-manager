@@ -386,7 +386,10 @@
       "alreadyUpToDate": "Skill 内容未变化（版本已同步）",
       "removalTitle": "这次更新会删除文件",
       "removalMessage": "更新 {{name}} 会移除 {{count}} 个新版本里没有的文件。如果其中有你自己的东西，先把它移到 skill 文件夹以外——目前还没有任何改动。",
-      "removalConfirm": "仍然更新"
+      "removalConfirm": "仍然更新",
+      "overwriteTitle": "这次更新会覆盖你改过的文件",
+      "overwriteMessage": "更新 {{name}} 会影响 {{count}} 个文件：标为「已修改」的是你改过、新版本也带的文件，你的修改会被新版本覆盖；其余是新版本里没有的文件，会被移除。需要保留的先复制到 skill 文件夹以外——目前还没有任何改动。",
+      "overwrittenMark": "（已修改，将被覆盖）"
     },
     "gitConfigEntry": "同步配置",
     "filters": {
@@ -472,7 +475,13 @@
     },
     "keptCopies": "{{names}} 在 Agent 目录里的副本被改过，保留旧版本没有覆盖。要换成新版本，先从该 Agent 移除这个 Skill，再重新部署。",
     "keptCopiesOnDelete": "Agent 目录里被改过的副本已保留：{{paths}}",
-    "batchHeldBack": "有 {{count}} 个 skill 未更新——更新会删除文件（{{names}}）。逐个更新可以看到具体是哪些。",
+    "updatesOnly": "有更新（{{count}}）",
+    "heldBack": {
+      "title": "有 {{count}} 个 Skill 没有更新",
+      "notice": "有 {{count}} 个 Skill 的更新需要你确认",
+      "description": "更新会删除或覆盖其中的文件，所以都没动。点「更新…」看具体是哪些文件，再决定要不要更新。",
+      "update": "更新…"
+    },
     "batchSyncAgents": "同步到 Agent ({{count}})",
     "batchSynced": "已同步 {{count}} 项到 Agent",
     "batchSyncFailed": "{{count}} 项同步失败",
@@ -646,6 +655,8 @@
     "projectSkillsPathValue": "项目路径：{{path}}",
     "projectSkillsPathDefault": "项目路径：{{path}}（默认）",
     "projectSkillsPathEmpty": "项目路径：未设置",
+    "alsoReads": "也会读取 {{paths}}",
+    "readBy": "被 {{agents}} 读取",
     "projectAgentSupported": "支持项目工作区",
     "pathSaved": "Agent 路径已更新",
     "pathReset": "Agent 路径已恢复默认",
@@ -863,6 +874,7 @@
     "skills": "Skills 列表",
     "success": "操作成功",
     "cancel": "取消",
+    "close": "关闭",
     "confirm": "确认",
     "delete": "删除",
     "rename": "重命名",
@@ -1180,7 +1192,16 @@
       "deleteLocalSelected": "永久删除 {{count}} 个",
       "deleteLocalBatchConfirm": "永久删除 {{agent}} 里的 {{count}} 个本地 Skill？这些 Skill 只存在于该 Agent 目录，删除后无法恢复。",
       "deletedLocalBatch": "已删除 {{count}} 个本地 Skill",
-      "deleteLocalBatchFailed": "{{count}} 个本地 Skill 删除失败"
+      "deleteLocalBatchFailed": "{{count}} 个本地 Skill 删除失败",
+      "sourceLabel": "来源",
+      "sourceAll": "全部",
+      "sourceOwn": "自有",
+      "externalDirTooltip": "{{agent}} 也会读取这个目录",
+      "externalDirOwnerTooltip": "{{agent}} 也会读取这个目录（{{owner}} 的目录），点击打开",
+      "externalBadge": "外部 · {{folder}}",
+      "externalBadgeTooltip": "来自 {{path}}，在这里只读",
+      "readOnly": "只读",
+      "readOnlyOpen": "只读 · 点击打开 {{owner}}"
     }
   },
   "errorBoundary": {

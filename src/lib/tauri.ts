@@ -16,6 +16,8 @@ export interface ToolInfo {
   has_project_path_override: boolean;
   category: ToolCategory;
   icon: string | null;
+  /** Folders the agent reads besides `skills_dir`, e.g. `~/.agents/skills`. */
+  also_reads: string[];
   /** Other installed agents that read `skills_dir`. */
   read_by: string[];
 }
@@ -190,6 +192,8 @@ export interface ProjectSkill {
   in_center: boolean;
   sync_status: "project_only" | "in_sync" | "project_newer" | "center_newer" | "diverged";
   center_skill_id: string | null;
+  /** Set when the skill comes from a folder the agent also reads (#696). Read-only. */
+  shared_from?: string | null;
 }
 
 export interface ProjectSkillDocument {
@@ -380,6 +384,11 @@ export interface UpdateSkillResult {
 
 export interface PendingRemoval {
   path: string;
+  /**
+   * `"removed"`: the new version does not have it. `"overwritten"`: the user
+   * changed it, and the new version writes over the change.
+   */
+  kind: "removed" | "overwritten";
 }
 
 /** `approvedRemovals` carries back `removal_approval` from a declined call. */
@@ -393,8 +402,8 @@ export interface BatchUpdateSkillsResult {
   source_gone: string[];
   refreshed: number;
   unchanged: number;
-  /** Skills left alone because updating would have removed files. */
-  held_back: string[];
+  /** Skills left alone because updating would have removed or overwritten files. */
+  held_back_ids: string[];
   /** Updated skills with an edited agent copy left on the old version. */
   kept_copies: string[];
   failed: string[];
@@ -904,8 +913,9 @@ export const slugifySkillNames = (names: string[]) =>
 
 // ── Agent Local Workspace ──
 
-export const getGlobalLocalSkills = (agent: string) =>
-  invoke<ProjectSkill[]>("get_global_local_skills", { agent });
+/** `ownOnly` leaves out the folders the agent also reads. */
+export const getGlobalLocalSkills = (agent: string, ownOnly = false) =>
+  invoke<ProjectSkill[]>("get_global_local_skills", { agent, ownOnly });
 
 export const getGlobalLocalSkillDocument = (agent: string, skillRelativePath: string) =>
   invoke<ProjectSkillDocument>("get_global_local_skill_document", { agent, skillRelativePath });
