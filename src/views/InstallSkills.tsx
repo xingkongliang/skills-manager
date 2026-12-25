@@ -489,6 +489,7 @@ export function InstallSkills() {
     installAllCancelled.current = false;
     const toastId = toast.loading(t("install.toast.cloning"));
     let unlisten: (() => void) | null = null;
+    let checkout: string | null = null;
 
     try {
       unlisten = await listen<{ skill_id: string; detail?: string }>("install-progress", (event) => {
@@ -496,10 +497,10 @@ export function InstallSkills() {
         if (event.payload.skill_id !== url || !detail) return;
         toast.loading(`${t("install.toast.cloning")}\n${detail}`, { id: toastId });
       });
-      const preview = await api.previewGitInstall(url);
       // The backend only notices a cancel while it is downloading.
-      if (installAllCancelled.current) {
-        await api.cancelGitPreview(preview.temp_dir);
+      const preview = installAllCancelled.current ? null : await api.previewGitInstall(url);
+      checkout = preview?.temp_dir ?? null;
+      if (!preview || installAllCancelled.current) {
         toast.info(t("install.toast.cancelled"), { id: toastId });
         return;
       }
@@ -507,10 +508,9 @@ export function InstallSkills() {
       // Asked for again: the library may have changed during the download.
       const library = await api.getManagedSkills();
       const items = missingItems(preview.skills, library, source);
-      if (items.length === 0) {
-        await api.cancelGitPreview(preview.temp_dir);
-      } else {
+      if (items.length > 0) {
         toast.loading(t("install.toast.installingAll", { count: items.length }), { id: toastId });
+        checkout = null; // Installing removes it.
         try {
           await api.confirmGitInstall(url, preview.temp_dir, items);
         } finally {
@@ -536,6 +536,7 @@ export function InstallSkills() {
         toast.error(getErrorMessage(error, t("common.error")), { id: toastId });
       }
     } finally {
+      if (checkout) api.cancelGitPreview(checkout).catch(() => {});
       setInstalling(null);
       setInstallAllCopying(false);
       unlisten?.();
@@ -558,7 +559,7 @@ export function InstallSkills() {
 
   /** `only`: tick just these directories, or for a known repository what is not installed yet. */
   const previewRepo = async (url: string, only?: string[] | InstalledRepo) => {
-    if (!url) return;
+    if (!url || installing !== null) return;
     setGitLoading(true);
     setGitCancelKey(url);
 

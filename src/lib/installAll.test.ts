@@ -29,7 +29,7 @@ describe("missingItems", () => {
 
   it("does not take the folder of another source's skill", () => {
     const other = skill({ source_type: "local", source_ref: "/tmp/a", source_ref_resolved: null, central_path: "C:\\library\\A" });
-    expect(missingItems([preview("a"), preview("b")], [other], "o/r").map((item) => item.name)).toEqual(["a-2", "b"]);
+    expect(missingItems([preview("x", " a "), preview("b")], [other], "o/r").map((item) => item.name)).toEqual(["a-2", "b"]);
   });
 });
 
