@@ -1036,6 +1036,32 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             recursive_scan: false,
             project_relative_skills_dir: None,
         },
+        ToolAdapter {
+            // Freebuff CLI (`npm install -g freebuff`) loads skills from both
+            // the shared `.agents/skills` root and the Claude-compatible
+            // `.claude/skills` root, globally (`~/.agents/skills`,
+            // `~/.claude/skills`) and per project (`<repo>/.agents/skills`,
+            // `<repo>/.claude/skills`). `.agents/skills` wins on a name clash
+            // and is the cross-agent standard, so that is the deploy target
+            // for both levels; `.claude/skills` is Claude Code's private root
+            // and is not scanned here. See Freebuff's `sdk/src/skills/load-skills.ts`.
+            //
+            // Detection keys off the CLI config dir
+            // (`~/.config/manicode`, or `FREEBUFF_CONFIG_DIR`), which the CLI
+            // resolves from the home directory on every platform — no
+            // `%APPDATA%` branch. See Freebuff's `cli/src/utils/config-dir.ts`.
+            key: "freebuff".into(),
+            display_name: "Freebuff".into(),
+            relative_skills_dir: ".agents/skills".into(),
+            relative_detect_dir: ".config/manicode".into(),
+            additional_detect_dirs: vec![],
+            additional_scan_dirs: vec![],
+            override_skills_dir: None,
+            category: ToolCategory::Coding,
+            is_custom: false,
+            recursive_scan: false,
+            project_relative_skills_dir: None,
+        },
     ]
 }
 
@@ -1303,6 +1329,25 @@ mod tests {
         assert!(adapter
             .additional_scan_dirs
             .contains(&".agents/skills".to_string()));
+        assert_eq!(adapter.category, ToolCategory::Coding);
+        assert!(!adapter.is_custom);
+    }
+
+    #[test]
+    fn freebuff_uses_the_shared_agents_skills_root() {
+        let adapter = default_tool_adapters()
+            .into_iter()
+            .find(|adapter| adapter.key == "freebuff")
+            .expect("freebuff adapter should exist");
+
+        assert_eq!(adapter.display_name, "Freebuff");
+        // Freebuff CLI reads `~/.agents/skills` and `<repo>/.agents/skills`.
+        assert_eq!(adapter.relative_skills_dir, ".agents/skills");
+        assert_eq!(adapter.project_relative_skills_dir(), ".agents/skills");
+        assert_eq!(adapter.relative_detect_dir, ".config/manicode");
+        assert!(!adapter.recursive_scan);
+        // `.claude/skills` is Claude Code's own root, not scanned here.
+        assert!(adapter.additional_scan_dirs.is_empty());
         assert_eq!(adapter.category, ToolCategory::Coding);
         assert!(!adapter.is_custom);
     }
