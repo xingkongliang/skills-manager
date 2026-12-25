@@ -61,9 +61,11 @@
   },
   "commandPalette": {
     "title": "命令面板",
-    "placeholder": "跳转到技能、Preset、项目或操作…",
+    "open": "搜索和跳转",
+    "placeholder": "跳转到 Skill、Agent、Preset、项目或操作…",
     "empty": "没有匹配项，换个关键词试试。",
     "skills": "技能",
+    "agents": "Agent",
     "presets": "Preset",
     "projects": "项目",
     "actions": "操作",

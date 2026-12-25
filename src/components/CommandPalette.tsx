@@ -9,13 +9,18 @@ import {
   FolderOpen,
   Folder,
   ArrowRight,
+  Globe,
+  CloudUpload,
 } from "lucide-react";
+import { AgentIcon } from "./AgentIcon";
 import { useApp } from "../context/AppContext";
+import type { ManagedSkill } from "../lib/tauri";
 import { getPresetIconOption } from "../lib/presetIcons";
 import { normalizeSkillSearch, skillSearchMatches } from "../lib/skillSearch";
+import { MOD_KEY } from "../lib/platform";
 import { cn } from "../utils";
 
-type ItemKind = "skill" | "preset" | "project" | "action";
+type ItemKind = "skill" | "agent" | "preset" | "project" | "action";
 
 interface PaletteItem {
   id: string;
@@ -27,28 +32,33 @@ interface PaletteItem {
   run: () => void;
 }
 
-export function CommandPalette() {
+interface Props {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}
+
+export function CommandPalette({ open, onOpenChange }: Props) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const {
     managedSkills,
+    tools,
     presets,
     projects,
     openSkillDetailById,
     closeSkillDetail,
   } = useApp();
 
-  const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
   const close = useCallback(() => {
-    setOpen(false);
+    onOpenChange(false);
     setQuery("");
     setActiveIndex(0);
-  }, []);
+  }, [onOpenChange]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -62,7 +72,8 @@ export function CommandPalette() {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         if (typing && !open) return;
         e.preventDefault();
-        setOpen((prev) => !prev);
+        if (open) close();
+        else onOpenChange(true);
       } else if (e.key === "Escape" && open) {
         e.preventDefault();
         close();
@@ -70,7 +81,7 @@ export function CommandPalette() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, close]);
+  }, [open, close, onOpenChange]);
 
   useEffect(() => {
     if (open) {
@@ -83,8 +94,11 @@ export function CommandPalette() {
     const q = query.trim().toLowerCase();
     const skillQuery = normalizeSkillSearch(query);
 
+    const nameMatches = (s: ManagedSkill) => skillSearchMatches(skillQuery, [s.name]);
     const skillItems: PaletteItem[] = managedSkills
       .filter((s) => skillSearchMatches(skillQuery, [s.name, s.description]))
+      // A word that many descriptions share must not crowd out the name.
+      .sort((a, b) => Number(nameMatches(b)) - Number(nameMatches(a)))
       .slice(0, 8)
       .map((s) => ({
         id: `skill:${s.id}`,
@@ -95,6 +109,25 @@ export function CommandPalette() {
         run: () => {
           navigate("/my-skills");
           openSkillDetailById(s.id);
+        },
+      }));
+
+    const agentItems: PaletteItem[] = tools
+      .filter(
+        (tool) =>
+          tool.installed &&
+          tool.enabled &&
+          (!q || tool.display_name.toLowerCase().includes(q) || tool.key.includes(q)),
+      )
+      .slice(0, 8)
+      .map((tool) => ({
+        id: `agent:${tool.key}`,
+        kind: "agent",
+        label: tool.display_name,
+        icon: <AgentIcon agentKey={tool.key} displayName={tool.display_name} className="h-5 w-5" />,
+        run: () => {
+          closeSkillDetail();
+          navigate(`/global-workspace/${tool.key}`);
         },
       }));
 
@@ -143,6 +176,13 @@ export function CommandPalette() {
         run: () => navigate("/my-skills"),
       },
       {
+        id: "action:all-agents",
+        kind: "action",
+        label: t("globalWorkspace.allAgents"),
+        icon: <Globe className="h-3.5 w-3.5" />,
+        run: () => navigate("/global-workspace"),
+      },
+      {
         id: "action:install",
         kind: "action",
         label: t("sidebar.installSkills"),
@@ -157,20 +197,28 @@ export function CommandPalette() {
         run: () => navigate("/install?tab=local"),
       },
       {
+        id: "action:backup",
+        kind: "action",
+        label: t("sidebar.backup"),
+        icon: <CloudUpload className="h-3.5 w-3.5" />,
+        run: () => navigate("/backup"),
+      },
+      {
         id: "action:settings",
         kind: "action",
         label: t("sidebar.settings"),
         icon: <SettingsIcon className="h-3.5 w-3.5" />,
-        shortcut: "⌘,",
+        shortcut: `${MOD_KEY},`,
         run: () => navigate("/settings"),
       },
     ];
     const actions = actionDefs.filter((a) => !q || a.label.toLowerCase().includes(q));
 
-    return [...skillItems, ...presetItems, ...projectItems, ...actions];
+    return [...agentItems, ...skillItems, ...presetItems, ...projectItems, ...actions];
   }, [
     query,
     managedSkills,
+    tools,
     presets,
     projects,
     openSkillDetailById,
@@ -195,6 +243,7 @@ export function CommandPalette() {
   if (!open) return null;
 
   const groups: { kind: ItemKind; label: string }[] = [
+    { kind: "agent", label: t("commandPalette.agents") },
     { kind: "skill", label: t("commandPalette.skills") },
     { kind: "preset", label: t("commandPalette.presets") },
     { kind: "project", label: t("commandPalette.projects") },
@@ -338,7 +387,7 @@ export function CommandPalette() {
           </span>
           <span className="ml-auto flex items-center gap-1">
             <kbd className="rounded-md border border-border-subtle bg-surface px-1 font-mono text-[11px]">
-              ⌘K
+              {MOD_KEY}K
             </kbd>
             {t("commandPalette.hints.toggle")}
           </span>

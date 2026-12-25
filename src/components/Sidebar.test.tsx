@@ -38,32 +38,32 @@ const heading = (node: HTMLElement, label: string) =>
   [...node.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")].find((b) => b.textContent === label)!;
 
 it("lists presets before projects, which keep growing", () => {
-  const text = mount(<Sidebar />).textContent!;
+  const text = mount(<Sidebar onSearch={() => {}} />).textContent!;
   expect(text.indexOf("Frontend")).toBeGreaterThan(-1);
   expect(text.indexOf("Frontend")).toBeLessThan(text.indexOf("acme"));
 });
 
 it("remembers which groups are folded", () => {
-  let node = mount(<Sidebar />);
+  let node = mount(<Sidebar onSearch={() => {}} />);
   act(() => heading(node, "sidebar.projects").click());
   expect(node.textContent).not.toContain("acme");
   cleanup();
 
-  node = mount(<Sidebar />);
+  node = mount(<Sidebar onSearch={() => {}} />);
   expect(node.textContent).not.toContain("acme");
   expect(node.textContent).toContain("Frontend");
   act(() => heading(node, "sidebar.projects").click());
   cleanup();
-  expect(mount(<Sidebar />).textContent).toContain("acme");
+  expect(mount(<Sidebar onSearch={() => {}} />).textContent).toContain("acme");
 });
 
 it("unfolds everything when the stored value is unreadable", () => {
   localStorage.setItem("skills-manager.sidebarCollapsed", "{");
-  expect(mount(<Sidebar />).textContent).toContain("acme");
+  expect(mount(<Sidebar onSearch={() => {}} />).textContent).toContain("acme");
 });
 
 it("adds to a group from its heading, folded or not", () => {
-  const node = mount(<Sidebar />);
+  const node = mount(<Sidebar onSearch={() => {}} />);
   act(() => heading(node, "sidebar.presets").click());
   act(() => node.querySelector<HTMLButtonElement>('[aria-label="sidebar.newPreset"]')!.click());
   expect(node.textContent).toContain("create preset");
@@ -72,7 +72,14 @@ it("adds to a group from its heading, folded or not", () => {
 });
 
 it("spells out how to add the first one while a group is empty", () => {
-  expect(mount(<Sidebar />).textContent).not.toContain("sidebar.newPreset");
+  expect(mount(<Sidebar onSearch={() => {}} />).textContent).not.toContain("sidebar.newPreset");
   app.presets = [];
-  expect(mount(<Sidebar />).textContent).toContain("sidebar.newPreset");
+  expect(mount(<Sidebar onSearch={() => {}} />).textContent).toContain("sidebar.newPreset");
+});
+
+it("opens search from the title", () => {
+  const onSearch = vi.fn();
+  const node = mount(<Sidebar onSearch={onSearch} />);
+  act(() => node.querySelector<HTMLButtonElement>('[aria-label="commandPalette.open"]')!.click());
+  expect(onSearch).toHaveBeenCalledOnce();
 });
