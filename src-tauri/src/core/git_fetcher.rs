@@ -1572,6 +1572,60 @@ fn normalize_url(url: &str) -> (String, Option<String>, Option<String>) {
     (trimmed.to_string(), None, None)
 }
 
+/// Every id [`find_skill_dir`] would find in the repository at `url`.
+///
+/// Fetches the file list and the `SKILL.md` files only: this runs when a source
+/// is merely looked at, and a whole checkout can take minutes.
+pub fn list_skill_ids(url: &str, proxy_url: Option<&str>) -> Result<Vec<String>> {
+    let dir = std::env::temp_dir().join(format!("{CLONE_TEMP_PREFIX}{}", uuid::Uuid::new_v4()));
+    let ids = (|| {
+        sparse_clone_into(&dir, url, None, None, proxy_url, &None)?;
+        let scope = [&["sparse-checkout", "set", "--no-cone"], skill_metadata::SKILL_DIR_MARKERS].concat();
+        run_git_watched_at(&dir, &scope, proxy_url, None, &None)?;
+        run_git_watched_at(&dir, &["checkout"], proxy_url, None, &None)?;
+        let mut ids = skill_ids_in(&dir);
+        ids.extend(linked_names(&dir)?);
+        Ok(ids)
+    })();
+    cleanup_temp(&dir);
+    ids
+}
+
+/// The ids [`find_skill_dir`] matches: a skill's directory, or its `SKILL.md`
+/// name. Keep the two in step.
+fn skill_ids_in(repo_dir: &Path) -> Vec<String> {
+    walkdir::WalkDir::new(repo_dir)
+        .max_depth(6)
+        .into_iter()
+        .flatten()
+        .filter(|entry| skill_metadata::is_valid_skill_dir(entry.path()))
+        .flat_map(|entry| {
+            let directory = entry.file_name().to_string_lossy().into_owned();
+            [Some(directory), skill_metadata::parse_skill_md(entry.path()).name]
+        })
+        .flatten()
+        .collect()
+}
+
+/// Every name on the path of a symlink. A link may lead to a skill, but the
+/// narrow checkout does not hold it, so its names count as present.
+fn linked_names(repo_dir: &Path) -> Result<Vec<String>> {
+    let output = git_command()
+        .arg("-C")
+        .arg(repo_dir)
+        .args(["ls-tree", "-r", "-z", "HEAD"])
+        .output()?;
+    if !output.status.success() {
+        bail!("Failed to list the repository's files");
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .split('\0')
+        .filter(|entry| entry.starts_with("120000 "))
+        .filter_map(|entry| entry.split_once('\t'))
+        .flat_map(|(_, path)| path.split('/').map(str::to_string))
+        .collect())
+}
+
 pub fn find_skill_dir(repo_dir: &Path, skill_id: Option<&str>) -> Result<PathBuf> {
     // If skill_id provided, look for it specifically. Each branch must validate
     // that the resolved dir actually contains a SKILL.md — otherwise it returns
@@ -2011,6 +2065,37 @@ mod tests {
     }
 
     // ── find_skill_dir ──
+
+    #[test]
+    fn list_skill_ids_names_what_find_skill_dir_finds() {
+        let tmp = tempdir().unwrap();
+        let repo = Repository::init(tmp.path()).unwrap();
+        repo.config().unwrap().set_bool("uploadpack.allowFilter", true).unwrap();
+        for (dir, name) in [("skills/a", "a"), (".claude/skills/b", "b-name")] {
+            fs::create_dir_all(tmp.path().join(dir)).unwrap();
+            fs::write(tmp.path().join(dir).join("SKILL.md"), format!("---\nname: {name}\n---")).unwrap();
+        }
+        fs::create_dir_all(tmp.path().join("skills/empty")).unwrap();
+        fs::write(tmp.path().join("skills/empty/README.md"), "").unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_all(["*"], git2::IndexAddOption::DEFAULT, None).unwrap();
+        // Written to the index only: Windows may not allow creating a link.
+        let mut link = index.get_path(Path::new("skills/a/SKILL.md"), 0).unwrap();
+        link.id = repo.blob(b"../.claude/skills/b").unwrap();
+        link.mode = 0o120000;
+        link.path = b"skills/linked".to_vec();
+        index.add(&link).unwrap();
+        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+        let author = git2::Signature::now("t", "t@t").unwrap();
+        repo.commit(Some("HEAD"), &author, &author, "init", &tree, &[]).unwrap();
+
+        let path = tmp.path().display().to_string().replace('\\', "/");
+        let ids = list_skill_ids(&format!("file:///{}", path.trim_start_matches('/')), None).unwrap();
+        for id in ["a", "b", "b-name", "empty", "gone"] {
+            assert_eq!(ids.iter().any(|i| i == id), find_skill_dir(tmp.path(), Some(id)).is_ok(), "{id}");
+        }
+        assert!(ids.iter().any(|id| id == "linked"));
+    }
 
     #[test]
     fn find_skill_dir_root_with_skill_md() {

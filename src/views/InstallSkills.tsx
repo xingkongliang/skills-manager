@@ -28,6 +28,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { cn } from "../utils";
 import { useApp } from "../context/AppContext";
+import { useSessionState } from "../hooks/useSessionState";
 import * as api from "../lib/tauri";
 import type { ScanResult, SkillsShSkill, BatchImportResult, GitPreviewResult } from "../lib/tauri";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -64,6 +65,9 @@ export function InstallSkills() {
   const [marketQuery, setMarketQuery] = useState("");
   const [marketSourceFilter, setMarketSourceFilter] = useState("all");
   const [marketSkills, setMarketSkills] = useState<SkillsShSkill[]>([]);
+  /** Lower-case ids each opened source still holds; skills.sh also lists removed ones. */
+  const [sourceSkillIds, setSourceSkillIds] = useSessionState<Record<string, string[]>>("install:source-skill-ids", {});
+  const checkingSources = useRef(new Set<string>());
   const [marketPage, setMarketPage] = useState(1);
   const [marketSearchLimit, setMarketSearchLimit] = useState(MARKET_SEARCH_STEP);
   const [marketLoading, setMarketLoading] = useState(false);
@@ -715,15 +719,28 @@ export function InstallSkills() {
     return () => observer.disconnect();
   }, [computeVisibleCount]);
 
+  useEffect(() => {
+    const source = marketSourceFilter;
+    // A website's source has no repository.
+    if (!source.includes("/") || sourceSkillIds[source] || checkingSources.current.has(source)) return;
+    checkingSources.current.add(source);
+    api.listSourceSkillIds(source)
+      .then((ids) => setSourceSkillIds((prev) => ({ ...prev, [source]: ids.map((id) => id.toLowerCase()) })))
+      .catch((error) => console.warn(`checking ${source} failed:`, error))
+      .finally(() => checkingSources.current.delete(source));
+  }, [marketSourceFilter, sourceSkillIds, setSourceSkillIds]);
+
   const filteredMarketSkills = useMemo(() => {
-    const filtered = marketSourceFilter === "all"
-      ? marketSkills
-      : marketSkills.filter((skill) => skill.source === marketSourceFilter);
+    const filtered = marketSkills.filter((skill) =>
+      (marketSourceFilter === "all" || skill.source === marketSourceFilter) &&
+      (installedBySourceRef.has(`${skill.source}/${skill.skill_id}`) ||
+        sourceSkillIds[skill.source]?.includes(skill.skill_id.toLowerCase()) !== false)
+    );
     if (debouncedMarketQuery.trim().length > 0) {
       return [...filtered].sort((a, b) => b.installs - a.installs);
     }
     return filtered;
-  }, [marketSkills, marketSourceFilter, debouncedMarketQuery]);
+  }, [marketSkills, marketSourceFilter, debouncedMarketQuery, installedBySourceRef, sourceSkillIds]);
 
   const totalMarketPages = Math.max(1, Math.ceil(filteredMarketSkills.length / MARKET_PAGE_SIZE));
   const currentMarketPage = Math.min(marketPage, totalMarketPages);
