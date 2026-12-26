@@ -228,8 +228,14 @@ pub(crate) fn run_round_blocking(store: &SkillStore) -> Outcome {
     // `ls-remote` batch checks in `commands/skills.rs` Phase A already keep
     // "check all" off the shared lock, so the status read below sees the
     // true remote state.
+    let mut fetch_auth_error = None;
     if let Err(e) = git_backup::fetch_remote(&skills_dir) {
-        log::debug!("auto backup: fetch failed (continuing offline): {e:#}");
+        let message = format!("{e:#}");
+        if git_backup::is_auth_error_message(&message) {
+            fetch_auth_error = Some(message);
+        } else {
+            log::debug!("auto backup: fetch failed (continuing offline): {message}");
+        }
     }
     let status = match git_backup::get_status(&skills_dir) {
         Ok(status) => status,
@@ -307,6 +313,9 @@ pub(crate) fn run_round_blocking(store: &SkillStore) -> Outcome {
     };
     let needs_push = committed || status.ahead > 0 || status.upstream_health == "no_upstream";
     if !needs_push {
+        if let Some(msg) = fetch_auth_error {
+            return Outcome::Failed(msg);
+        }
         return Outcome::UpToDate;
     }
     match git_backup::push_unlocked(&skills_dir) {
@@ -461,6 +470,24 @@ mod tests {
             store,
             skills_dir,
             remote,
+        }
+    }
+
+    #[test]
+    fn failed_auth_on_a_clean_repo_does_not_clear_the_reconnect_error() {
+        let env = test_env();
+        assert_eq!(run_round_blocking(&env.store), Outcome::BackedUp);
+        // Simulate an offline fetch and a rejected login against the same local remote.
+        let set_failure = |message: &str| {
+            let upload = format!("echo '{message}' >&2; exit 1; #");
+            git(&env.skills_dir, &["config", "remote.origin.uploadpack", &upload]);
+        };
+        set_failure("Could not resolve host");
+        assert_eq!(run_round_blocking(&env.store), Outcome::UpToDate);
+        set_failure("unable to get password from user");
+        match run_round_blocking(&env.store) {
+            Outcome::Failed(msg) => assert!(msg.contains("Authentication failed")),
+            other => panic!("expected an authentication failure, got {other:?}"),
         }
     }
 

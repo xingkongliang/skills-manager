@@ -1,12 +1,12 @@
 use anyhow::{Context, Result};
 use chrono::Utc;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::git2_engine;
-use super::git_command::git_command;
+use super::git_command::{git_command, git_command_with_env};
 use super::git_credentials;
+use super::git_fetcher::run_git_output_bounded;
 use super::merge::protocol;
 use super::repo_lock::RepoLock;
 
@@ -149,7 +149,7 @@ pub fn configure_device_identity(skills_dir: &Path, device_name: &str) -> Result
 }
 
 /// Fetch from the remote without modifying the working tree.
-/// This is best-effort so status refresh still works while offline.
+/// Stay offline on network failure, but surface authentication errors for reconnect.
 pub fn fetch_remote(skills_dir: &Path) -> Result<()> {
     if !skills_dir.join(".git").exists() {
         return Ok(());
@@ -160,14 +160,22 @@ pub fn fetch_remote(skills_dir: &Path) -> Result<()> {
 
     let branch = run_git(skills_dir, &["rev-parse", "--abbrev-ref", "HEAD"])
         .unwrap_or_else(|_| "main".to_string());
-    if let Some(url) = raw_remote_url(skills_dir).filter(|u| git2_engine::applies_to(u)) {
-        if let Err(e) = git2_engine::fetch(skills_dir, Some(&branch), &url) {
-            log::warn!("git fetch (git2, best-effort): {e:#}");
+    let remote = raw_remote_url(skills_dir).filter(|u| git2_engine::applies_to(u));
+    let result = if let Some(url) = remote {
+        git2_engine::fetch(skills_dir, Some(&branch), &url)
+    } else {
+        let env = remote_credential_env(skills_dir);
+        run_git_env(skills_dir, &["fetch", "--quiet", "origin", &branch], &env).map(|_| ())
+    };
+    if let Err(e) = result {
+        if is_auth_error_message(&format!("{e:#}")) {
+            anyhow::bail!("git fetch failed: Authentication failed");
         }
-        return Ok(());
+        log::debug!(
+            "git fetch failed (continuing offline): {}",
+            git_error_detail(&format!("{e:#}"))
+        );
     }
-    let env = remote_credential_env(skills_dir);
-    let _ = run_git_env(skills_dir, &["fetch", "--quiet", "origin", &branch], &env);
     Ok(())
 }
 
@@ -409,18 +417,12 @@ pub fn remote_has_heads(url: &str) -> Result<bool> {
         return Ok(refs.iter().any(|r| r.starts_with("refs/heads/")));
     }
     let env = git_credentials::credential_env_for_url(url);
-    let output = git_command()
-        .args(["ls-remote", "--heads"])
-        .arg(url)
-        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .output()
-        .context("Failed to run git command")?;
+    let mut cmd = git_command_with_env(&env);
+    cmd.args(["ls-remote", "--heads"]).arg(url);
+    let output = run_git_output_bounded(cmd, NETWORK_TIMEOUT, "ls-remote")?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!(
-            "git ls-remote failed: {}",
-            redact_urls_in_text(stderr.trim())
-        );
+        anyhow::bail!("git ls-remote failed: {}", git_error_detail(stderr.trim()));
     }
     Ok(!String::from_utf8_lossy(&output.stdout).trim().is_empty())
 }
@@ -1081,15 +1083,12 @@ pub(crate) fn clone_into_unlocked(
         git2_engine::clone(url, skills_dir)
     } else {
         let env = git_credentials::credential_env_for_url(url);
-        let output = git_command()
-            .args(["-c", "init.defaultRefFormat=files", "clone"])
+        let mut cmd = git_command_with_env(&env);
+        cmd.args(["-c", "init.defaultRefFormat=files", "clone"])
             .env_remove("GIT_DEFAULT_REF_FORMAT")
             .arg(url)
-            .arg(skills_dir)
-            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped())
-            .output();
+            .arg(skills_dir);
+        let output = run_git_output_bounded(cmd, NETWORK_TIMEOUT, "clone");
         match output {
             Ok(o) if o.status.success() => Ok(()),
             Ok(o) => {
@@ -1098,13 +1097,10 @@ pub(crate) fn clone_into_unlocked(
                 if detail.is_empty() {
                     Err(anyhow::anyhow!("git clone failed with exit code {}", o.status))
                 } else {
-                    Err(anyhow::anyhow!(
-                        "git clone failed: {}",
-                        redact_urls_in_text(detail)
-                    ))
+                    Err(anyhow::anyhow!("git clone failed: {}", git_error_detail(detail)))
                 }
             }
-            Err(e) => Err(anyhow::Error::new(e).context("Failed to spawn git clone")),
+            Err(e) => Err(e.context("Failed to run git clone")),
         }
     };
 
@@ -1811,11 +1807,10 @@ fn run_git_env(dir: &Path, args: &[&str], envs: &[(String, String)]) -> Result<S
     if is_network_command(args) {
         return run_git_env_killable(dir, args, envs);
     }
-    let output = git_command()
+    let output = git_command_with_env(envs)
         .arg("-C")
         .arg(dir)
         .args(args)
-        .envs(envs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .output()
         .context("Failed to run git command")?;
     check_git_output(&output)
@@ -1862,73 +1857,20 @@ fn run_git_env_killable_with_timeout(
     envs: &[(String, String)],
     timeout: Duration,
 ) -> Result<String> {
-    use std::process::Stdio;
-
     // Never inject SSH configuration (reviewer point 1) and never gate
     // low-speed flags on the URL text (reviewer point 2): every backup call
     // addresses `origin`, so sniffing args for `://` only ever matched the
     // test.
-    let mut cmd = git_command();
+    let mut cmd = git_command_with_env(envs);
     cmd.arg("-C").arg(dir);
     for arg in network_runner_global_args() {
         cmd.arg(arg);
     }
     let extra_envs = network_runner_extra_envs();
-    let mut child = cmd
-        .args(args)
-        .envs(envs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .envs(extra_envs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        // Never let a remote ask for input: without this a credential or
-        // host-key prompt blocks reads on stdin forever, past any timeout.
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("Failed to run git command")?;
-
-    // Drain both pipes on threads so the child never blocks on a full pipe.
-    let (_stderr_rx, stderr_thread) =
-        super::git_fetcher::spawn_stderr_collector(child.stderr.take(), false);
-    let child_stdout = child.stdout.take();
-    let stdout_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut stdout) = child_stdout {
-            let _ = stdout.read_to_end(&mut buf);
-        }
-        buf
-    });
-
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                anyhow::bail!("Failed to wait for git: {e:#}");
-            }
-            Ok(Some(status)) => {
-                let output = std::process::Output {
-                    status,
-                    stdout: stdout_thread.join().unwrap_or_default(),
-                    stderr: stderr_thread.join().unwrap_or_default().into_bytes(),
-                };
-                return check_git_output(&output);
-            }
-            Ok(None) => {
-                if Instant::now() > deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    anyhow::bail!(
-                        "git {} timed out after {}s",
-                        args.first().unwrap_or(&"?"),
-                        timeout.as_secs()
-                    );
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-        }
-    }
+    cmd.args(args)
+        .envs(extra_envs.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    let output = run_git_output_bounded(cmd, timeout, args.first().copied().unwrap_or("?"))?;
+    check_git_output(&output)
 }
 
 fn check_git_output(output: &std::process::Output) -> Result<String> {
@@ -1952,8 +1894,36 @@ fn check_git_output(output: &std::process::Output) -> Result<String> {
         } else {
             filtered.trim()
         };
-        anyhow::bail!("git command failed: {}", redact_urls_in_text(msg))
+        anyhow::bail!("git command failed: {}", git_error_detail(msg))
     }
+}
+
+pub(crate) fn is_auth_error_message(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    [
+        "unable to get password from user",
+        "could not read username",
+        "could not read password",
+        "cannot prompt because user interactivity has been disabled",
+        "authentication failed",
+        "permission denied (publickey",
+        "the requested url returned error: 401",
+        "the requested url returned error: 403",
+    ]
+    .iter()
+    .any(|marker| lower.contains(*marker))
+}
+
+pub(crate) fn git_error_detail(stderr: &str) -> String {
+    // Preserve our own user-facing sign-in guidance from `install_git2_credentials`.
+    if stderr.contains("Sign in to that host with git") {
+        return redact_urls_in_text(stderr);
+    }
+    // Preserve the reconnect marker for both UI consumers and discard helper diagnostics.
+    if is_auth_error_message(stderr) {
+        return "Authentication failed: no credentials available".to_owned();
+    }
+    redact_urls_in_text(stderr)
 }
 
 fn run_git_checked(dir: &Path, args: &[&str]) -> Result<()> {
@@ -2460,6 +2430,40 @@ mod tests {
     fn parse_restored_tag_non_snapshot_tag() {
         let msg = "restore: switch skills library to v1.0.0";
         assert_eq!(parse_restored_from_tag_message(msg), None);
+    }
+
+    #[test]
+    fn noninteractive_auth_errors_keep_reconnect_without_helper_output() {
+        for marker in [
+            "unable to get password from user",
+            "could not read Username",
+            "could not read Password",
+            "Cannot prompt because user interactivity has been disabled",
+            "Authentication failed",
+            "Permission denied (publickey)",
+            "Permission denied (publickey,password).",
+            "The requested URL returned error: 401",
+            "The requested URL returned error: 403",
+        ] {
+            let error = format!("helper diagnostic\r\nfatal: {marker}");
+            assert!(is_auth_error_message(&error));
+            let detail = git_error_detail(&error);
+            assert!(detail.contains("Authentication failed"));
+            assert!(!detail.contains("helper diagnostic"));
+        }
+        let guidance = "Authentication failed: no credentials available for github.com. Sign in to that host with git (for example `gh auth setup-git` for GitHub), then check for updates again.";
+        assert_eq!(git_error_detail(guidance), guidance);
+        for failure in [
+            "Could not resolve host",
+            "TLS handshake failed",
+            "Connection refused",
+            "timed out",
+        ] {
+            let detail = git_error_detail(&format!("{failure} https://user:fixture@host.invalid/r"));
+            assert!(!is_auth_error_message(&detail));
+            assert!(detail.contains(failure));
+            assert!(!detail.contains("fixture"));
+        }
     }
 
     #[test]

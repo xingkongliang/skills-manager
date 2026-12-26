@@ -2628,7 +2628,7 @@ pub fn update_git_skill_internal(
         proxy_url,
     )
     .map_err(|e| {
-        let message = e.to_string();
+        let message = crate::core::git_backup::git_error_detail(&e.to_string());
         let _ = store.update_skill_check_state(
             skill_id,
             skill.remote_revision.as_deref(),
@@ -2654,7 +2654,16 @@ pub fn update_git_skill_internal(
         proxy_url,
         None,
     )
-    .map_err(AppError::classify_git_error)?;
+    .map_err(|e| {
+        let message = crate::core::git_backup::git_error_detail(&e.to_string());
+        let _ = store.update_skill_check_state(
+            skill_id,
+            skill.remote_revision.as_deref(),
+            "error",
+            Some(&message),
+        );
+        AppError::classify_git_error(message)
+    })?;
     let result = apply_git_skill_update(
         store,
         &skill,
