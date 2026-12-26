@@ -41,6 +41,8 @@ import * as api from "../lib/tauri";
 import type { ManagedSkill, Preset, ProjectSkill, ToolCategory } from "../lib/tauri";
 import { getErrorMessage } from "../lib/error";
 import { normalizeSkillSearch, skillSearchMatches } from "../lib/skillSearch";
+import { getSkillSourceLinks } from "../lib/skillSource";
+import { MetaDivider, SkillSourceLinks } from "../components/SkillSourceLinks";
 import { getTagActiveColor, getTagColor, pruneStaleTagFilters, UNTAGGED_FILTER } from "../lib/skillTags";
 import { AddSkillsSheet } from "../components/AddSkillsSheet";
 import { useMultiSelect } from "../hooks/useMultiSelect";
@@ -296,6 +298,7 @@ export function WorkspaceView() {
   const [localSkillsLoading, setLocalSkillsLoading] = useState(false);
   const [localActionKey, setLocalActionKey] = useState<string | null>(null);
   const [localDetailSkill, setLocalDetailSkill] = useState<ProjectSkill | null>(null);
+  const localDetailLinks = getSkillSourceLinks(managedSkills.find((s) => s.id === localDetailSkill?.center_skill_id));
   const [localDocContent, setLocalDocContent] = useState<string | null>(null);
   const [localCenterDocContent, setLocalCenterDocContent] = useState<string | null>(null);
   const [localDocLoading, setLocalDocLoading] = useState(false);
@@ -1347,9 +1350,12 @@ export function WorkspaceView() {
         description={localDetailSkill?.description}
         meta={
           localDetailSkill ? (
-            <span className={cn("inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium", getLocalStatusMeta(t, localDetailSkill.sync_status).className)}>
-              {getLocalStatusMeta(t, localDetailSkill.sync_status).label}
-            </span>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className={cn("inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium", getLocalStatusMeta(t, localDetailSkill.sync_status).className)}>
+                {getLocalStatusMeta(t, localDetailSkill.sync_status).label}
+              </span>
+              {localDetailLinks && <><MetaDivider /><SkillSourceLinks links={localDetailLinks} /></>}
+            </div>
           ) : null
         }
         onClose={() => setLocalDetailSkill(null)}

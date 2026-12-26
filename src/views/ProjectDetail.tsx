@@ -34,6 +34,8 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { MultiSelectToolbar } from "../components/MultiSelectToolbar";
 import { BatchTagDialog } from "../components/BatchTagDialog";
 import { DetailSheet } from "../components/DetailSheet";
+import { getSkillSourceLinks } from "../lib/skillSource";
+import { MetaDivider, SkillSourceLinks } from "../components/SkillSourceLinks";
 import { AgentToggleSection, type AgentToggleItem } from "../components/AgentToggleSection";
 import { SegmentedTabs } from "../components/SegmentedTabs";
 import { DetailEmptyPaper, DetailPaper } from "../components/DetailPaper";
@@ -1635,6 +1637,7 @@ export function ProjectDetail() {
       {detailSkill && project && (
         <ProjectSkillDetailPanel
           skill={detailSkill}
+          sourceLinks={getSkillSourceLinks(managedSkills.find((s) => s.id === detailSkill.centerSkillIds[0]))}
           targets={exportTargets}
           togglingAgent={
             togglingAgentTarget?.skillKey === getSkillKey(detailSkill)
@@ -1726,6 +1729,7 @@ export function ProjectDetail() {
 
 function ProjectSkillDetailPanel({
   skill,
+  sourceLinks,
   targets,
   togglingAgent,
   onToggleAgent,
@@ -1736,6 +1740,7 @@ function ProjectSkillDetailPanel({
   onClose,
 }: {
   skill: ProjectSkillGroup;
+  sourceLinks: ReturnType<typeof getSkillSourceLinks>;
   targets: ProjectAgentTarget[];
   togglingAgent: string | null;
   onToggleAgent: (agentKey: string, enabled: boolean) => void;
@@ -1766,16 +1771,22 @@ function ProjectSkillDetailPanel({
             : null,
     };
   });
-  const meta = skill.tags.length > 0 ? (
-    <div className="flex flex-wrap items-center gap-1">
-      {skill.tags.map((tag) => (
-        <span
-          key={tag}
-          className="inline-flex items-center rounded-full bg-surface-hover px-2 py-0.5 text-[11px] font-medium text-secondary"
-        >
-          {tag}
-        </span>
-      ))}
+  const meta = sourceLinks || skill.tags.length > 0 ? (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      {sourceLinks && <SkillSourceLinks links={sourceLinks} />}
+      {sourceLinks && skill.tags.length > 0 && <MetaDivider />}
+      {skill.tags.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1">
+          {skill.tags.map((tag) => (
+            <span
+              key={tag}
+              className="inline-flex items-center rounded-full bg-surface-hover px-2 py-0.5 text-[11px] font-medium text-secondary"
+            >
+              {tag}
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   ) : null;
   const subtitle = (

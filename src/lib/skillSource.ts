@@ -21,6 +21,43 @@ const stripSlashes = (value: string) => value.replace(/^\/+/, "").replace(/\/+$/
 const pathSegments = (key: string) =>
   stripSlashes(key.replace(/^path:/, "")).split("/").filter(Boolean);
 
+interface GitRef {
+  /** Where the repo's web pages live: never carries credentials, or an SSH port. */
+  origin: string;
+  host: string;
+  path: string;
+}
+
+/** Host and path of any way of naming a git repo, in the letter case it was written in. */
+function splitGitRef(ref: string): GitRef | null {
+  // A trailing `#branch` / `?ref=` names a revision inside the repo, not a
+  // different repo, so it is dropped before parsing: one repo, one group.
+  const trimmed = ref.trim().replace(/[?#].*$/, "");
+
+  const scp = trimmed.match(/^[^@/\s]+@([^:/\s]+):(.+)$/); // git@github.com:owner/repo
+  // scp without a user: github.com:owner/repo. The host needs a dot, so a
+  // Windows drive path (`C:/x`) cannot be mistaken for one.
+  const hostPath = trimmed.match(/^([\w.-]+\.[\w.-]+):(.+)$/);
+  const url = trimmed.match(
+    /^(https?|ssh|git):\/\/(?:[^/\s]+@)?([^@:/\s]+)(:\d+)?\/(.+)$/i
+  );
+  const shorthand = trimmed.match(/^([\w.-]+\/[\w.-]+?)(?:\.git)?$/); // owner/repo
+
+  const [host, rawPath] = scp
+    ? [scp[1], scp[2]]
+    : url
+      ? [url[2], url[4]]
+      : hostPath
+        ? [hostPath[1], hostPath[2]]
+        : shorthand
+          ? ["github.com", shorthand[1]]
+          : ["", ""];
+  const path = stripSlashes(rawPath).replace(/\.git$/i, "");
+  if (!path) return null;
+  const origin = url && /^http/i.test(url[1]) ? `${url[1]}://${host}${url[3] ?? ""}` : `https://${host}`;
+  return { origin: origin.toLowerCase(), host: host.toLowerCase(), path };
+}
+
 /**
  * Turn any way of naming a git repo into one key.
  *
@@ -31,46 +68,13 @@ const pathSegments = (key: string) =>
  * `Obra/Superpowers` and `obra/superpowers` are one group.
  */
 function parseGitRef(ref: string): SkillSourceInfo | null {
-  // A trailing `#branch` / `?ref=` names a revision inside the repo, not a
-  // different repo, so it is dropped before parsing: one repo, one group.
-  const trimmed = ref.trim().replace(/[?#].*$/, "");
-  if (!trimmed) return null;
-
-  let host = "";
-  let path = "";
-  const scp = trimmed.match(/^[^@/\s]+@([^:/\s]+):(.+)$/); // git@github.com:owner/repo
-  // scp without a user: github.com:owner/repo. The host needs a dot, so a
-  // Windows drive path (`C:/x`) cannot be mistaken for one.
-  const hostPath = trimmed.match(/^([\w.-]+\.[\w.-]+):(.+)$/);
-  const url = trimmed.match(
-    /^(?:https?|ssh|git):\/\/(?:[^@/\s]+@)?([^:/\s]+)(?::\d+)?\/(.+)$/
-  );
-  const shorthand = trimmed.match(/^([\w.-]+)\/([\w.-]+?)(?:\.git)?$/); // owner/repo
-
-  if (scp) {
-    host = scp[1];
-    path = scp[2];
-  } else if (url) {
-    host = url[1];
-    path = url[2];
-  } else if (hostPath) {
-    host = hostPath[1];
-    path = hostPath[2];
-  } else if (shorthand) {
-    host = "github.com";
-    path = `${shorthand[1]}/${shorthand[2]}`;
-  } else {
-    return null;
-  }
-
-  path = stripSlashes(path).replace(/\.git$/i, "");
-  if (!path) return null;
+  const repo = splitGitRef(ref);
+  if (!repo) return null;
   // The revision suffix is already gone, and callers pass the repo reference
   // rather than a directory inside it, so a monorepo's skills stay in one
   // group.
-  path = path.toLowerCase();
-  host = host.toLowerCase();
-
+  const { host } = repo;
+  const path = repo.path.toLowerCase();
   const label = host === "github.com" ? path : `${host}/${path}`;
   return { key: `repo:${host}/${path}`, label, kind: "repo" };
 }
@@ -169,6 +173,68 @@ export function getSkillSourceInfo(skill: ManagedSkill): SkillSourceInfo {
   // `source_ref` happens to have two segments (`docs/skills`) would otherwise
   // read as the repository `github.com/docs/skills`.
   return { key: "unknown", label: null, kind: "unknown" };
+}
+
+export interface SkillSourceLink {
+  href: string;
+  /** `GitHub`, `skills.sh`, or the host name of any other site. */
+  provider: string;
+  /** `owner/repo` on GitHub, `host/path` elsewhere. */
+  label: string;
+}
+
+export interface SkillSourceLinks {
+  /** Where the official source is read. */
+  primary: SkillSourceLink;
+  /** The skills.sh listing a repo skill was installed from. */
+  listingHref: string | null;
+}
+
+const encodePath = (path: string) => path.split("/").map(encodeURIComponent).join("/");
+
+function gitLink(skill: ManagedSkill, ref: string): SkillSourceLink | null {
+  const repo = splitGitRef(ref);
+  // An SSH host that doesn't end like a domain is an alias from the user's own SSH config.
+  if (!repo || (!/^https?:/i.test(ref) && !/\.\w+$/.test(repo.host))) return null;
+  // Older Windows installs stored the folder with backslashes.
+  const path = stripSlashes(skill.source_subpath?.replace(/\\/g, "/") ?? "") || null;
+  if (repo.host !== "github.com") {
+    // Tree URLs differ per host, so these open the repo itself.
+    const path = repo.path.replace(/\/-\/.*$/, "");
+    return { href: `${repo.origin}/${encodePath(path)}`, provider: repo.host, label: `${repo.host}/${path}` };
+  }
+  // The reference may be a pasted `/tree/<branch>/<folder>` URL.
+  const label = repo.path.split("/").slice(0, 2).join("/").replace(/\.git$/i, "");
+  const root = `https://github.com/${encodePath(label)}`;
+  const revision = skill.source_branch || (path && (skill.source_revision || "HEAD"));
+  const href = revision ? [`${root}/tree`, encodePath(revision), path && encodePath(path)].filter(Boolean).join("/") : root;
+  return { href, provider: "GitHub", label };
+}
+
+/** The public pages of a skill's upstream, or null when it has none. */
+export function getSkillSourceLinks(skill: ManagedSkill | undefined): SkillSourceLinks | null {
+  const ref = skill?.source_ref?.trim() || "";
+  const resolved = skill?.source_ref_resolved?.trim() || "";
+
+  if (skill?.source_type === "git") {
+    const primary = gitLink(skill, resolved || ref);
+    return primary && { primary, listingHref: null };
+  }
+  if (skill?.source_type === "skillssh") {
+    const segments = ref.split("/").filter(Boolean); // owner/repo/<skill>
+    const primary = gitLink(skill, resolved || segments.slice(0, 2).join("/"));
+    const listingHref = segments.length > 2 ? `https://skills.sh/${encodePath(segments.join("/"))}` : null;
+    return primary && { primary, listingHref };
+  }
+  if (skill?.source_type === "well-known") {
+    // `source_ref_resolved` is the downloaded file, not a page to read.
+    const page = /^https?:/i.test(ref) ? splitGitRef(ref) : null;
+    return page && {
+      primary: { href: `${page.origin}/${page.path}`, provider: page.host, label: `${page.host}/${page.path}` },
+      listingHref: null,
+    };
+  }
+  return null;
 }
 
 /** One row of the Source menu: the grouping key, its label, and how many skills it holds. */
