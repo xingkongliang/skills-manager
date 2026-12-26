@@ -796,7 +796,8 @@ export function InstallSkills() {
     api.listSourceSkills(source)
       .then(({ ids, skills }) => {
         setSourceSkillIds((prev) => ({ ...prev, [source]: ids.map((id) => id.toLowerCase()) }));
-        setSourceContents((prev) => ({ ...prev, [source]: skills }));
+        // "Install all" may have finished first, with a full download.
+        setSourceContents((prev) => ({ [source]: skills, ...prev }));
       })
       .catch((error) => console.warn(`checking ${source} failed:`, error))
       .finally(() => checkingSources.current.delete(source));
@@ -805,7 +806,7 @@ export function InstallSkills() {
   const filteredMarketSkills = useMemo(() => {
     const filtered = marketSkills.filter((skill) =>
       (marketSourceFilter === "all" || skill.source === marketSourceFilter) &&
-      (installedBySourceRef.has(`${skill.source}/${skill.skill_id}`) ||
+      (installedBySourceRef.has(`${skill.source}/${skill.skill_id}`.toLowerCase()) ||
         sourceSkillIds[skill.source]?.includes(skill.skill_id.toLowerCase()) !== false)
     );
     if (debouncedMarketQuery.trim().length > 0) {

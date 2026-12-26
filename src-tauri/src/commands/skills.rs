@@ -1588,8 +1588,8 @@ pub async fn list_source_skills(
         let url = format!("https://github.com/{source}.git");
         git_fetcher::with_skill_files(&url, proxy_url.as_deref(), |dir| {
             Ok(SourceSkills {
-                ids: git_fetcher::list_skill_ids(dir)?,
-                skills: preview_skills(&git_fetcher::find_skill_dir(dir, None)?),
+                ids: git_fetcher::list_skill_ids(dir),
+                skills: preview_skills(&resolve_skill_dir(dir, None, None)?),
             })
         })
         .map_err(AppError::classify_git_error)

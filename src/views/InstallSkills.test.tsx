@@ -146,7 +146,7 @@ it.each([
 ])("opening a source %s", async (_, check, left) => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
   mocks.search = [new URLSearchParams("tab=market"), () => {}];
-  app.managedSkills = [{ id: "lib-1", name: "kept", source_type: "skillssh", source_ref: "o/r/kept" }];
+  app.managedSkills = [{ id: "lib-1", name: "kept", source_type: "skillssh", source_ref: "O/R/kept" }];
   const listed = (name: string, source = "o/r") => ({ id: name, skill_id: name, name, source, installs: 1 });
   mocks.invoke.mockImplementation(async (cmd: string) =>
     cmd === "fetch_leaderboard" ? [listed("alpha"), listed("gone"), listed("kept"), listed("elsewhere", "p/q")]
