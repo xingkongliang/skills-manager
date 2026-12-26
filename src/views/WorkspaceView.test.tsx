@@ -116,8 +116,8 @@ it("opens the source of a library skill from its detail sheet", async () => {
   } as unknown as ManagedSkill];
   const { node } = await openAgent([{ ...skill("tdd"), center_skill_id: "lib", in_center: true, sync_status: "in_sync" }]);
   await act(async () => { node.querySelector("h3")!.click(); });
-  const link = (text: string) => [...document.body.querySelectorAll<HTMLButtonElement>("header button")].find((b) => b.textContent!.includes(text))!;
-  await act(async () => { link("GitHub").click(); link("viaSkillsSh").click(); });
+  const link = (text: string) => [...document.body.querySelectorAll<HTMLButtonElement>("header button")].find((b) => b.textContent === text)!;
+  await act(async () => { link("obra/superpowers").click(); link("skills.sh").click(); });
   expect(mocks.invoke).toHaveBeenCalledWith("open_external_url", { url: "https://github.com/obra/superpowers/tree/HEAD/skills/tdd" });
   expect(mocks.invoke).toHaveBeenCalledWith("open_external_url", { url: "https://skills.sh/obra/superpowers/tdd" });
 });

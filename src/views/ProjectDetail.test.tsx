@@ -119,7 +119,7 @@ it("shows the source of a library skill before its tags", async () => {
   const node = await open();
   await act(async () => { node.querySelector("h3")!.click(); });
   const header = document.body.querySelector(".z-40 header")!;
-  expect(header.textContent).toMatch(/GitHub.*owner\/repo.*writing/);
+  expect(header.textContent).toMatch(/owner\/repo.*writing/);
   await act(async () => { [...header.querySelectorAll("button")].find((b) => b.textContent!.includes("GitHub"))!.click(); });
   expect(mocks.invoke).toHaveBeenCalledWith("open_external_url", { url: "https://github.com/owner/repo/tree/main/docx" });
   app.managedSkills = [skill];

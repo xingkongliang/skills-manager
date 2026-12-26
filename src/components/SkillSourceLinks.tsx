@@ -17,21 +17,26 @@ export function SkillSourceLinks({ links: { primary, listingHref } }: { links: L
       toast.error(getErrorMessage(error, t("common.error")));
     });
   };
-  const Icon = primary.provider === "GitHub" ? Github : Globe;
+  const onGitHub = primary.provider === "GitHub";
+  const Icon = onGitHub ? Github : Globe;
 
   return (
     // Pulled left by the links' own padding, so the icon lines up with the text above.
     <div className="-ml-1.5 flex min-w-0 flex-wrap items-center gap-x-1 text-[12px]">
-      <button type="button" onClick={() => open(primary.href)} title={primary.href} className={linkClass}>
+      <button
+        type="button"
+        onClick={() => open(primary.href)}
+        title={primary.href}
+        aria-label={`${primary.provider} ${primary.label}`}
+        className={linkClass}
+      >
         <Icon className="h-3.5 w-3.5 shrink-0" />
-        <span className="shrink-0 font-medium text-secondary">{primary.provider}</span>
-        <span className="truncate">{primary.label}</span>
-        {primary.path && <span className="truncate font-mono">{primary.path}</span>}
+        <span className="truncate">{onGitHub ? primary.label : `${primary.provider}/${primary.label}`}</span>
         {arrow}
       </button>
       {listingHref && (
         <button type="button" onClick={() => open(listingHref)} title={listingHref} className={linkClass}>
-          {t("mySkills.detail.viaSkillsSh")}
+          skills.sh
           {arrow}
         </button>
       )}

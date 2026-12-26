@@ -227,9 +227,6 @@
     "hint": "之後隨時可以從「設定」開啟備份頁，連線或還原備份。"
   },
   "mySkills": {
-    "detail": {
-      "viaSkillsSh": "來自 skills.sh"
-    },
     "title": "技能庫",
     "applyToDefault": "套用 Preset",
     "applied": "已套用",

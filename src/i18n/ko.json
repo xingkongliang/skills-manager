@@ -227,9 +227,6 @@
     "hint": "설정의 백업 페이지에서 언제든 백업을 연결하거나 복원할 수 있습니다."
   },
   "mySkills": {
-    "detail": {
-      "viaSkillsSh": "skills.sh 경유"
-    },
     "title": "라이브러리",
     "applyToDefault": "프리셋 적용",
     "applied": "적용됨",

@@ -227,9 +227,6 @@
     "hint": "Puedes conectar o restaurar una copia en cualquier momento desde la página Copia de seguridad, en Ajustes."
   },
   "mySkills": {
-    "detail": {
-      "viaSkillsSh": "vía skills.sh"
-    },
     "addFirst": "Haz clic en \"Instalar skills\" para agregar skills a la biblioteca central",
     "scanImport": "Escanear e importar skills locales",
     "installNew": "Instalar nuevos skills",

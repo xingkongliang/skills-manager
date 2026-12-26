@@ -181,8 +181,6 @@ export interface SkillSourceLink {
   provider: string;
   /** `owner/repo`, or the page's path on a site. */
   label: string;
-  /** The skill's folder inside the repo. */
-  path: string | null;
 }
 
 export interface SkillSourceLinks {
@@ -202,14 +200,14 @@ function gitLink(skill: ManagedSkill, ref: string): SkillSourceLink | null {
   if (repo.host !== "github.com") {
     // Tree URLs differ per host, so these open the repo itself.
     const label = repo.path.replace(/\/-\/.*$/, "");
-    return { href: `${repo.origin}/${encodePath(label)}`, provider: repo.host, label, path };
+    return { href: `${repo.origin}/${encodePath(label)}`, provider: repo.host, label };
   }
   // The reference may be a pasted `/tree/<branch>/<folder>` URL.
   const label = repo.path.split("/").slice(0, 2).join("/").replace(/\.git$/i, "");
   const root = `https://github.com/${encodePath(label)}`;
   const revision = skill.source_branch || (path && (skill.source_revision || "HEAD"));
   const href = revision ? [`${root}/tree`, encodePath(revision), path && encodePath(path)].filter(Boolean).join("/") : root;
-  return { href, provider: "GitHub", label, path };
+  return { href, provider: "GitHub", label };
 }
 
 /** The public pages of a skill's upstream, or null when it has none. */
@@ -231,7 +229,7 @@ export function getSkillSourceLinks(skill: ManagedSkill | undefined): SkillSourc
     // `source_ref_resolved` is the downloaded file, not a page to read.
     const page = /^https?:/i.test(ref) ? splitGitRef(ref) : null;
     return page && {
-      primary: { href: `${page.origin}/${page.path}`, provider: page.host, label: page.path, path: null },
+      primary: { href: `${page.origin}/${page.path}`, provider: page.host, label: page.path },
       listingHref: null,
     };
   }

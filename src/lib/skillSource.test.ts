@@ -76,13 +76,13 @@ describe("getSkillSourceLinks", () => {
 
   it("opens the repo itself on other hosts, without credentials", () => {
     expect(links("git", "http://me:token@git.example.com:3000/team/repo.git", { source_subpath: "skills/a" })?.primary)
-      .toEqual({ href: "http://git.example.com:3000/team/repo", provider: "git.example.com", label: "team/repo", path: "skills/a" });
+      .toEqual({ href: "http://git.example.com:3000/team/repo", provider: "git.example.com", label: "team/repo" });
   });
 
   it("gives a skills.sh repo skill both its GitHub folder and its listing", () => {
     const at = { source_subpath: "skills/tdd", source_revision: "abc" };
     const expected = {
-      primary: { href: "https://github.com/obra/superpowers/tree/abc/skills/tdd", provider: "GitHub", label: "obra/superpowers", path: "skills/tdd" },
+      primary: { href: "https://github.com/obra/superpowers/tree/abc/skills/tdd", provider: "GitHub", label: "obra/superpowers" },
       listingHref: "https://skills.sh/obra/superpowers/tdd",
     };
     expect(links("skillssh", "obra/superpowers/tdd", { ...at, source_ref_resolved: "https://github.com/obra/superpowers.git" })).toEqual(expected);
@@ -93,7 +93,7 @@ describe("getSkillSourceLinks", () => {
   it("opens the listing of a skills.sh site skill, not the downloaded file", () => {
     const page = "https://skills.sh/site/example.com/demo";
     expect(links("well-known", page, { source_ref_resolved: "https://example.com/demo.zip" })).toEqual({
-      primary: { href: page, provider: "skills.sh", label: "site/example.com/demo", path: null }, listingHref: null,
+      primary: { href: page, provider: "skills.sh", label: "site/example.com/demo" }, listingHref: null,
     });
   });
 
