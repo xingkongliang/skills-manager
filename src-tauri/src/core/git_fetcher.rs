@@ -9,7 +9,7 @@ use git2::{Direction, Repository};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStderr, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1574,18 +1574,20 @@ fn normalize_url(url: &str) -> (String, Option<String>, Option<String>) {
 
 /// Every id [`find_skill_dir`] would find in the repository at `url`.
 ///
-/// Fetches the file list and the `SKILL.md` files only: this runs when a source
-/// is merely looked at, and a whole checkout can take minutes.
+/// Fetches the file list, the `SKILL.md` files and the symlinks only: this runs
+/// when a source is merely looked at, and a whole checkout can take minutes.
 pub fn list_skill_ids(url: &str, proxy_url: Option<&str>) -> Result<Vec<String>> {
     let dir = std::env::temp_dir().join(format!("{CLONE_TEMP_PREFIX}{}", uuid::Uuid::new_v4()));
     let ids = (|| {
         sparse_clone_into(&dir, url, None, None, proxy_url, &None)?;
         let scope = [&["sparse-checkout", "set", "--no-cone"], skill_metadata::SKILL_DIR_MARKERS].concat();
         run_git_watched_at(&dir, &scope, proxy_url, None, &None)?;
+        let mut patterns = OpenOptions::new().append(true).open(dir.join(".git/info/sparse-checkout"))?;
+        for link in symlinks(&dir)? {
+            writeln!(patterns, "/{}", link.replace(['\\', '*', '?', '['], "?"))?;
+        }
         run_git_watched_at(&dir, &["checkout"], proxy_url, None, &None)?;
-        let mut ids = skill_ids_in(&dir);
-        ids.extend(linked_names(&dir)?);
-        Ok(ids)
+        Ok(skill_ids_in(&dir))
     })();
     cleanup_temp(&dir);
     ids
@@ -1607,9 +1609,8 @@ fn skill_ids_in(repo_dir: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Every name on the path of a symlink. A link may lead to a skill, but the
-/// narrow checkout does not hold it, so its names count as present.
-fn linked_names(repo_dir: &Path) -> Result<Vec<String>> {
+/// Paths of the repository's symlinks; one may lead to a skill.
+fn symlinks(repo_dir: &Path) -> Result<Vec<String>> {
     let output = git_command()
         .arg("-C")
         .arg(repo_dir)
@@ -1621,8 +1622,7 @@ fn linked_names(repo_dir: &Path) -> Result<Vec<String>> {
     Ok(String::from_utf8_lossy(&output.stdout)
         .split('\0')
         .filter(|entry| entry.starts_with("120000 "))
-        .filter_map(|entry| entry.split_once('\t'))
-        .flat_map(|(_, path)| path.split('/').map(str::to_string))
+        .filter_map(|entry| Some(entry.split_once('\t')?.1.to_string()))
         .collect())
 }
 
@@ -2077,24 +2077,19 @@ mod tests {
         }
         fs::create_dir_all(tmp.path().join("skills/empty")).unwrap();
         fs::write(tmp.path().join("skills/empty/README.md"), "").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("../.claude/skills/b", tmp.path().join("skills/linked [1]")).unwrap();
         let mut index = repo.index().unwrap();
         index.add_all(["*"], git2::IndexAddOption::DEFAULT, None).unwrap();
-        // Written to the index only: Windows may not allow creating a link.
-        let mut link = index.get_path(Path::new("skills/a/SKILL.md"), 0).unwrap();
-        link.id = repo.blob(b"../.claude/skills/b").unwrap();
-        link.mode = 0o120000;
-        link.path = b"skills/linked".to_vec();
-        index.add(&link).unwrap();
         let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
         let author = git2::Signature::now("t", "t@t").unwrap();
         repo.commit(Some("HEAD"), &author, &author, "init", &tree, &[]).unwrap();
 
         let path = tmp.path().display().to_string().replace('\\', "/");
         let ids = list_skill_ids(&format!("file:///{}", path.trim_start_matches('/')), None).unwrap();
-        for id in ["a", "b", "b-name", "empty", "gone"] {
+        for id in ["a", "b", "b-name", "linked [1]", "empty", "gone"] {
             assert_eq!(ids.iter().any(|i| i == id), find_skill_dir(tmp.path(), Some(id)).is_ok(), "{id}");
         }
-        assert!(ids.iter().any(|id| id == "linked"));
     }
 
     #[test]

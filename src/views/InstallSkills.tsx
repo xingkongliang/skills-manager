@@ -158,10 +158,10 @@ export function InstallSkills() {
     const ids = new Map<string, string>();
     for (const skill of managedSkills) {
       if (skill.source_type === "skillssh" && skill.source_ref) {
-        ids.set(skill.source_ref, skill.id);
+        ids.set(skill.source_ref.toLowerCase(), skill.id);
       } else if (skill.source_type === "well-known" && skill.source_ref) {
         const site = skill.source_ref.match(SKILLS_SH_SITE_REF);
-        if (site) ids.set(`${site[1]}/${site[2]}`, skill.id);
+        if (site) ids.set(`${site[1]}/${site[2]}`.toLowerCase(), skill.id);
       }
     }
     return ids;
@@ -733,7 +733,7 @@ export function InstallSkills() {
   const filteredMarketSkills = useMemo(() => {
     const filtered = marketSkills.filter((skill) =>
       (marketSourceFilter === "all" || skill.source === marketSourceFilter) &&
-      (installedBySourceRef.has(`${skill.source}/${skill.skill_id}`) ||
+      (installedBySourceRef.has(`${skill.source}/${skill.skill_id}`.toLowerCase()) ||
         sourceSkillIds[skill.source]?.includes(skill.skill_id.toLowerCase()) !== false)
     );
     if (debouncedMarketQuery.trim().length > 0) {
@@ -1112,7 +1112,7 @@ export function InstallSkills() {
                       const showSkillId = skill.skill_id.trim() !== displayName.trim();
                       const owner = skill.source.split("/")[0];
                       const sourceRef = `${skill.source}/${skill.skill_id}`;
-                      const installedId = installedBySourceRef.get(sourceRef);
+                      const installedId = installedBySourceRef.get(sourceRef.toLowerCase());
 
                       return (
                       <div
