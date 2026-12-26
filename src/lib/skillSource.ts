@@ -194,7 +194,8 @@ const encodePath = (path: string) => path.split("/").map(encodeURIComponent).joi
 
 function gitLink(skill: ManagedSkill, ref: string): SkillSourceLink | null {
   const repo = splitGitRef(ref);
-  if (!repo) return null;
+  // An SSH host without a dot is an alias from the user's own SSH config.
+  if (!repo || (!/^https?:/i.test(ref) && !repo.host.includes("."))) return null;
   // Older Windows installs stored the folder with backslashes.
   const path = stripSlashes(skill.source_subpath?.replace(/\\/g, "/") ?? "") || null;
   if (repo.host !== "github.com") {
