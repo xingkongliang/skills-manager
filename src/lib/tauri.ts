@@ -318,6 +318,8 @@ export interface GitSkillPreview {
 export interface GitPreviewResult {
   temp_dir: string;
   skills: GitSkillPreview[];
+  /** Ids a single install would find, also outside `skills`. Empty for a website. */
+  all_ids: string[];
 }
 
 export interface SkillInstallItem {

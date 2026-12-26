@@ -483,6 +483,8 @@
     },
     "oneClickInstall": "一鍵安裝",
     "installAll": "全部安裝",
+    "allInstalled": "全部 {{count}} 個已安裝",
+    "gone": "已下架",
     "viewOnWeb": "在 skills.sh 檢視",
     "pagination": {
       "summary": "顯示第 {{start}} - {{end}} 項，共 {{total}} 個 Skill",
