@@ -1034,7 +1034,7 @@ pub fn run() {
             commands::skills::confirm_git_install,
             commands::skills::cancel_git_preview,
             commands::skills::install_from_skillssh,
-            commands::skills::list_source_skill_ids,
+            commands::skills::list_source_skills,
             commands::skills::check_skill_update,
             commands::skills::check_all_skill_updates,
             commands::skills::update_skill,

@@ -1572,23 +1572,32 @@ fn normalize_url(url: &str) -> (String, Option<String>, Option<String>) {
     (trimmed.to_string(), None, None)
 }
 
-/// Every id [`find_skill_dir`] would find in the repository at `url`.
+/// Runs `read` on a checkout of the repository at `url`, then deletes it.
 ///
 /// Fetches the file list and the `SKILL.md` files only: this runs when a source
 /// is merely looked at, and a whole checkout can take minutes.
-pub fn list_skill_ids(url: &str, proxy_url: Option<&str>) -> Result<Vec<String>> {
+pub fn with_skill_files<T>(
+    url: &str,
+    proxy_url: Option<&str>,
+    read: impl FnOnce(&Path) -> Result<T>,
+) -> Result<T> {
     let dir = std::env::temp_dir().join(format!("{CLONE_TEMP_PREFIX}{}", uuid::Uuid::new_v4()));
-    let ids = (|| {
+    let result = (|| {
         sparse_clone_into(&dir, url, None, None, proxy_url, &None)?;
         let scope = [&["sparse-checkout", "set", "--no-cone"], skill_metadata::SKILL_DIR_MARKERS].concat();
         run_git_watched_at(&dir, &scope, proxy_url, None, &None)?;
         run_git_watched_at(&dir, &["checkout"], proxy_url, None, &None)?;
-        let mut ids = skill_ids_in(&dir);
-        ids.extend(linked_names(&dir)?);
-        Ok(ids)
+        read(&dir)
     })();
     cleanup_temp(&dir);
-    ids
+    result
+}
+
+/// Every id [`find_skill_dir`] would find in a checkout from [`with_skill_files`].
+pub fn list_skill_ids(repo_dir: &Path) -> Result<Vec<String>> {
+    let mut ids = skill_ids_in(repo_dir);
+    ids.extend(linked_names(repo_dir)?);
+    Ok(ids)
 }
 
 /// The ids [`find_skill_dir`] matches: a skill's directory, or its `SKILL.md`
@@ -2090,7 +2099,8 @@ mod tests {
         repo.commit(Some("HEAD"), &author, &author, "init", &tree, &[]).unwrap();
 
         let path = tmp.path().display().to_string().replace('\\', "/");
-        let ids = list_skill_ids(&format!("file:///{}", path.trim_start_matches('/')), None).unwrap();
+        let url = format!("file:///{}", path.trim_start_matches('/'));
+        let ids = with_skill_files(&url, None, list_skill_ids).unwrap();
         for id in ["a", "b", "b-name", "empty", "gone"] {
             assert_eq!(ids.iter().any(|i| i == id), find_skill_dir(tmp.path(), Some(id)).is_ok(), "{id}");
         }

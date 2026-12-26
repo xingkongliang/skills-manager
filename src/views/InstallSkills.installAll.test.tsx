@@ -95,7 +95,26 @@ it("installs what the repository holds and the library lacks, in one click", asy
 
   mocks.library = ["a", "b"].map(installed);
   mount(<InstallSkills />);
-  expect(button(node, "install.installAll")).toBeDefined();
+  expect(button(node, "install.installMissing")).toBeDefined();
+});
+
+it.each([
+  ["all of it", [], "install.installAll"],
+  ["what is missing", ["a"], "install.installMissing"],
+  ["nothing", ["a", "b"], undefined],
+])("offers to install %s once the source is checked", async (_, library, offer) => {
+  const fallback = mocks.invoke.getMockImplementation()!;
+  mocks.invoke.mockImplementation(async (cmd: string) =>
+    cmd === "list_source_skills"
+      ? { ids: ["a", "b"], skills: ["a", "b"].map((name) => ({ rel_path: name, name, description: null })) }
+      : fallback(cmd));
+  mocks.library = library.map(installed);
+  const node = await openSource();
+  await settle();
+  const offers = ["install.installAll", "install.installMissing"].filter((label) => button(node, label));
+  expect(offers).toEqual(offer ? [offer] : []);
+  expect(node.textContent!.includes("install.installedCount")).toBe(!offer);
+  expect(calls("preview_git_install")).toEqual([]);
 });
 
 it("installs nothing when cancelled as the download finishes", async () => {

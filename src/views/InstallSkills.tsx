@@ -30,7 +30,7 @@ import { cn } from "../utils";
 import { useApp } from "../context/AppContext";
 import { useSessionState } from "../hooks/useSessionState";
 import * as api from "../lib/tauri";
-import type { ScanResult, SkillsShSkill, BatchImportResult, GitPreviewResult } from "../lib/tauri";
+import type { GitSkillPreview, ScanResult, SkillsShSkill, BatchImportResult, GitPreviewResult } from "../lib/tauri";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "../lib/openUrl";
 import { useLocation, useSearchParams, useNavigate } from "react-router-dom";
@@ -80,8 +80,8 @@ export function InstallSkills() {
   const [installing, setInstalling] = useState<string | null>(null);
   const [installAllCopying, setInstallAllCopying] = useState(false);
   const installAllCancelled = useRef(false);
-  /** Sources "Install all" completed, with how many of their skills the library then held. */
-  const [completeSources, setCompleteSources] = useSessionState<Record<string, number>>("install:complete-sources", {});
+  /** What "Install all" would find in each opened source. */
+  const [sourceContents, setSourceContents] = useSessionState<Record<string, GitSkillPreview[]>>("install:source-contents", {});
   const [gitUrl, setGitUrl] = useState("");
   const [gitLoading, setGitLoading] = useState(false);
   const [gitCancelKey, setGitCancelKey] = useState<string | null>(null);
@@ -526,7 +526,7 @@ export function InstallSkills() {
         toast.error(t("install.gitPreview.empty"), { id: toastId });
         return;
       }
-      setCompleteSources((prev) => ({ ...prev, [source]: skillsFromSource(library, source).length + items.length }));
+      setSourceContents((prev) => ({ ...prev, [source]: preview.skills }));
       toast.success(
         items.length > 0
           ? t("install.toast.successMany", { count: items.length })
@@ -793,11 +793,14 @@ export function InstallSkills() {
     // A website's source has no repository.
     if (!source.includes("/") || sourceSkillIds[source] || checkingSources.current.has(source)) return;
     checkingSources.current.add(source);
-    api.listSourceSkillIds(source)
-      .then((ids) => setSourceSkillIds((prev) => ({ ...prev, [source]: ids.map((id) => id.toLowerCase()) })))
+    api.listSourceSkills(source)
+      .then(({ ids, skills }) => {
+        setSourceSkillIds((prev) => ({ ...prev, [source]: ids.map((id) => id.toLowerCase()) }));
+        setSourceContents((prev) => ({ ...prev, [source]: skills }));
+      })
       .catch((error) => console.warn(`checking ${source} failed:`, error))
       .finally(() => checkingSources.current.delete(source));
-  }, [marketSourceFilter, sourceSkillIds, setSourceSkillIds]);
+  }, [marketSourceFilter, sourceSkillIds, setSourceSkillIds, setSourceContents]);
 
   const filteredMarketSkills = useMemo(() => {
     const filtered = marketSkills.filter((skill) =>
@@ -811,9 +814,11 @@ export function InstallSkills() {
     return filtered;
   }, [marketSkills, marketSourceFilter, debouncedMarketQuery, installedBySourceRef, sourceSkillIds]);
 
-  // Removing one of its skills brings the button back.
   const sourceSkills = skillsFromSource(managedSkills, marketSourceFilter);
-  const sourceComplete = sourceSkills.length >= (completeSources[marketSourceFilter] ?? Infinity);
+  /** Unknown until the source is checked, or when nothing was found in it. */
+  const missingCount = sourceContents[marketSourceFilter]?.length
+    ? missingItems(sourceContents[marketSourceFilter], managedSkills, marketSourceFilter).length
+    : undefined;
 
   const totalMarketPages = Math.max(1, Math.ceil(filteredMarketSkills.length / MARKET_PAGE_SIZE));
   const currentMarketPage = Math.min(marketPage, totalMarketPages);
@@ -1188,7 +1193,7 @@ export function InstallSkills() {
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       {installAllCopying ? t("install.installing") : t("install.cancel")}
                     </button>
-                  ) : sourceComplete ? (
+                  ) : missingCount === 0 ? (
                     <span className="inline-flex shrink-0 items-center gap-1.5 px-2 py-1.5 text-[13px] font-medium text-accent-light">
                       <Check className="h-3.5 w-3.5" />
                       {t("install.installedCount", { count: sourceSkills.length })}
@@ -1201,7 +1206,9 @@ export function InstallSkills() {
                       className="app-button-primary shrink-0 py-1.5"
                     >
                       <DownloadCloud className="h-3.5 w-3.5" />
-                      {t("install.installAll")}
+                      {missingCount && sourceSkills.length > 0
+                        ? t("install.installMissing", { count: missingCount })
+                        : t("install.installAll")}
                     </button>
                   )}
                 </div>

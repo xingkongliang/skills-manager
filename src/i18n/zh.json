@@ -551,6 +551,7 @@
     },
     "oneClickInstall": "一键安装",
     "installAll": "全部安装",
+    "installMissing": "安装缺少的 {{count}} 个",
     "installedCount": "{{count}} 个已安装",
     "viewOnWeb": "在 skills.sh 查看",
     "pagination": {

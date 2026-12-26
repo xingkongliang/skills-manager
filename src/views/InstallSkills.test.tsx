@@ -141,7 +141,7 @@ it("offers what a folder import brought in only once the library has it", async 
 });
 
 it.each([
-  ["hides what its repository no longer has, except what is installed", async () => ["Alpha"], ["alpha", "kept", "elsewhere"]],
+  ["hides what its repository no longer has, except what is installed", async () => ({ ids: ["Alpha"], skills: [] }), ["alpha", "kept", "elsewhere"]],
   ["hides nothing when the repository cannot be read", async () => { throw new Error("offline"); }, ["alpha", "gone", "kept", "elsewhere"]],
 ])("opening a source %s", async (_, check, left) => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -150,7 +150,7 @@ it.each([
   const listed = (name: string, source = "o/r") => ({ id: name, skill_id: name, name, source, installs: 1 });
   mocks.invoke.mockImplementation(async (cmd: string) =>
     cmd === "fetch_leaderboard" ? [listed("alpha"), listed("gone"), listed("kept"), listed("elsewhere", "p/q")]
-      : cmd === "list_source_skill_ids" ? check() : []);
+      : cmd === "list_source_skills" ? check() : []);
   await open();
   const cards = () => Array.from(node.querySelectorAll("h3"), (title) => title.textContent);
   expect(cards()).toEqual(["alpha", "gone", "kept", "elsewhere"]);
@@ -158,7 +158,7 @@ it.each([
   const pick = (pill: string) =>
     act(async () => [...node.querySelectorAll("button")].filter((b) => b.textContent!.trim() === pill).at(-1)!.click());
   await pick("@o/r");
-  expect(mocks.invoke).toHaveBeenCalledWith("list_source_skill_ids", { source: "o/r" });
+  expect(mocks.invoke).toHaveBeenCalledWith("list_source_skills", { source: "o/r" });
   await pick("install.filters.allSources");
   expect(cards()).toEqual(left);
 });

@@ -506,6 +506,7 @@
     },
     "oneClickInstall": "Instalar",
     "installAll": "Instalar todo",
+    "installMissing": "Instalar {{count}} restantes",
     "installedCount": "{{count}} instalados",
     "onlyThisContributor": "Solo este colaborador",
     "pagination": {
