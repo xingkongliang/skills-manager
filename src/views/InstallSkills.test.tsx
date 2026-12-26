@@ -8,7 +8,7 @@ import { InstallSkills } from "./InstallSkills";
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), loading: vi.fn(), dismiss: vi.fn() },
-  i18n: { t: (key: string) => key, i18n: { language: "en" } },
+  i18n: { t: (key: string, options?: { name?: string }) => (options?.name ? `${key} ${options.name}` : key), i18n: { language: "en" } },
   navigate: () => {},
   location: { key: "k", state: null },
   search: [new URLSearchParams("tab=git"), () => {}],
@@ -120,6 +120,25 @@ it("keeps the offer on the leaderboard card after the toast is gone", async () =
   expect(offers).toHaveLength(1);
   act(() => offers[0].click());
   expect(app.setSkillsToDeploy).toHaveBeenLastCalledWith(["lib-1"]);
+});
+
+it("removes the library skill behind a card's check, once confirmed", async () => {
+  mocks.search = [new URLSearchParams("tab=market"), () => {}];
+  app.managedSkills = [
+    { id: "mine", name: "alpha", source_type: "local", source_ref: "/alpha" },
+    { id: "lib-1", name: "alpha-2", source_type: "skillssh", source_ref: "o/r/alpha" },
+  ];
+  mocks.invoke.mockImplementation(async (cmd: string) =>
+    cmd === "fetch_leaderboard" ? [{ id: "alpha", skill_id: "alpha", name: "alpha", source: "o/r", installs: 1 }]
+      : cmd === "delete_managed_skills" ? { deleted: 1, failed: [], kept_copies: [] }
+        : []);
+  await open();
+  const deletions = () => mocks.invoke.mock.calls.filter(([cmd]) => cmd === "delete_managed_skills");
+  await act(async () => node.querySelector<HTMLButtonElement>('button[title="mySkills.delete"]')!.click());
+  expect(node.textContent).toContain("mySkills.deleteConfirm alpha-2");
+  expect(deletions()).toEqual([]);
+  await press("common.delete");
+  expect(deletions()).toEqual([["delete_managed_skills", { skillIds: ["lib-1"] }]]);
 });
 
 it("offers what a folder import brought in only once the library has it", async () => {
