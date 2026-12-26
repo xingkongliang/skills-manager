@@ -86,6 +86,7 @@ Everything else they asked for can go ahead.
 | A skill in this repository only | `projects show .`, `projects add .` if it is not registered, `projects deploy` |
 | To save a skill from this repository to the library | `projects show .` for its `relative_path`, then `projects import` |
 | To bring in skills already in an agent's folder | `skills adopt <folder> --dry-run`, then without it once they confirm the list |
+| A skill's SKILL.md has a new `name` | `skills rename <ref> --dry-run`, show the plan, then run it without the flag. Updating never renames |
 | To make an adopted or local skill updatable | `skills set-source`. Removing and reinstalling loses its tags, presets and deployments |
 | Everything up to date | `skills update --all`. Report what was refreshed, held back or failed |
 | To know why an agent does not see a skill | `skills status <skill>` and `agents list` |

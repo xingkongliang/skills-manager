@@ -222,7 +222,7 @@ npm run cli -- skills adopt ~/.claude/skills --dry-run
 
 `--help` on any group or subcommand prints the full surface — the groups below
 each carry more than these examples show. `--dry-run` is available on selected
-commands, including `skills deploy/undeploy/sync/remove/adopt` and
+commands, including `skills deploy/undeploy/sync/remove/adopt/rename` and
 `presets deploy/undeploy/delete`; check each subcommand's help before using it.
 `skills remove` requires `--yes` for actual deletion.
 
