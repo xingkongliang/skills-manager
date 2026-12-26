@@ -28,8 +28,9 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { cn } from "../utils";
 import { useApp } from "../context/AppContext";
+import { useSessionState } from "../hooks/useSessionState";
 import * as api from "../lib/tauri";
-import type { ScanResult, SkillsShSkill, BatchImportResult, GitPreviewResult } from "../lib/tauri";
+import type { GitSkillPreview, ScanResult, SkillsShSkill, BatchImportResult, GitPreviewResult } from "../lib/tauri";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "../lib/openUrl";
 import { useLocation, useSearchParams, useNavigate } from "react-router-dom";
@@ -43,6 +44,7 @@ import {
   type GitPreviewSelection,
   type InstalledRepo,
 } from "../lib/gitPreview";
+import { gitMarketRefs, missingItems, skillsFromSource } from "../lib/installAll";
 import { normalizeSkillSearch, skillSearchMatches } from "../lib/skillSearch";
 
 const MARKET_PAGE_SIZE = 24;
@@ -53,6 +55,8 @@ const MARKET_SEARCH_CACHE_MAX_ENTRIES = 150;
 // skills.sh lists skills a website publishes itself under /site/<domain>/<skill>;
 // their source is the domain, not a GitHub owner/repo.
 const SKILLS_SH_SITE_REF = /\/site\/([^/]+)\/([^/?#]+)\/?$/;
+
+const sourceRepoUrl = (source: string) => `https://github.com/${source}.git`;
 
 export function InstallSkills() {
   const { t } = useTranslation();
@@ -71,6 +75,10 @@ export function InstallSkills() {
   const [marketError, setMarketError] = useState<string | null>(null);
   const [marketReloadKey, setMarketReloadKey] = useState(0);
   const [installing, setInstalling] = useState<string | null>(null);
+  const [installAllCopying, setInstallAllCopying] = useState(false);
+  const installAllCancelled = useRef(false);
+  /** What "Install all" found in each source it ran on. */
+  const [sourceContents, setSourceContents] = useSessionState<Record<string, GitSkillPreview[]>>("install:source-contents", {});
   const [gitUrl, setGitUrl] = useState("");
   const [gitLoading, setGitLoading] = useState(false);
   const [gitCancelKey, setGitCancelKey] = useState<string | null>(null);
@@ -153,11 +161,12 @@ export function InstallSkills() {
   const installedBySourceRef = useMemo(() => {
     const ids = new Map<string, string>();
     for (const skill of managedSkills) {
+      for (const ref of gitMarketRefs(skill)) ids.set(ref, skill.id);
       if (skill.source_type === "skillssh" && skill.source_ref) {
-        ids.set(skill.source_ref, skill.id);
+        ids.set(skill.source_ref.toLowerCase(), skill.id);
       } else if (skill.source_type === "well-known" && skill.source_ref) {
         const site = skill.source_ref.match(SKILLS_SH_SITE_REF);
-        if (site) ids.set(`${site[1]}/${site[2]}`, skill.id);
+        if (site) ids.set(`${site[1]}/${site[2]}`.toLowerCase(), skill.id);
       }
     }
     return ids;
@@ -474,6 +483,67 @@ export function InstallSkills() {
     }
   };
 
+  const handleInstallAll = async (source: string) => {
+    const url = sourceRepoUrl(source);
+    setInstalling(url);
+    installAllCancelled.current = false;
+    const toastId = toast.loading(t("install.toast.cloning"));
+    let unlisten: (() => void) | null = null;
+    let checkout: string | null = null;
+
+    try {
+      unlisten = await listen<{ skill_id: string; detail?: string }>("install-progress", (event) => {
+        const detail = event.payload.detail?.trim();
+        if (event.payload.skill_id !== url || !detail) return;
+        toast.loading(`${t("install.toast.cloning")}\n${detail}`, { id: toastId });
+      });
+      // The backend only notices a cancel while it is downloading.
+      const preview = installAllCancelled.current ? null : await api.previewGitInstall(url);
+      checkout = preview?.temp_dir ?? null;
+      if (!preview || installAllCancelled.current) {
+        toast.info(t("install.toast.cancelled"), { id: toastId });
+        return;
+      }
+      setInstallAllCopying(true);
+      // Asked for again: the library may have changed during the download.
+      const library = await api.getManagedSkills();
+      const items = missingItems(preview.skills, library, source);
+      let installedIds: string[] = [];
+      if (items.length > 0) {
+        toast.loading(t("install.toast.installingAll", { count: items.length }), { id: toastId });
+        checkout = null; // Installing removes it.
+        try {
+          installedIds = await api.confirmGitInstall(url, preview.temp_dir, items);
+        } finally {
+          // Also after a failure: the skills before it are installed.
+          await Promise.all([refreshPresets(), refreshManagedSkills()]);
+        }
+      }
+      if (preview.skills.length === 0) {
+        toast.error(t("install.gitPreview.empty"), { id: toastId });
+        return;
+      }
+      setSourceContents((prev) => ({ ...prev, [source]: preview.skills }));
+      toast.success(
+        items.length > 0
+          ? t("install.toast.successMany", { count: items.length })
+          : t("install.toast.nothingToInstall", { source }),
+        { id: toastId, ...(installedIds.length > 0 && nextSteps(installedIds)) }
+      );
+    } catch (error: unknown) {
+      if (getErrorKind(error) === "cancelled") {
+        toast.info(t("install.toast.cancelled"), { id: toastId });
+      } else {
+        toast.error(getErrorMessage(error, t("common.error")), { id: toastId });
+      }
+    } finally {
+      if (checkout) api.cancelGitPreview(checkout).catch(() => {});
+      setInstalling(null);
+      setInstallAllCopying(false);
+      unlisten?.();
+    }
+  };
+
   const handleCancelInstall = (cancelKey: string) => {
     api.cancelInstall(cancelKey).catch(() => {
       // Ignore race: install may have completed before cancel request arrives.
@@ -490,7 +560,7 @@ export function InstallSkills() {
 
   /** `only`: tick just these directories, or for a known repository what is not installed yet. */
   const previewRepo = async (url: string, only?: string[] | InstalledRepo) => {
-    if (!url) return;
+    if (!url || installing !== null) return;
     setGitLoading(true);
     setGitCancelKey(url);
 
@@ -724,6 +794,11 @@ export function InstallSkills() {
     }
     return filtered;
   }, [marketSkills, marketSourceFilter, debouncedMarketQuery]);
+
+  // Removing one of its skills brings the button back.
+  const sourceSkills = skillsFromSource(managedSkills, marketSourceFilter);
+  const sourceComplete = marketSourceFilter in sourceContents &&
+    missingItems(sourceContents[marketSourceFilter], managedSkills, marketSourceFilter).length === 0;
 
   const totalMarketPages = Math.max(1, Math.ceil(filteredMarketSkills.length / MARKET_PAGE_SIZE));
   const currentMarketPage = Math.min(marketPage, totalMarketPages);
@@ -1075,6 +1150,48 @@ export function InstallSkills() {
             <div className="pb-8">
               <div ref={marketListRef} className="scroll-mt-4" />
 
+              {marketSourceFilter.includes("/") ? (
+                <div className="app-panel mb-2.5 flex items-center gap-2.5 px-3 py-2.5">
+                  <img
+                    src={`https://github.com/${marketSourceFilter.split("/")[0]}.png?size=32`}
+                    alt=""
+                    className="h-6 w-6 shrink-0 rounded-full border border-border-subtle"
+                  />
+                  <h2 className="min-w-0 flex-1 truncate text-[14px] font-semibold text-secondary">
+                    @{marketSourceFilter}
+                  </h2>
+                  {installing === sourceRepoUrl(marketSourceFilter) ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        installAllCancelled.current = true;
+                        handleCancelInstall(sourceRepoUrl(marketSourceFilter));
+                      }}
+                      disabled={installAllCopying}
+                      className="app-button-secondary shrink-0 py-1.5"
+                    >
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      {installAllCopying ? t("install.installing") : t("install.cancel")}
+                    </button>
+                  ) : sourceComplete ? (
+                    <span className="inline-flex shrink-0 items-center gap-1.5 px-2 py-1.5 text-[13px] font-medium text-accent-light">
+                      <Check className="h-3.5 w-3.5" />
+                      {t("install.installedCount", { count: sourceSkills.length })}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleInstallAll(marketSourceFilter)}
+                      disabled={installing !== null || gitLoading}
+                      className="app-button-primary shrink-0 py-1.5"
+                    >
+                      <DownloadCloud className="h-3.5 w-3.5" />
+                      {t("install.installAll")}
+                    </button>
+                  )}
+                </div>
+              ) : null}
+
               {filteredMarketSkills.length === 0 ? (
                 <div className="app-panel flex flex-col items-center justify-center rounded-xl px-6 py-14 text-center">
                   <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-background text-muted">
@@ -1095,7 +1212,7 @@ export function InstallSkills() {
                       const showSkillId = skill.skill_id.trim() !== displayName.trim();
                       const owner = skill.source.split("/")[0];
                       const sourceRef = `${skill.source}/${skill.skill_id}`;
-                      const installedId = installedBySourceRef.get(sourceRef);
+                      const installedId = installedBySourceRef.get(sourceRef.toLowerCase());
 
                       return (
                       <div
@@ -1583,7 +1700,7 @@ export function InstallSkills() {
                 ) : (
                   <button
                     onClick={handleGitPreview}
-                    disabled={!gitUrl.trim()}
+                    disabled={!gitUrl.trim() || installing !== null}
                     className={cn(
                       "flex w-full",
                       gitUrl.trim() && findInstalledByGitUrl(gitUrl)
@@ -1607,7 +1724,7 @@ export function InstallSkills() {
                         key={repo.url}
                         type="button"
                         onClick={() => previewRepo(repo.url, repo)}
-                        disabled={gitLoading}
+                        disabled={gitLoading || installing !== null}
                         className="max-w-full truncate rounded-full bg-surface-hover px-2.5 py-0.5 text-[12px] font-medium text-tertiary transition-colors hover:text-primary disabled:opacity-50"
                       >
                         {repo.label} <span className="tabular-nums text-muted">{repo.installed.length}</span>
