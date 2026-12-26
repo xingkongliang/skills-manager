@@ -76,7 +76,7 @@ describe("getSkillSourceLinks", () => {
 
   it("opens the repo itself on other hosts, without credentials", () => {
     expect(links("git", "http://me:token@git.example.com:3000/team/repo.git", { source_subpath: "skills/a" })?.primary)
-      .toEqual({ href: "http://git.example.com:3000/team/repo", provider: "git.example.com", label: "team/repo" });
+      .toEqual({ href: "http://git.example.com:3000/team/repo", provider: "git.example.com", label: "git.example.com/team/repo" });
   });
 
   it("gives a skills.sh repo skill both its GitHub folder and its listing", () => {
@@ -93,7 +93,7 @@ describe("getSkillSourceLinks", () => {
   it("opens the listing of a skills.sh site skill, not the downloaded file", () => {
     const page = "https://skills.sh/site/example.com/demo";
     expect(links("well-known", page, { source_ref_resolved: "https://example.com/demo.zip" })).toEqual({
-      primary: { href: page, provider: "skills.sh", label: "site/example.com/demo" }, listingHref: null,
+      primary: { href: page, provider: "skills.sh", label: "skills.sh/site/example.com/demo" }, listingHref: null,
     });
   });
 

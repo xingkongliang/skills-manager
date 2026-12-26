@@ -27,11 +27,11 @@ export function SkillSourceLinks({ links: { primary, listingHref } }: { links: L
         type="button"
         onClick={() => open(primary.href)}
         title={primary.href}
-        aria-label={`${primary.provider} ${primary.label}`}
+        aria-label={onGitHub ? `GitHub ${primary.label}` : undefined}
         className={linkClass}
       >
         <Icon className="h-3.5 w-3.5 shrink-0" />
-        <span className="truncate">{onGitHub ? primary.label : `${primary.provider}/${primary.label}`}</span>
+        <span className="truncate">{primary.label}</span>
         {arrow}
       </button>
       {listingHref && (
