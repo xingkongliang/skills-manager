@@ -699,7 +699,10 @@ fn sparse_clone_into(
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    run_git_watched(sparse_clone_command(dest, url, branch, proxy_url), cancel, on_progress)
+}
 
+fn sparse_clone_command(dest: &Path, url: &str, branch: Option<&str>, proxy_url: Option<&str>) -> Command {
     let mut command = git_command();
     command
         .arg("clone")
@@ -718,7 +721,7 @@ fn sparse_clone_into(
         command.arg("--branch").arg(branch);
     }
     command.arg("--progress").arg(url).arg(dest);
-    run_git_watched(command, cancel, on_progress)
+    command
 }
 
 /// Point the cache's sparse checkout at `subpath` and materialize it.
@@ -1579,7 +1582,17 @@ fn normalize_url(url: &str) -> (String, Option<String>, Option<String>) {
 pub fn list_skill_ids(url: &str, proxy_url: Option<&str>) -> Result<Vec<String>> {
     let dir = std::env::temp_dir().join(format!("{CLONE_TEMP_PREFIX}{}", uuid::Uuid::new_v4()));
     let ids = (|| {
-        sparse_clone_into(&dir, url, None, None, proxy_url, &None)?;
+        // GitHub asks for a sign-in when a repository is gone. Nobody asked to
+        // install anything yet, so fail instead of opening a prompt.
+        let mut clone = sparse_clone_command(&dir, url, None, proxy_url);
+        clone.envs([
+            ("GIT_TERMINAL_PROMPT", "0"),
+            ("GIT_ASKPASS", ""),
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "credential.helper"),
+            ("GIT_CONFIG_VALUE_0", ""),
+        ]);
+        run_git_watched(clone, None, &None)?;
         let scope = [&["sparse-checkout", "set", "--no-cone"], skill_metadata::SKILL_DIR_MARKERS].concat();
         run_git_watched_at(&dir, &scope, proxy_url, None, &None)?;
         let mut patterns = OpenOptions::new().append(true).open(dir.join(".git/info/sparse-checkout"))?;
