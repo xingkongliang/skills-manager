@@ -479,7 +479,6 @@
     "removeAll": "모두 삭제",
     "removeAllConfirm": "@{{source}}의 스킬 {{count}}개를 영구히 삭제할까요? 중앙 라이브러리 파일, 프리셋 연결, 동기화 대상 에이전트와의 연결이 함께 지워집니다.",
     "allInstalled": "{{count}}개 모두 설치됨",
-    "gone": "더 이상 제공되지 않음",
     "viewOnWeb": "skills.sh에서 보기",
     "pagination": {
       "summary": "스킬 {{total}}개 중 {{start}}~{{end}}번째",

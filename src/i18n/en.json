@@ -554,7 +554,6 @@
     "removeAll": "Remove all",
     "removeAllConfirm": "Delete {{count}} skill(s) from @{{source}} permanently? This removes their central library files, preset links, and synced agent targets.",
     "allInstalled": "All {{count}} installed",
-    "gone": "No longer available",
     "viewOnWeb": "View on skills.sh",
     "pagination": {
       "summary": "Showing {{start}} - {{end}} of {{total}} skills",

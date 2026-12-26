@@ -54,9 +54,9 @@ beforeEach(() => {
   mocks.invoke.mockReset();
   mocks.library = [installed("a")];
   mocks.invoke.mockImplementation(async (cmd: string) => {
-    if (cmd === "fetch_leaderboard") return ["a", "Hidden", "gone"].map(listed);
+    if (cmd === "fetch_leaderboard") return [listed("a"), listed("gone")];
     if (cmd === "preview_git_install") {
-      return { temp_dir: "/tmp/x", skills: ["a", "b", "c"].map((name) => ({ rel_path: name, name, description: null })), all_ids: ["a", "b", "c", "hidden"] };
+      return { temp_dir: "/tmp/x", skills: ["a", "b", "c"].map((name) => ({ rel_path: name, name, description: null })) };
     }
     if (cmd === "get_managed_skills") return mocks.library;
     if (cmd === "confirm_git_install") return ["b", "c"];
@@ -92,9 +92,6 @@ it("installs what the repository holds and the library lacks, in one click", asy
   mount(<InstallSkills />);
   expect(button(node, "install.installAll")).toBeUndefined();
   expect(node.textContent).toContain("install.allInstalled");
-  // Only the card of a skill found nowhere in the repository loses its button.
-  expect(node.textContent!.split("install.gone")).toHaveLength(2);
-  expect(node.querySelectorAll('[title="install.oneClickInstall"]')).toHaveLength(1);
 
   mocks.library = ["a", "b"].map(installed);
   mount(<InstallSkills />);

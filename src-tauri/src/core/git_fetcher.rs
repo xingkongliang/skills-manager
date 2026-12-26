@@ -1572,22 +1572,6 @@ fn normalize_url(url: &str) -> (String, Option<String>, Option<String>) {
     (trimmed.to_string(), None, None)
 }
 
-/// Every id [`find_skill_dir`] would find in this checkout, also outside the
-/// folder a preview lists. Keep the two in step.
-pub fn all_skill_ids(repo_dir: &Path) -> Vec<String> {
-    walkdir::WalkDir::new(repo_dir)
-        .max_depth(6)
-        .into_iter()
-        .flatten()
-        .filter(|entry| skill_metadata::is_valid_skill_dir(entry.path()))
-        .flat_map(|entry| {
-            let directory = entry.file_name().to_string_lossy().into_owned();
-            [Some(directory), skill_metadata::parse_skill_md(entry.path()).name]
-        })
-        .flatten()
-        .collect()
-}
-
 pub fn find_skill_dir(repo_dir: &Path, skill_id: Option<&str>) -> Result<PathBuf> {
     // If skill_id provided, look for it specifically. Each branch must validate
     // that the resolved dir actually contains a SKILL.md — otherwise it returns
@@ -2027,20 +2011,6 @@ mod tests {
     }
 
     // ── find_skill_dir ──
-
-    #[test]
-    fn all_skill_ids_match_what_find_skill_dir_finds() {
-        let tmp = tempdir().unwrap();
-        for (dir, name) in [("skills/a", "a"), (".claude/skills/b", "b-name")] {
-            fs::create_dir_all(tmp.path().join(dir)).unwrap();
-            fs::write(tmp.path().join(dir).join("SKILL.md"), format!("---\nname: {name}\n---")).unwrap();
-        }
-        fs::create_dir_all(tmp.path().join("skills/empty")).unwrap();
-        let ids = all_skill_ids(tmp.path());
-        for id in ["a", "b", "b-name", "empty", "gone"] {
-            assert_eq!(ids.iter().any(|i| i == id), find_skill_dir(tmp.path(), Some(id)).is_ok(), "{id}");
-        }
-    }
 
     #[test]
     fn find_skill_dir_root_with_skill_md() {
