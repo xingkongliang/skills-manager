@@ -552,7 +552,6 @@
     "oneClickInstall": "一键安装",
     "installAll": "全部安装",
     "allInstalled": "全部 {{count}} 个已安装",
-    "gone": "已下架",
     "viewOnWeb": "在 skills.sh 查看",
     "pagination": {
       "summary": "显示第 {{start}} - {{end}} 项，共 {{total}} 个 Skill",

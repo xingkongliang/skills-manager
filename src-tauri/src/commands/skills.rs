@@ -530,8 +530,6 @@ pub struct GitSkillPreview {
 pub struct GitPreviewResult {
     pub temp_dir: String,
     pub skills: Vec<GitSkillPreview>,
-    /// Ids a single install would find, also outside `skills`. Empty for a website.
-    pub all_ids: Vec<String>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -1748,7 +1746,6 @@ pub async fn preview_git_install(
                 Ok(GitPreviewResult {
                     temp_dir: downloaded.temp_dir.to_string_lossy().to_string(),
                     skills,
-                    all_ids: vec![],
                 })
             })();
             if result.is_err() {
@@ -1819,7 +1816,6 @@ pub async fn preview_git_install(
             Ok(GitPreviewResult {
                 temp_dir: temp_dir.to_string_lossy().to_string(),
                 skills,
-                all_ids: git_fetcher::all_skill_ids(&temp_dir),
             })
         };
 
