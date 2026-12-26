@@ -81,9 +81,8 @@ export function InstallSkills() {
   const installAllCancelled = useRef(false);
   /** What "Install all" learned of a source: how many skills make it complete, and every id it holds. */
   const [knownSources, setKnownSources] = useSessionState<Record<string, { count: number; ids: string[] }>>("install:sources", {});
-  /** What the removal dialog asks about: exactly these are deleted, whatever changes meanwhile.
-   *  `source` is set for "Remove all", not for a single card. */
-  const [removal, setRemoval] = useState<{ source?: string; skills: ManagedSkill[] } | null>(null);
+  /** What "Remove all" asks about: exactly these are deleted, whatever changes meanwhile. */
+  const [removal, setRemoval] = useState<{ source: string; skills: ManagedSkill[] } | null>(null);
   const [gitUrl, setGitUrl] = useState("");
   const [gitLoading, setGitLoading] = useState(false);
   const [gitCancelKey, setGitCancelKey] = useState<string | null>(null);
@@ -555,17 +554,11 @@ export function InstallSkills() {
     }
   };
 
-  const handleRemove = async () => {
+  const handleRemoveAll = async () => {
     if (!removal) return;
     try {
       const result = await api.deleteManagedSkills(removal.skills.map((skill) => skill.id));
-      if (result.deleted > 0) {
-        toast.success(
-          removal.source
-            ? t("mySkills.batchDeleted", { count: result.deleted })
-            : `${removal.skills[0].name} ${t("mySkills.deleted")}`
-        );
-      }
+      if (result.deleted > 0) toast.success(t("mySkills.batchDeleted", { count: result.deleted }));
       if (result.failed.length > 0) toast.error(t("mySkills.batchDeleteFailed", { count: result.failed.length }));
       if (result.kept_copies.length > 0) {
         toast.warning(t("mySkills.keptCopiesOnDelete", { paths: result.kept_copies.join(", ") }));
@@ -1301,17 +1294,12 @@ export function InstallSkills() {
                               <ExternalLink className="h-3.5 w-3.5" />
                             </button>
                             {installedId ? (
-                              <button
-                                type="button"
-                                onClick={() => setRemoval({ skills: managedSkills.filter(({ id }) => id === installedId) })}
-                                disabled={installing !== null || gitLoading}
-                                className="group/remove rounded-md border border-emerald-500/20 bg-emerald-500/10 p-1 text-emerald-600 transition-colors hover:border-red-500/30 hover:bg-red-500/10 hover:text-red-600 focus-visible:border-red-500/30 focus-visible:bg-red-500/10 focus-visible:text-red-600 disabled:pointer-events-none dark:text-emerald-400 dark:hover:text-red-400 dark:focus-visible:text-red-400"
-                                title={t("mySkills.delete")}
-                                aria-label={`${t("install.installed")}: ${t("mySkills.delete")}`}
+                              <span
+                                className="rounded-md border border-emerald-500/20 bg-emerald-500/10 p-1 text-emerald-600 dark:text-emerald-400"
+                                title={t("install.installed")}
                               >
-                                <Check className="h-3.5 w-3.5 group-hover/remove:hidden group-focus-visible/remove:hidden" />
-                                <Trash2 className="hidden h-3.5 w-3.5 group-hover/remove:block group-focus-visible/remove:block" />
-                              </button>
+                                <Check className="h-3.5 w-3.5" />
+                              </span>
                             ) : gone ? null : installing === skill.id ? (
                               <button
                                 onClick={() => handleCancelInstall(`${skill.source}/${skill.skill_id}`)}
@@ -1793,16 +1781,12 @@ export function InstallSkills() {
 
       <ConfirmDialog
         open={removal !== null}
-        title={t(removal?.source ? "install.removeAll" : "mySkills.delete")}
-        message={
-          removal?.source
-            ? t("install.removeAllConfirm", { count: removal.skills.length, source: removal.source })
-            : t("mySkills.deleteConfirm", { name: removal?.skills[0].name })
-        }
-        details={removal?.source ? removal.skills.map((skill) => skill.name) : undefined}
+        title={t("install.removeAll")}
+        message={t("install.removeAllConfirm", { count: removal?.skills.length ?? 0, source: removal?.source ?? "" })}
+        details={removal?.skills.map((skill) => skill.name)}
         lockWhileRunning
         onClose={() => setRemoval(null)}
-        onConfirm={handleRemove}
+        onConfirm={handleRemoveAll}
       />
 
       {/* Git preview / selection dialog */}

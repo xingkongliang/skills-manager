@@ -12,7 +12,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("../lib/openUrl", () => ({ openUrl: vi.fn() }));
 vi.mock("react-i18next", () => {
-  const t = (key: string, options?: { name?: string }) => (options?.name ? `${key} ${JSON.stringify({ name: options.name })}` : key);
+  const t = (key: string) => key;
   return { useTranslation: () => ({ t }) };
 });
 vi.mock("react-router-dom", () => {
@@ -114,19 +114,6 @@ it("removes the source's skills, and only those, once confirmed", async () => {
   mocks.library = [mocks.library[2]];
   mount(<InstallSkills />);
   expect(button(node, "install.removeAll")).toBeUndefined();
-});
-
-it("removes the one skill behind a card's check, once confirmed", async () => {
-  // The repository's copy got a number, as another source holds the name.
-  mocks.library = [{ ...installed("a"), id: "local", source_type: "local", source_ref: "/a", source_ref_resolved: null }, { ...installed("a"), id: "copy", name: "a-2" }];
-  const node = await openSource();
-  act(() => node.querySelector<HTMLButtonElement>('button[title="mySkills.delete"]')!.click());
-  expect(node.textContent).toContain('mySkills.deleteConfirm {"name":"a-2"}');
-  expect(calls("delete_managed_skills")).toEqual([]);
-  mocks.invoke.mockResolvedValue({ deleted: 1, failed: [], kept_copies: [] });
-  act(() => button(node, "common.delete")!.click());
-  await settle();
-  expect(calls("delete_managed_skills")).toEqual([["delete_managed_skills", { skillIds: ["copy"] }]]);
 });
 
 it("installs nothing when cancelled as the download finishes", async () => {
