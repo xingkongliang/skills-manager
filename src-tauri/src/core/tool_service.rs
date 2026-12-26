@@ -39,55 +39,6 @@ pub fn get_disabled_tools(store: &SkillStore) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Default ordering for the agent list, roughly most- to least-known.
-///
-/// The settings page groups agents by whether they were detected on this
-/// machine, so this order is what a user sees while scanning the *undetected*
-/// list looking for something to install — which makes "how likely is this to
-/// be the one they mean" the only useful sort key.
-///
-/// Ranked 2026-08-07 from GitHub stars for the open-source agents (openclaw
-/// 385k, hermes 227k, opencode 194k, claude-code 141k, gemini-cli 106k, codex
-/// 104k, openhands 83k, cline 66k, goose 52k, continue 35k, then a 24–27k
-/// cluster: deepagents, crush, qwen-code, kilocode, roo-code) and from market
-/// position for the closed-source ones (Copilot ~42% share / 20M+ users,
-/// Cursor $2B ARR / 1M+ paying seats, Windsurf the third major editor).
-///
-/// The two units are not directly comparable, so the head blends them rather
-/// than pretending stars rank a product with no public repo. Stars also
-/// overstate the general-purpose assistants — openclaw and hermes draw
-/// stargazers far beyond the people who code with them daily — so they sit
-/// below the agents this app most often syncs skills to, not at the very top
-/// their raw counts would buy.
-///
-/// Agents past the end of this list fall through in adapter-registration
-/// order. Re-measure before editing; do not reorder on impressions.
-const DEFAULT_PRIORITY_ORDER: &[&str] = &[
-    "claude_code",
-    "codex",
-    "cursor",
-    "github_copilot",
-    "gemini_cli",
-    "opencode",
-    "openclaw",
-    "hermes",
-    "openhands",
-    "cline",
-    "goose",
-    "windsurf",
-    "continue",
-    "grok",
-    "antigravity",
-    "qwen_code",
-    "crush",
-    "kilo_code",
-    "roo_code",
-    "deepagents",
-    "amp",
-    "kiro",
-    "omp_agent",
-];
-
 pub fn get_tool_order(store: &SkillStore) -> Vec<String> {
     store
         .get_setting("tool_order")
@@ -103,55 +54,14 @@ pub fn set_tool_order(store: &SkillStore, order: &[String]) -> Result<(), AppErr
     store.set_setting("tool_order", &json).map_err(AppError::db)
 }
 
-/// Merge a saved tool order with the actual list of available tool keys.
-/// - Keeps saved entries in their saved order (filtering out keys that no longer exist).
-/// - If saved is empty, seeds with the built-in default priority list.
-/// - Slots a newly-registered priority agent into its canonical position
-///   (right after the previous priority agent already present) so e.g. a new
-///   built-in `grok` lands next to `codex` even for users who already have a
-///   saved order, instead of being dumped at the bottom.
-/// - Appends any remaining keys (non-priority new agents) at the end in their
-///   natural adapter order.
-fn merge_order(saved: &[String], all_keys: &[String]) -> Vec<String> {
-    let all_set: HashSet<&str> = all_keys.iter().map(|s| s.as_str()).collect();
-    let mut out: Vec<String> = Vec::with_capacity(all_keys.len());
-
-    for k in saved {
-        if all_set.contains(k.as_str()) && !out.iter().any(|x| x == k) {
-            out.push(k.clone());
-        }
-    }
-
-    if out.is_empty() {
-        for k in DEFAULT_PRIORITY_ORDER {
-            if all_set.contains(*k) {
-                out.push((*k).to_string());
-            }
-        }
-    }
-
-    let mut anchor: Option<usize> = None;
-    for key in DEFAULT_PRIORITY_ORDER {
-        if !all_set.contains(*key) {
-            continue;
-        }
-        match out.iter().position(|x| x == key) {
-            Some(idx) => anchor = Some(idx),
-            None => {
-                let insert_at = anchor.map_or(0, |a| a + 1);
-                out.insert(insert_at, (*key).to_string());
-                anchor = Some(insert_at);
-            }
-        }
-    }
-
-    for k in all_keys {
-        if !out.iter().any(|x| x == k) {
-            out.push(k.clone());
-        }
-    }
-
-    out
+/// Agents in use (installed and enabled) first, in the order the user dragged
+/// them into, then everything else. Agents without a dragged place go by name.
+fn sort_tools(infos: &mut [ToolInfo], saved: &[String]) {
+    infos.sort_by_cached_key(|info| {
+        let in_use = info.installed && info.enabled;
+        let place = saved.iter().position(|key| in_use && *key == info.key);
+        (!in_use, place.unwrap_or(usize::MAX), info.display_name.to_lowercase())
+    });
 }
 
 pub fn disabled_tools_set(store: &SkillStore) -> HashSet<String> {
@@ -295,7 +205,7 @@ pub fn list_tool_info(store: &SkillStore) -> Vec<ToolInfo> {
         .collect();
     let adapters = tool_adapters::all_tool_adapters(store);
     let installed: Vec<_> = adapters.iter().filter(|a| a.is_installed()).cloned().collect();
-    let infos: Vec<ToolInfo> = adapters
+    let mut infos: Vec<ToolInfo> = adapters
         .into_iter()
         .map(|adapter| ToolInfo {
             read_by: scenario_service::read_by(&installed, &adapter),
@@ -328,15 +238,8 @@ pub fn list_tool_info(store: &SkillStore) -> Vec<ToolInfo> {
         })
         .collect();
 
-    let saved = get_tool_order(store);
-    let all_keys: Vec<String> = infos.iter().map(|i| i.key.clone()).collect();
-    let ordered_keys = merge_order(&saved, &all_keys);
-
-    let mut by_key: HashMap<String, ToolInfo> = infos.into_iter().map(|i| (i.key.clone(), i)).collect();
-    ordered_keys
-        .into_iter()
-        .filter_map(|k| by_key.remove(&k))
-        .collect()
+    sort_tools(&mut infos, &get_tool_order(store));
+    infos
 }
 
 pub fn migrate_legacy_tool_keys(store: &SkillStore) -> Result<(), AppError> {
@@ -470,96 +373,58 @@ mod tests {
     use tempfile::tempdir;
 
 
-    fn v(keys: &[&str]) -> Vec<String> {
-        keys.iter().map(|s| s.to_string()).collect()
+    fn sorted(tools: &[(&str, bool, bool)], saved: &[&str]) -> Vec<String> {
+        let mut infos: Vec<ToolInfo> = tools
+            .iter()
+            .map(|(name, installed, enabled)| ToolInfo {
+                key: name.to_lowercase(),
+                display_name: name.to_string(),
+                installed: *installed,
+                skills_dir: String::new(),
+                enabled: *enabled,
+                is_custom: false,
+                has_path_override: false,
+                project_relative_skills_dir: None,
+                has_project_path_override: false,
+                category: ToolCategory::Coding,
+                icon: None,
+                also_reads: vec![],
+                read_by: vec![],
+            })
+            .collect();
+        let saved: Vec<String> = saved.iter().map(|key| key.to_string()).collect();
+        sort_tools(&mut infos, &saved);
+        infos.into_iter().map(|info| info.display_name).collect()
     }
 
     #[test]
-    fn fresh_install_uses_default_priority_order() {
-        let all = v(&[
-            "cursor",
-            "claude_code",
-            "omp_agent",
-            "codex",
-            "grok",
-            "gemini_cli",
-            "opencode",
-        ]);
-        let order = merge_order(&[], &all);
-        // Priority list comes first, then remaining adapters in their natural order.
-        assert_eq!(order[0], "claude_code");
-        assert_eq!(order[1], "codex");
-        assert_eq!(order[2], "cursor");
-        // omp_agent is last in the priority list, so it sits behind every other
-        // ranked agent rather than near the top.
-        let opencode = order.iter().position(|k| k == "opencode").unwrap();
-        let omp = order.iter().position(|k| k == "omp_agent").unwrap();
-        assert!(omp > opencode);
+    fn agents_in_use_come_first_then_all_go_by_name() {
+        let tools = [
+            ("Zed", true, true),
+            ("Goose", true, false),
+            ("Amp", false, true),
+            ("iFlow", true, true),
+            ("Codex", true, true),
+        ];
+        assert_eq!(sorted(&tools, &[]), ["Codex", "iFlow", "Zed", "Amp", "Goose"]);
     }
 
     #[test]
-    fn unranked_agents_follow_the_ranked_ones() {
-        // `pochi` is not in DEFAULT_PRIORITY_ORDER, so it falls through to the
-        // tail even though the adapter list happens to mention it first.
-        let all = v(&["pochi", "claude_code", "cline"]);
-        let order = merge_order(&[], &all);
-        assert_eq!(order, v(&["claude_code", "cline", "pochi"]));
-    }
-
-    #[test]
-    fn new_priority_agent_slots_after_its_predecessor() {
-        // Existing user whose saved order predates `cursor`, the agent ranked
-        // immediately after `codex`.
-        let saved = v(&["claude_code", "codex", "gemini_cli", "opencode"]);
-        let all = v(&["claude_code", "codex", "cursor", "gemini_cli", "opencode"]);
-        let order = merge_order(&saved, &all);
-        let codex = order.iter().position(|k| k == "codex").unwrap();
-        assert_eq!(order[codex + 1], "cursor", "cursor must land right after codex");
-        // Existing entries keep their relative order.
-        assert!(
-            order.iter().position(|k| k == "gemini_cli").unwrap()
-                < order.iter().position(|k| k == "opencode").unwrap()
+    fn a_dragged_order_only_moves_agents_in_use() {
+        let tools = [
+            ("Codex", true, true),
+            ("Zed", true, true),
+            ("Claude", true, true),
+            ("Amp", false, true),
+            ("Goose", true, false),
+        ];
+        // Goose and Amp were dragged up while in use; Claude was enabled later.
+        assert_eq!(
+            sorted(&tools, &["goose", "zed", "codex", "amp"]),
+            ["Zed", "Codex", "Claude", "Amp", "Goose"]
         );
     }
 
-    #[test]
-    fn new_agent_anchors_to_its_ranked_predecessor_within_the_saved_order() {
-        // A saved order the user has rearranged, so the ranked predecessor sits
-        // somewhere other than where DEFAULT_PRIORITY_ORDER would put it.
-        let saved = v(&["claude_code", "codex", "grok", "gemini_cli", "cursor", "opencode"]);
-        let all = v(&[
-            "cursor",
-            "claude_code",
-            "omp_agent",
-            "codex",
-            "grok",
-            "gemini_cli",
-            "opencode",
-        ]);
-        let order = merge_order(&saved, &all);
-        let grok = order.iter().position(|k| k == "grok").unwrap();
-        let omp_agent = order.iter().position(|k| k == "omp_agent").unwrap();
-        let claude_code = order.iter().position(|k| k == "claude_code").unwrap();
-        // omp_agent is last in DEFAULT_PRIORITY_ORDER, so its anchor is grok —
-        // the last ranked agent ahead of it that this user has — and it lands
-        // wherever *the user* put grok. That is deliberately not "after every
-        // mainstream agent": gemini_cli, cursor and opencode follow grok in
-        // this saved order, so omp_agent precedes them. The guarantee under
-        // test is the anchoring, not an absolute position.
-        assert_eq!(order[grok + 1], "omp_agent");
-        assert!(
-            omp_agent > claude_code + 1,
-            "omp_agent must not sit right after claude_code"
-        );
-    }
-
-    #[test]
-    fn non_priority_new_agent_appends_at_end() {
-        let saved = v(&["claude_code", "codex"]);
-        let all = v(&["claude_code", "codex", "some_new_tool"]);
-        let order = merge_order(&saved, &all);
-        assert_eq!(order.last().unwrap(), "some_new_tool");
-    }
     #[test]
     fn migrates_custom_omp_agent_to_builtin_overrides() {
         let tmp = tempdir().unwrap();
