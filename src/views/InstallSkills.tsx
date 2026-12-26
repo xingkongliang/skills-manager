@@ -31,7 +31,7 @@ import { cn } from "../utils";
 import { useApp } from "../context/AppContext";
 import { useSessionState } from "../hooks/useSessionState";
 import * as api from "../lib/tauri";
-import type { ManagedSkill, ScanResult, SkillsShSkill, BatchImportResult, GitPreviewResult } from "../lib/tauri";
+import type { GitSkillPreview, ManagedSkill, ScanResult, SkillsShSkill, BatchImportResult, GitPreviewResult } from "../lib/tauri";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "../lib/openUrl";
 import { useLocation, useSearchParams, useNavigate } from "react-router-dom";
@@ -79,8 +79,8 @@ export function InstallSkills() {
   const [installing, setInstalling] = useState<string | null>(null);
   const [installAllCopying, setInstallAllCopying] = useState(false);
   const installAllCancelled = useRef(false);
-  /** Sources "Install all" completed, with how many of their skills the library then held. */
-  const [completeSources, setCompleteSources] = useSessionState<Record<string, number>>("install:complete-sources", {});
+  /** What "Install all" found in each source it ran on. */
+  const [sourceContents, setSourceContents] = useSessionState<Record<string, GitSkillPreview[]>>("install:source-contents", {});
   /** What "Remove all" asks about: exactly these are deleted, whatever changes meanwhile. */
   const [removal, setRemoval] = useState<{ source: string; skills: ManagedSkill[] } | null>(null);
   const [gitUrl, setGitUrl] = useState("");
@@ -527,7 +527,7 @@ export function InstallSkills() {
         toast.error(t("install.gitPreview.empty"), { id: toastId });
         return;
       }
-      setCompleteSources((prev) => ({ ...prev, [source]: skillsFromSource(library, source).length + items.length }));
+      setSourceContents((prev) => ({ ...prev, [source]: preview.skills }));
       toast.success(
         items.length > 0
           ? t("install.toast.successMany", { count: items.length })
@@ -817,7 +817,8 @@ export function InstallSkills() {
 
   // Removing one of its skills brings the button back.
   const sourceSkills = skillsFromSource(managedSkills, marketSourceFilter);
-  const sourceComplete = sourceSkills.length >= (completeSources[marketSourceFilter] ?? Infinity);
+  const sourceComplete = marketSourceFilter in sourceContents &&
+    missingItems(sourceContents[marketSourceFilter], managedSkills, marketSourceFilter).length === 0;
 
   const totalMarketPages = Math.max(1, Math.ceil(filteredMarketSkills.length / MARKET_PAGE_SIZE));
   const currentMarketPage = Math.min(marketPage, totalMarketPages);
