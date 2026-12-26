@@ -1592,6 +1592,8 @@ pub fn with_skill_files<T>(
         clone.envs([
             ("GIT_TERMINAL_PROMPT", "0"),
             ("GIT_ASKPASS", ""),
+            // A git config may rewrite GitHub addresses to SSH, which prompts too.
+            ("GIT_ALLOW_PROTOCOL", "https:file"),
             ("GIT_CONFIG_COUNT", "1"),
             ("GIT_CONFIG_KEY_0", "credential.helper"),
             ("GIT_CONFIG_VALUE_0", ""),
