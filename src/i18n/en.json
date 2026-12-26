@@ -550,6 +550,10 @@
       "description": "Try another keyword or clear the source filter."
     },
     "oneClickInstall": "Install",
+    "installAll": "Install all",
+    "installedCount": "{{count}} installed",
+    "removeAll": "Remove all",
+    "removeAllConfirm": "Delete {{count}} skill(s) from @{{source}} permanently? This removes their central library files, preset links, and synced agent targets.",
     "viewOnWeb": "View on skills.sh",
     "pagination": {
       "summary": "Showing {{start}} - {{end}} of {{total}} skills",
@@ -569,6 +573,8 @@
       "short": "Agent"
     },
     "toast": {
+      "installingAll": "Installing {{count}} skill(s)...",
+      "nothingToInstall": "Every skill from @{{source}} is already installed",
       "cloning": "Cloning repository...",
       "installing": "Installing {{name}}...",
       "syncing": "Syncing to tools...",
