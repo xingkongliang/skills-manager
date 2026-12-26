@@ -1568,6 +1568,21 @@ pub async fn install_git(
     .await?
 }
 
+/// Ids of the skills a skills.sh `owner/repo` source still holds. skills.sh keeps
+/// listing the ones its repository removed.
+#[tauri::command]
+pub async fn list_source_skill_ids(
+    source: String,
+    store: State<'_, Arc<SkillStore>>,
+) -> Result<Vec<String>, AppError> {
+    let proxy_url = store.proxy_url();
+    tauri::async_runtime::spawn_blocking(move || {
+        let url = format!("https://github.com/{source}.git");
+        git_fetcher::list_skill_ids(&url, proxy_url.as_deref()).map_err(AppError::classify_git_error)
+    })
+    .await?
+}
+
 #[tauri::command]
 pub async fn install_from_skillssh(
     source: String,

@@ -2,6 +2,7 @@
 import { act } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, mount } from "../test-utils/mount";
+import { forgetSessionState } from "../hooks/useSessionState";
 import { InstallSkills } from "./InstallSkills";
 
 // Stable references: effects in the view depend on them.
@@ -60,7 +61,10 @@ beforeEach(() => {
   mocks.invoke.mockReset().mockImplementation(async (cmd: string) =>
     cmd === "preview_git_install" ? { temp_dir: "/tmp/x", skills: repo } : []);
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  forgetSessionState("install:");
+});
 
 it("selects and clears only the skills a search leaves", async () => {
   await open();
@@ -134,4 +138,27 @@ it("offers what a folder import brought in only once the library has it", async 
   expect(mocks.toast.success).not.toHaveBeenCalled();
   await act(async () => refreshed());
   expect(mocks.toast.success).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ["hides what its repository no longer has, except what is installed", async () => ["Alpha"], ["alpha", "kept", "elsewhere"]],
+  ["hides nothing when the repository cannot be read", async () => { throw new Error("offline"); }, ["alpha", "gone", "kept", "elsewhere"]],
+])("opening a source %s", async (_, check, left) => {
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  mocks.search = [new URLSearchParams("tab=market"), () => {}];
+  app.managedSkills = [{ id: "lib-1", name: "kept", source_type: "skillssh", source_ref: "o/r/kept" }];
+  const listed = (name: string, source = "o/r") => ({ id: name, skill_id: name, name, source, installs: 1 });
+  mocks.invoke.mockImplementation(async (cmd: string) =>
+    cmd === "fetch_leaderboard" ? [listed("alpha"), listed("gone"), listed("kept"), listed("elsewhere", "p/q")]
+      : cmd === "list_source_skill_ids" ? check() : []);
+  await open();
+  const cards = () => Array.from(node.querySelectorAll("h3"), (title) => title.textContent);
+  expect(cards()).toEqual(["alpha", "gone", "kept", "elsewhere"]);
+  // The row holds a hidden copy of each pill, for measuring.
+  const pick = (pill: string) =>
+    act(async () => [...node.querySelectorAll("button")].filter((b) => b.textContent!.trim() === pill).at(-1)!.click());
+  await pick("@o/r");
+  expect(mocks.invoke).toHaveBeenCalledWith("list_source_skill_ids", { source: "o/r" });
+  await pick("install.filters.allSources");
+  expect(cards()).toEqual(left);
 });
