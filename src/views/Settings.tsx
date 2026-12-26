@@ -132,7 +132,7 @@ interface AgentGroupDndProps {
 }
 
 function AgentGroupDnd({ items, sensors, dragLabel, onDragEnd, renderAgentCard }: AgentGroupDndProps) {
-  const groupKeys = items.map((t) => t.key);
+  const groupKeys = items.filter((t) => t.installed && t.enabled).map((t) => t.key);
   return (
     <DndContext
       sensors={sensors}
@@ -141,11 +141,15 @@ function AgentGroupDnd({ items, sensors, dragLabel, onDragEnd, renderAgentCard }
     >
       <SortableContext items={groupKeys} strategy={rectSortingStrategy}>
         <div className="grid grid-cols-1 gap-1.5 md:grid-cols-2 xl:grid-cols-3">
-          {items.map((agent) => (
-            <SortableAgentCard key={agent.key} agentKey={agent.key} dragLabel={dragLabel}>
-              {(handle) => renderAgentCard(agent, handle)}
-            </SortableAgentCard>
-          ))}
+          {items.map((agent) =>
+            groupKeys.includes(agent.key) ? (
+              <SortableAgentCard key={agent.key} agentKey={agent.key} dragLabel={dragLabel}>
+                {(handle) => renderAgentCard(agent, handle)}
+              </SortableAgentCard>
+            ) : (
+              <div key={agent.key} className="h-full">{renderAgentCard(agent)}</div>
+            )
+          )}
         </div>
       </SortableContext>
     </DndContext>
@@ -155,7 +159,15 @@ function AgentGroupDnd({ items, sensors, dragLabel, onDragEnd, renderAgentCard }
 export function Settings() {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
-  const { tools, refreshTools, refreshManagedSkills, openHelp, appUpdate, refreshAppUpdate } = useApp();
+  const { tools: sortedTools, refreshTools, refreshManagedSkills, openHelp, appUpdate, refreshAppUpdate } = useApp();
+  // Set by flipping a switch, so the card doesn't jump away from the cursor.
+  const [heldOrder, setHeldOrder] = useState<string[] | null>(null);
+  const tools = useMemo(
+    () => heldOrder
+      ? [...sortedTools].sort((a, b) => heldOrder.indexOf(a.key) - heldOrder.indexOf(b.key))
+      : sortedTools,
+    [sortedTools, heldOrder]
+  );
   const [togglingTools, setTogglingTools] = useState<Set<string>>(new Set());
   const { theme, setTheme } = useThemeContext();
   const [syncMode, setSyncMode] = useState("symlink");
@@ -412,11 +424,13 @@ export function Settings() {
   const handleRefresh = async () => {
     setRefreshing(true);
     await refreshTools();
+    setHeldOrder(null);
     setRefreshing(false);
     toast.success(t("common.success"));
   };
 
   const handleToggleTool = async (key: string, enabled: boolean) => {
+    setHeldOrder(tools.map((tool) => tool.key));
     setTogglingTools((prev) => new Set(prev).add(key));
     try {
       await api.setToolEnabled(key, enabled);
@@ -436,6 +450,7 @@ export function Settings() {
     try {
       await api.setAllToolsEnabled(enabled);
       await refreshTools();
+      setHeldOrder(null);
       toast.success(t("common.success"));
     } catch {
       toast.error(t("common.error"));
@@ -862,9 +877,7 @@ export function Settings() {
   // Grouped by what is actually on this machine rather than by a hand-kept
   // "mainstream" list. A settings page reader cares about the agents they have,
   // and that list stays correct without anyone re-curating it as products rise
-  // and fall. Both groups keep the backend's order, which is ranked by how
-  // widely used each agent is (see DEFAULT_PRIORITY_ORDER) and overridden by
-  // whatever the user has dragged.
+  // and fall. Both groups keep the backend's order.
   const detectedTools = useMemo(
     () => builtInTools.filter((tool) => tool.installed),
     [builtInTools]
@@ -895,6 +908,7 @@ export function Settings() {
       try {
         await api.setToolOrder(newFullOrder);
         await refreshTools();
+        setHeldOrder(null);
       } catch (e) {
         toast.error(getErrorMessage(e, t("common.error")));
       }
