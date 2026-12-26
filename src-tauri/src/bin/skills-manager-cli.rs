@@ -10,8 +10,8 @@ use app_lib::commands::{
 use app_lib::core::{
     app_state, audit_log::AuditDraft, central_repo, error::AppError, git_backup, git_fetcher,
     installer, merge, path_guard, repo_lock::RepoLock, scanner, scenario_service, skill_metadata,
-    skill_store::SkillStore, skillssh_api, sync_engine, sync_metadata, tool_adapters, tool_service,
-    well_known,
+    skill_rename, skill_store::SkillStore, skillssh_api, sync_engine, sync_metadata, tool_adapters,
+    tool_service, well_known,
 };
 use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
@@ -261,6 +261,24 @@ enum SkillsCommand {
         /// Every skill that can be refreshed
         #[arg(long)]
         all: bool,
+    },
+    /// Rename a skill to the `name` its SKILL.md now has. The ID stays
+    ///
+    /// The library directory and every deployed copy or link move to the new
+    /// name; tags, presets and selected agents are kept. The name is made safe
+    /// for a folder the way `install` does it. `changed: false` means there was
+    /// nothing to do.
+    ///
+    /// Refused with nothing changed, --dry-run included, when the name is
+    /// taken, a destination holds something else, a deployed copy was edited,
+    /// a deployment belongs to a disabled agent, or a link to the skill (in an
+    /// agent folder or a project) would break. Project copies are not renamed;
+    /// `project_copies` (omitted when empty) lists them.
+    Rename {
+        /// Skill id, name, directory name or library path
+        reference: String,
+        #[arg(long)]
+        dry_run: bool,
     },
     /// See which skills have an update. Changes no skill
     ///
@@ -1340,6 +1358,9 @@ fn run_skills(args: SkillsArgs, store: &SkillStore, json: bool) -> anyhow::Resul
             print_json(&reports, json);
             update_outcome(&reports)?;
         }
+        SkillsCommand::Rename { reference, dry_run } => {
+            print_json(&run_rename(store, &reference, dry_run)?, json);
+        }
         SkillsCommand::Check {
             references,
             all,
@@ -1443,6 +1464,23 @@ fn run_skills(args: SkillsArgs, store: &SkillStore, json: bool) -> anyhow::Resul
         } => print_json(&run_note(store, &reference, note.as_deref(), dry_run)?, json),
     }
     Ok(())
+}
+
+fn run_rename(
+    store: &SkillStore,
+    reference: &str,
+    dry_run: bool,
+) -> anyhow::Result<skill_rename::RenameReport> {
+    let skill = resolve_skill(store, reference)?;
+    let report = skill_rename::rename_skill(store, &skill.id, dry_run)?;
+    if report.changed && !dry_run {
+        store.log_audit(
+            AuditDraft::new("rename")
+                .skill(report.skill_id.clone(), report.new_name.clone())
+                .ok(),
+        );
+    }
+    Ok(report)
 }
 
 fn list_skills(store: &SkillStore) -> anyhow::Result<Vec<SkillSummary>> {
