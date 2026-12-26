@@ -29,6 +29,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { cn } from "../utils";
 import { useApp } from "../context/AppContext";
+import { useSessionState } from "../hooks/useSessionState";
 import * as api from "../lib/tauri";
 import type { ManagedSkill, ScanResult, SkillsShSkill, BatchImportResult, GitPreviewResult } from "../lib/tauri";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -78,8 +79,8 @@ export function InstallSkills() {
   const [installing, setInstalling] = useState<string | null>(null);
   const [installAllCopying, setInstallAllCopying] = useState(false);
   const installAllCancelled = useRef(false);
-  /** Sources "Install all" completed, with how many of their skills the library then held. */
-  const [completeSources, setCompleteSources] = useState<Record<string, number>>({});
+  /** What "Install all" learned of a source: how many skills make it complete, and every id it holds. */
+  const [knownSources, setKnownSources] = useSessionState<Record<string, { count: number; ids: string[] }>>("install:sources", {});
   /** What "Remove all" asks about: exactly these are deleted, whatever changes meanwhile. */
   const [removal, setRemoval] = useState<{ source: string; skills: ManagedSkill[] } | null>(null);
   const [gitUrl, setGitUrl] = useState("");
@@ -526,7 +527,13 @@ export function InstallSkills() {
         toast.error(t("install.gitPreview.empty"), { id: toastId });
         return;
       }
-      setCompleteSources((prev) => ({ ...prev, [source]: skillsFromSource(library, source).length + items.length }));
+      setKnownSources((prev) => ({
+        ...prev,
+        [source]: {
+          count: skillsFromSource(library, source).length + items.length,
+          ids: preview.all_ids.map((id) => id.toLowerCase()),
+        },
+      }));
       toast.success(
         items.length > 0
           ? t("install.toast.successMany", { count: items.length })
@@ -816,9 +823,7 @@ export function InstallSkills() {
 
   // Removing one of its skills brings the button back.
   const sourceSkills = skillsFromSource(managedSkills, marketSourceFilter);
-  const sourceComplete =
-    sourceSkills.length >=
-    (completeSources[marketSourceFilter] ?? Infinity);
+  const sourceComplete = sourceSkills.length >= (knownSources[marketSourceFilter]?.count ?? Infinity);
 
   const totalMarketPages = Math.max(1, Math.ceil(filteredMarketSkills.length / MARKET_PAGE_SIZE));
   const currentMarketPage = Math.min(marketPage, totalMarketPages);
@@ -1207,7 +1212,7 @@ export function InstallSkills() {
                   ) : sourceComplete ? (
                     <span className="inline-flex shrink-0 items-center gap-1.5 px-2 py-1.5 text-[13px] font-medium text-accent-light">
                       <Check className="h-3.5 w-3.5" />
-                      {t("install.installed")}
+                      {t("install.allInstalled", { count: sourceSkills.length })}
                     </span>
                   ) : (
                     <button
@@ -1244,11 +1249,12 @@ export function InstallSkills() {
                       const owner = skill.source.split("/")[0];
                       const sourceRef = `${skill.source}/${skill.skill_id}`;
                       const installedId = installedBySourceRef.get(sourceRef.toLowerCase());
+                      const gone = !installedId && knownSources[skill.source]?.ids.includes(skill.skill_id.toLowerCase()) === false;
 
                       return (
                       <div
                         key={skill.id}
-                        className="app-panel flex flex-col gap-2 p-3 transition-colors hover:border-border"
+                        className={cn("app-panel flex flex-col gap-2 p-3 transition-colors hover:border-border", gone && "opacity-60")}
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -1294,7 +1300,7 @@ export function InstallSkills() {
                               >
                                 <Check className="h-3.5 w-3.5" />
                               </span>
-                            ) : installing === skill.id ? (
+                            ) : gone ? null : installing === skill.id ? (
                               <button
                                 onClick={() => handleCancelInstall(`${skill.source}/${skill.skill_id}`)}
                                 className="inline-flex items-center gap-1 rounded-md border border-red-500/30 bg-red-500/10 px-1.5 py-1 text-red-600 dark:text-red-400 transition-colors hover:bg-red-500/20"
@@ -1355,6 +1361,10 @@ export function InstallSkills() {
                               <Plus className="h-3 w-3" />
                               {t("install.addToAgents.short")}
                             </button>
+                          ) : gone ? (
+                            <span className="shrink-0 whitespace-nowrap px-1.5 text-[13px] leading-4 text-muted">
+                              {t("install.gone")}
+                            </span>
                           ) : null}
                         </div>
                       </div>
