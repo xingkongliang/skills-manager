@@ -303,7 +303,8 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Amp".into(),
             relative_skills_dir: ".config/agents/skills".into(),
             relative_detect_dir: ".config/agents".into(),
-            additional_detect_dirs: vec![],
+            // Amp keeps only skills in `~/.config/agents`, so that can be empty.
+            additional_detect_dirs: vec![".config/amp".into()],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
