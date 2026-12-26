@@ -316,6 +316,7 @@ export function Settings() {
     try {
       await api.addCustomTool(trimKey, trimName, trimPath, trimProjectPath || undefined, customIcon);
       await Promise.all([refreshTools(), refreshManagedSkills()]);
+      setHeldOrder(null);
       toast.success(t("settings.customAgentAdded"));
       setShowAddCustom(false);
       setCustomName("");
@@ -898,7 +899,8 @@ export function Settings() {
       if (oldIdx < 0 || newIdx < 0) return;
 
       const newGroupKeys = arrayMove(groupKeys, oldIdx, newIdx);
-      const fullOrder = tools.map((t) => t.key);
+      // Agents not in use have no place of their own to save.
+      const fullOrder = tools.filter((t) => t.installed && t.enabled).map((t) => t.key);
       const groupKeySet = new Set(groupKeys);
       let cursor = 0;
       const newFullOrder = fullOrder.map((k) =>
