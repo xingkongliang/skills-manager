@@ -101,6 +101,7 @@ describe("getSkillSourceLinks", () => {
     expect(getSkillSourceLinks(undefined)).toBeNull();
     for (const type of ["local", "import", "other"]) expect(links(type, "docs/skills")).toBeNull();
     expect(links("git", null)).toBeNull();
-    expect(links("git", "git@github-work:owner/repo.git")).toBeNull(); // an alias in ~/.ssh/config
+    // Aliases in ~/.ssh/config
+    for (const host of ["github-work", "github.com-work"]) expect(links("git", `git@${host}:owner/repo.git`)).toBeNull();
   });
 });
