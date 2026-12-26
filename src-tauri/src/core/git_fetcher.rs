@@ -9,7 +9,7 @@ use git2::{Direction, Repository};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStderr, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -699,7 +699,10 @@ fn sparse_clone_into(
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    run_git_watched(sparse_clone_command(dest, url, branch, proxy_url), cancel, on_progress)
+}
 
+fn sparse_clone_command(dest: &Path, url: &str, branch: Option<&str>, proxy_url: Option<&str>) -> Command {
     let mut command = git_command();
     command
         .arg("clone")
@@ -718,7 +721,7 @@ fn sparse_clone_into(
         command.arg("--branch").arg(branch);
     }
     command.arg("--progress").arg(url).arg(dest);
-    run_git_watched(command, cancel, on_progress)
+    command
 }
 
 /// Point the cache's sparse checkout at `subpath` and materialize it.
@@ -1572,6 +1575,81 @@ fn normalize_url(url: &str) -> (String, Option<String>, Option<String>) {
     (trimmed.to_string(), None, None)
 }
 
+/// Runs `read` on a checkout of the repository at `url`, then deletes it.
+///
+/// Fetches the file list, the `SKILL.md` files and the symlinks only: this runs
+/// when a source is merely looked at, and a whole checkout can take minutes.
+pub fn with_skill_files<T>(
+    url: &str,
+    proxy_url: Option<&str>,
+    read: impl FnOnce(&Path) -> Result<T>,
+) -> Result<T> {
+    let dir = std::env::temp_dir().join(format!("{CLONE_TEMP_PREFIX}{}", uuid::Uuid::new_v4()));
+    let result = (|| {
+        // GitHub asks for a sign-in when a repository is gone. Nobody asked to
+        // install anything yet, so fail instead of opening a prompt.
+        let mut clone = sparse_clone_command(&dir, url, None, proxy_url);
+        clone.envs([
+            ("GIT_TERMINAL_PROMPT", "0"),
+            ("GIT_ASKPASS", ""),
+            // A git config may rewrite GitHub addresses to SSH, which prompts too.
+            ("GIT_ALLOW_PROTOCOL", "https:file"),
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "credential.helper"),
+            ("GIT_CONFIG_VALUE_0", ""),
+        ]);
+        run_git_watched(clone, None, &None)?;
+        let scope = [&["sparse-checkout", "set", "--no-cone"], skill_metadata::SKILL_DIR_MARKERS].concat();
+        run_git_watched_at(&dir, &scope, proxy_url, None, &None)?;
+        let mut patterns = OpenOptions::new().append(true).open(dir.join(".git/info/sparse-checkout"))?;
+        for link in symlinks(&dir)? {
+            writeln!(patterns, "/{}", link.replace(['\\', '*', '?', '['], "?"))?;
+        }
+        run_git_watched_at(&dir, &["checkout"], proxy_url, None, &None)?;
+        // `find_skill_dir` looks at these even when they hold no skill.
+        for name in ls_tree(&dir, &["-d", "--name-only", "HEAD", "skills", "skill"])? {
+            std::fs::create_dir_all(dir.join(name))?;
+        }
+        read(&dir)
+    })();
+    cleanup_temp(&dir);
+    result
+}
+
+/// Every id [`find_skill_dir`] finds in a checkout: a skill's directory, or its
+/// `SKILL.md` name. Keep the two in step.
+pub fn list_skill_ids(repo_dir: &Path) -> Vec<String> {
+    walkdir::WalkDir::new(repo_dir)
+        .max_depth(6)
+        .into_iter()
+        .flatten()
+        .filter(|entry| skill_metadata::is_valid_skill_dir(entry.path()))
+        .flat_map(|entry| {
+            let directory = entry.file_name().to_string_lossy().into_owned();
+            [Some(directory), skill_metadata::parse_skill_md(entry.path()).name]
+        })
+        .flatten()
+        .collect()
+}
+
+/// Paths of the repository's symlinks; one may lead to a skill.
+fn symlinks(repo_dir: &Path) -> Result<Vec<String>> {
+    Ok(ls_tree(repo_dir, &["-r", "HEAD"])?
+        .iter()
+        .filter(|entry| entry.starts_with("120000 "))
+        .filter_map(|entry| Some(entry.split_once('\t')?.1.to_string()))
+        .collect())
+}
+
+fn ls_tree(repo_dir: &Path, args: &[&str]) -> Result<Vec<String>> {
+    let output = git_command().arg("-C").arg(repo_dir).args(["ls-tree", "-z"]).args(args).output()?;
+    if !output.status.success() {
+        bail!("Failed to list the repository's files");
+    }
+    let lines = String::from_utf8_lossy(&output.stdout);
+    Ok(lines.split_terminator('\0').map(str::to_string).collect())
+}
+
 pub fn find_skill_dir(repo_dir: &Path, skill_id: Option<&str>) -> Result<PathBuf> {
     // If skill_id provided, look for it specifically. Each branch must validate
     // that the resolved dir actually contains a SKILL.md — otherwise it returns
@@ -2011,6 +2089,33 @@ mod tests {
     }
 
     // ── find_skill_dir ──
+
+    #[test]
+    fn list_skill_ids_names_what_find_skill_dir_finds() {
+        let tmp = tempdir().unwrap();
+        let repo = Repository::init(tmp.path()).unwrap();
+        repo.config().unwrap().set_bool("uploadpack.allowFilter", true).unwrap();
+        for (dir, name) in [("skills/a", "a"), (".claude/skills/b", "b-name")] {
+            fs::create_dir_all(tmp.path().join(dir)).unwrap();
+            fs::write(tmp.path().join(dir).join("SKILL.md"), format!("---\nname: {name}\n---")).unwrap();
+        }
+        fs::create_dir_all(tmp.path().join("skills/empty")).unwrap();
+        fs::write(tmp.path().join("skills/empty/README.md"), "").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("../.claude/skills/b", tmp.path().join("skills/linked [1]")).unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_all(["*"], git2::IndexAddOption::DEFAULT, None).unwrap();
+        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+        let author = git2::Signature::now("t", "t@t").unwrap();
+        repo.commit(Some("HEAD"), &author, &author, "init", &tree, &[]).unwrap();
+
+        let path = tmp.path().display().to_string().replace('\\', "/");
+        let url = format!("file:///{}", path.trim_start_matches('/'));
+        let ids = with_skill_files(&url, None, |dir| Ok(list_skill_ids(dir))).unwrap();
+        for id in ["a", "b", "b-name", "linked [1]", "empty", "gone"] {
+            assert_eq!(ids.iter().any(|i| i == id), find_skill_dir(tmp.path(), Some(id)).is_ok(), "{id}");
+        }
+    }
 
     #[test]
     fn find_skill_dir_root_with_skill_md() {

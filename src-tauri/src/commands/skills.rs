@@ -527,6 +527,14 @@ pub struct GitSkillPreview {
 }
 
 #[derive(Debug, serde::Serialize)]
+pub struct SourceSkills {
+    /// Every id a single install would find.
+    pub ids: Vec<String>,
+    /// What `preview_git_install` would list.
+    pub skills: Vec<GitSkillPreview>,
+}
+
+#[derive(Debug, serde::Serialize)]
 pub struct GitPreviewResult {
     pub temp_dir: String,
     pub skills: Vec<GitSkillPreview>,
@@ -1568,6 +1576,27 @@ pub async fn install_git(
     .await?
 }
 
+/// What a skills.sh `owner/repo` source holds now. skills.sh keeps listing the
+/// skills its repository removed.
+#[tauri::command]
+pub async fn list_source_skills(
+    source: String,
+    store: State<'_, Arc<SkillStore>>,
+) -> Result<SourceSkills, AppError> {
+    let proxy_url = store.proxy_url();
+    tauri::async_runtime::spawn_blocking(move || {
+        let url = format!("https://github.com/{source}.git");
+        git_fetcher::with_skill_files(&url, proxy_url.as_deref(), |dir| {
+            Ok(SourceSkills {
+                ids: git_fetcher::list_skill_ids(dir),
+                skills: preview_skills(&resolve_skill_dir(dir, None, None)?),
+            })
+        })
+        .map_err(AppError::classify_git_error)
+    })
+    .await?
+}
+
 #[tauri::command]
 pub async fn install_from_skillssh(
     source: String,
@@ -1790,28 +1819,7 @@ pub async fn preview_git_install(
 
         let build_preview = || -> Result<GitPreviewResult, AppError> {
             let skill_dir = resolve_skill_dir(&temp_dir, parsed.subpath.as_deref(), None)?;
-            let dirs = collect_git_skill_dirs(&skill_dir);
-
-            let skills: Vec<GitSkillPreview> = dirs
-                .iter()
-                .map(|dir| {
-                    let meta = skill_metadata::parse_skill_md(dir);
-                    let rel_path = skill_rel_key(&skill_dir, dir);
-                    let basename = dir
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_else(|| rel_path.clone());
-                    let name = meta
-                        .name
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or_else(|| basename.clone());
-                    GitSkillPreview {
-                        rel_path,
-                        name,
-                        description: meta.description,
-                    }
-                })
-                .collect();
+            let skills = preview_skills(&skill_dir);
 
             Ok(GitPreviewResult {
                 temp_dir: temp_dir.to_string_lossy().to_string(),
@@ -3756,6 +3764,27 @@ pub fn collect_git_skill_dirs(skill_dir: &Path) -> Vec<PathBuf> {
     let mut dirs = scanner::collect_skill_dirs(skill_dir);
     dirs.sort();
     dirs
+}
+
+/// The skills below `skill_dir`, as the install preview lists them.
+fn preview_skills(skill_dir: &Path) -> Vec<GitSkillPreview> {
+    collect_git_skill_dirs(skill_dir)
+        .iter()
+        .map(|dir| {
+            let meta = skill_metadata::parse_skill_md(dir);
+            let rel_path = skill_rel_key(skill_dir, dir);
+            let name = meta.name.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
+                dir.file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| rel_path.clone())
+            });
+            GitSkillPreview {
+                rel_path,
+                name,
+                description: meta.description,
+            }
+        })
+        .collect()
 }
 
 /// Stable identifier for a discovered skill within a preview/confirm cycle.

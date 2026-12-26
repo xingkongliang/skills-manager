@@ -339,6 +339,10 @@ export const cancelGitPreview = (tempDir: string) =>
 export const installFromSkillssh = (source: string, skillId: string) =>
   invoke<string>("install_from_skillssh", { source, skillId });
 
+/** What a skills.sh `owner/repo` source holds now: every installable id, and what `previewGitInstall` lists. */
+export const listSourceSkills = (source: string) =>
+  invoke<{ ids: string[]; skills: GitSkillPreview[] }>("list_source_skills", { source });
+
 export const cancelInstall = (key: string) =>
   invoke<boolean>("cancel_install", { key });
 

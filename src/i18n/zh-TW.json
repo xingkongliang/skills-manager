@@ -482,6 +482,9 @@
       "description": "換一個關鍵字，或者清空來源篩選後再試。"
     },
     "oneClickInstall": "一鍵安裝",
+    "installAll": "全部安裝",
+    "installMissing": "安裝缺少的 {{count}} 個",
+    "installedCount": "{{count}} 個已安裝",
     "viewOnWeb": "在 skills.sh 檢視",
     "pagination": {
       "summary": "顯示第 {{start}} - {{end}} 項，共 {{total}} 個 Skill",
@@ -495,6 +498,9 @@
     "installed": "已安裝",
     "cancel": "取消",
     "toast": {
+      "installingAll": "正在安裝 {{count}} 個 Skill...",
+      "successMany": "已安裝 {{count}} 個 Skill",
+      "nothingToInstall": "@{{source}} 的全部 Skill 都已安裝",
       "cloning": "正在複製倉庫...",
       "installing": "正在安裝 {{name}}...",
       "syncing": "正在同步到工具...",
