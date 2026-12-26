@@ -91,7 +91,7 @@ it("installs what the repository holds and the library lacks, in one click", asy
   mocks.library = ["a", "b", "c"].map(installed);
   mount(<InstallSkills />);
   expect(button(node, "install.installAll")).toBeUndefined();
-  expect(node.textContent).toContain("install.allInstalled");
+  expect(node.textContent).toContain("install.installedCount");
 
   mocks.library = ["a", "b"].map(installed);
   mount(<InstallSkills />);

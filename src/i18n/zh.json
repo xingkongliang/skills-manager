@@ -551,9 +551,9 @@
     },
     "oneClickInstall": "一键安装",
     "installAll": "全部安装",
+    "installedCount": "{{count}} 个已安装",
     "removeAll": "全部删除",
     "removeAllConfirm": "确定彻底删除来自 @{{source}} 的 {{count}} 个 Skill 吗？中央仓库文件、Preset 关联和已同步到各 Agent 的目标都会被移除。",
-    "allInstalled": "全部 {{count}} 个已安装",
     "viewOnWeb": "在 skills.sh 查看",
     "pagination": {
       "summary": "显示第 {{start}} - {{end}} 项，共 {{total}} 个 Skill",
