@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const CLONE_TIMEOUT_SECS: u64 = 300;
+const LS_REMOTE_TIMEOUT_SECS: u64 = 60;
 
 /// Filename prefix shared by isolated install checkouts under `std::env::temp_dir()`.
 /// Used by both `materialize_cached_repo` (writer) and `validate_clone_temp_path` (reader).
@@ -393,7 +394,10 @@ fn try_update_cached_repo(
     if let Some(branch) = branch {
         fetch_cmd.arg(branch);
     }
-    fetch_cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    fetch_cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
 
     let child = fetch_cmd.spawn();
     if let Ok(mut child) = child {
@@ -886,6 +890,7 @@ fn run_git_watched(
     on_progress: &Option<ProgressCallback>,
 ) -> Result<()> {
     let mut child = command
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -981,6 +986,7 @@ fn clone_repo_full(
     let child = command
         .arg(url)
         .arg(&cached_dir)
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn();
@@ -1195,9 +1201,8 @@ pub fn resolve_remote_revision(
         return Ok(revision);
     }
 
-    let repo = Repository::init_bare(
-        std::env::temp_dir().join(format!("skills-manager-remote-{}", uuid::Uuid::new_v4())),
-    )?;
+    let temp = tempfile::tempdir()?;
+    let repo = Repository::init_bare(temp.path())?;
     let mut remote = repo.remote_anonymous(url)?;
     let mut proxy_opts = git2::ProxyOptions::new();
     if let Some(proxy) = proxy_url.filter(|s| !s.is_empty()) {
@@ -1789,6 +1794,59 @@ pub fn parse_git_source_resolved(url: &str, proxy_url: Option<&str>) -> ParsedGi
     parsed
 }
 
+/// Include pipe EOF in the deadline: a descendant may inherit a pipe and
+/// keep it open even after Git itself exits.
+pub(super) fn run_git_output_bounded(
+    mut cmd: Command,
+    timeout: Duration,
+    label: &str,
+) -> Result<std::process::Output> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("Failed to run git command")?;
+
+    fn drain(
+        mut pipe: impl Read + Send + 'static,
+    ) -> std::thread::JoinHandle<std::io::Result<Vec<u8>>> {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            pipe.read_to_end(&mut buf)?;
+            Ok(buf)
+        })
+    }
+
+    let deadline = Instant::now() + timeout;
+    let stdout = drain(child.stdout.take().expect("piped stdout"));
+    let stderr = drain(child.stderr.take().expect("piped stderr"));
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if stdout.is_finished() && stderr.is_finished() => {
+                return Ok(std::process::Output {
+                    status,
+                    stdout: stdout
+                        .join()
+                        .map_err(|_| anyhow::anyhow!("git stdout reader failed"))??,
+                    stderr: stderr
+                        .join()
+                        .map_err(|_| anyhow::anyhow!("git stderr reader failed"))??,
+                });
+            }
+            Ok(_) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            result => {
+                let _ = child.kill();
+                let _ = child.wait();
+                result.context("Failed to wait for git")?;
+                bail!("git {label} timed out after {}s", timeout.as_secs());
+            }
+        }
+    }
+}
+
 /// Branch and tag names on the remote, used to split a `tree/<path>` URL.
 ///
 /// Tags count: `tree/release/v1.0/skills/foo` is as valid a tag URL as it is a
@@ -1813,10 +1871,9 @@ fn list_remote_ref_names(url: &str, proxy_url: Option<&str>) -> Result<RemoteRef
         cmd.arg("-c").arg(format!("http.proxy={proxy}"));
         cmd.arg("-c").arg(format!("https.proxy={proxy}"));
     }
-    let output = cmd
-        .args(["ls-remote", "--heads", "--tags", url])
-        .output()
-        .with_context(|| format!("Failed to list remote refs for {}", url))?;
+    cmd.args(["ls-remote", "--heads", "--tags", url]);
+    let output =
+        run_git_output_bounded(cmd, Duration::from_secs(LS_REMOTE_TIMEOUT_SECS), "ls-remote")?;
 
     if !output.status.success() {
         anyhow::bail!("git ls-remote exited with {}", output.status);
@@ -1898,9 +1955,8 @@ fn resolve_remote_revision_with_git(
     }
     cmd.args(["ls-remote", url]);
     cmd.args(&candidates);
-    let output = cmd
-        .output()
-        .with_context(|| format!("Failed to query remote {}", url))?;
+    let output =
+        run_git_output_bounded(cmd, Duration::from_secs(LS_REMOTE_TIMEOUT_SECS), "ls-remote")?;
 
     if !output.status.success() {
         anyhow::bail!("git ls-remote exited with {}", output.status);
@@ -1916,6 +1972,26 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_git_drains_both_pipes_and_times_out_with_inherited_handles() {
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            "cat; head -c 100000 /dev/zero >&2; head -c 100000 /dev/zero",
+        ]);
+        let out = run_git_output_bounded(cmd, Duration::from_secs(5), "probe").unwrap();
+        assert!(out.status.success());
+        assert_eq!((out.stdout.len(), out.stderr.len()), (100000, 100000));
+
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 3 & exit 0"]);
+        let start = Instant::now();
+        let err = run_git_output_bounded(cmd, Duration::from_millis(200), "probe").unwrap_err();
+        assert!(err.to_string().contains("timed out"));
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
 
     // ── parse_git_source ──
 

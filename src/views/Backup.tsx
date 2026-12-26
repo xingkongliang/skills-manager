@@ -156,7 +156,13 @@ export function Backup() {
   const refreshGitStatus = useCallback(async (fetchRemote = false) => {
     try {
       if (fetchRemote) {
-        await api.gitBackupFetch().catch(() => {});
+        await api.gitBackupFetch().catch((error) => {
+          const raw = getErrorMessage(error, "").trim();
+          if (raw) {
+            setBackupError(mapGitError(error));
+            setBackupErrorRaw(raw);
+          }
+        });
       }
       const status = await api.gitBackupStatus();
       setGitStatus(status);
@@ -164,7 +170,7 @@ export function Backup() {
     } catch {
       return null;
     }
-  }, []);
+  }, [mapGitError]);
 
   const refreshVersions = useCallback(async () => {
     setVersionsLoading(true);
