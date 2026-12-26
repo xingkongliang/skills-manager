@@ -157,7 +157,18 @@ impl ToolAdapter {
         std::iter::once(&self.relative_detect_dir)
             .chain(&self.additional_detect_dirs)
             .flat_map(|rel| Self::candidate_paths(rel))
-            .any(|path| path.exists())
+            .any(|path| Self::has_files(&path))
+    }
+
+    /// Folders alone don't count: `npx skills` creates an empty `skills` folder
+    /// for every agent it knows, installed or not.
+    fn has_files(path: &std::path::Path) -> bool {
+        match std::fs::read_dir(path) {
+            Ok(entries) => entries.flatten().any(|entry| {
+                !entry.file_type().is_ok_and(|kind| kind.is_dir()) || Self::has_files(&entry.path())
+            }),
+            Err(_) => path.exists(),
+        }
     }
 
     /// Whether this adapter's skills_dir has been overridden from the default.
@@ -292,7 +303,8 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             display_name: "Amp".into(),
             relative_skills_dir: ".config/agents/skills".into(),
             relative_detect_dir: ".config/agents".into(),
-            additional_detect_dirs: vec![],
+            // Amp keeps only skills in `~/.config/agents`, so that can be empty.
+            additional_detect_dirs: vec![".config/amp".into()],
             additional_scan_dirs: vec![],
             override_skills_dir: None,
             category: ToolCategory::Coding,
@@ -1258,7 +1270,7 @@ mod tests {
     fn is_installed_checks_additional_detect_dirs() {
         let home = tempdir().unwrap();
         let present = home.path().join("cli-footprint");
-        std::fs::create_dir_all(&present).unwrap();
+        std::fs::create_dir_all(present.join("skills")).unwrap();
 
         let mut adapter = default_tool_adapters()
             .into_iter()
@@ -1270,6 +1282,9 @@ mod tests {
         assert!(!adapter.is_installed());
 
         adapter.additional_detect_dirs = vec![present.to_string_lossy().into_owned()];
+        assert!(!adapter.is_installed(), "empty folders are not an install");
+
+        std::fs::write(present.join("settings.json"), "{}").unwrap();
         assert!(adapter.is_installed());
     }
 
