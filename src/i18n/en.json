@@ -551,7 +551,7 @@
     },
     "oneClickInstall": "Install",
     "installAll": "Install all",
-    "allInstalled": "All {{count}} installed",
+    "installedCount": "{{count}} installed",
     "viewOnWeb": "View on skills.sh",
     "pagination": {
       "summary": "Showing {{start}} - {{end}} of {{total}} skills",

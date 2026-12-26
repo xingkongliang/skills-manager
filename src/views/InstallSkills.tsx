@@ -1175,7 +1175,7 @@ export function InstallSkills() {
                   ) : sourceComplete ? (
                     <span className="inline-flex shrink-0 items-center gap-1.5 px-2 py-1.5 text-[13px] font-medium text-accent-light">
                       <Check className="h-3.5 w-3.5" />
-                      {t("install.allInstalled", { count: sourceSkills.length })}
+                      {t("install.installedCount", { count: sourceSkills.length })}
                     </span>
                   ) : (
                     <button

@@ -476,7 +476,7 @@
     },
     "oneClickInstall": "설치",
     "installAll": "모두 설치",
-    "allInstalled": "{{count}}개 모두 설치됨",
+    "installedCount": "{{count}}개 설치됨",
     "viewOnWeb": "skills.sh에서 보기",
     "pagination": {
       "summary": "스킬 {{total}}개 중 {{start}}~{{end}}번째",
