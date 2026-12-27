@@ -10,7 +10,7 @@ use walkdir::WalkDir;
 use super::central_repo;
 use super::repo_lock::RepoLock;
 use super::skill_metadata;
-use super::skill_store::{ScenarioRecord, SkillRecord, SkillStore};
+use super::skill_store::{ReindexWrite, ScenarioRecord, SkillRecord, SkillStore};
 
 const SCHEMA_VERSION: u32 = 1;
 const APP_MIN_VERSION: &str = "2.0.0";
@@ -203,22 +203,20 @@ pub(crate) fn reindex_from_metadata_unlocked(store: &SkillStore) -> Result<()> {
     let skills_root = central_repo::skills_dir();
 
     let metadata_ids: HashSet<String> = skills.iter().map(|m| m.skill_id.clone()).collect();
-    for existing in store.get_all_skills()? {
-        if !metadata_ids.contains(&existing.id) {
-            store.delete_skill(&existing.id)?;
-        }
-    }
-
     let existing_by_id: HashMap<String, SkillRecord> = store
         .get_all_skills()?
         .into_iter()
         .map(|skill| (skill.id.clone(), skill))
         .collect();
 
-    // Every surviving row gets its central_path rewritten below; park them
-    // on placeholders first so path reassignments between skills (renames or
-    // merge collision reshuffles) cannot trip the UNIQUE constraint mid-loop.
-    store.park_central_paths_for_reindex()?;
+    // Collected here and applied together at the end: the hashing below can take
+    // longer than another process waits for the database's write lock.
+    let mut writes: Vec<ReindexWrite> = existing_by_id
+        .keys()
+        .filter(|id| !metadata_ids.contains(*id))
+        .cloned()
+        .map(ReindexWrite::Delete)
+        .collect();
 
     // Hashing reads every file of every skill, and this runs at each launch and
     // each CLI command: a library holding one 13k-file skill took 90 s on
@@ -233,7 +231,7 @@ pub(crate) fn reindex_from_metadata_unlocked(store: &SkillStore) -> Result<()> {
     for meta in skills {
         let skill_dir = skills_root.join(&meta.path);
         if !skill_dir.is_dir() {
-            store.delete_skill(&meta.skill_id)?;
+            writes.push(ReindexWrite::Delete(meta.skill_id));
             continue;
         }
 
@@ -298,7 +296,7 @@ pub(crate) fn reindex_from_metadata_unlocked(store: &SkillStore) -> Result<()> {
         // the installed revision does.
         let same_check = same_source.filter(|prev| prev.source_revision == source_revision);
 
-        let record = SkillRecord {
+        let skill = SkillRecord {
             id: meta.skill_id.clone(),
             name,
             description: parsed.description,
@@ -321,19 +319,13 @@ pub(crate) fn reindex_from_metadata_unlocked(store: &SkillStore) -> Result<()> {
             last_checked_at: same_check.and_then(|s| s.last_checked_at),
             last_check_error: same_check.and_then(|s| s.last_check_error.clone()),
         };
-        store.upsert_skill(&record)?;
-        store.set_tags_for_skill(&meta.skill_id, &meta.tags)?;
-        // After the row, so a stamp is never stored ahead of the hash it vouches
-        // for. A cache that could not be written costs a re-read next launch.
-        if let Some(stamp) = &hashed.stamp {
-            if let Err(err) = store.set_content_stamp(&meta.skill_id, stamp, &hashed.hash) {
-                log::warn!(
-                    "reindex: cannot record content stamp for {}: {err:#}",
-                    meta.skill_id
-                );
-            }
-        }
+        writes.push(ReindexWrite::Upsert {
+            skill,
+            tags: meta.tags,
+            stamp: hashed.stamp,
+        });
     }
+    store.apply_reindex(&writes)?;
 
     if has_complete_scenario_snapshot {
         store.replace_scenarios_from_metadata(&scenarios)?;
@@ -1529,6 +1521,83 @@ mod tests {
         assert!(content_hash_of(&repo.store, "locked").is_some());
         let stamps = repo.store.get_content_stamps().unwrap();
         assert!(!stamps.contains_key("locked"));
+    }
+
+    /// Runs SQL on the test database from a connection of its own.
+    fn execute_sql(repo: &TestRepo, sql: &str) {
+        rusqlite::Connection::open(repo._tmp.path().join("repo").join("test.db"))
+            .unwrap()
+            .execute_batch(sql)
+            .unwrap();
+    }
+
+    fn central_paths(store: &SkillStore) -> BTreeMap<String, String> {
+        let skills = store.get_all_skills().unwrap();
+        skills.into_iter().map(|s| (s.id, s.central_path)).collect()
+    }
+
+    #[test]
+    fn a_reindex_that_fails_on_the_last_skill_changes_no_row() {
+        let repo = test_repo();
+        for id in ["s1", "s2", "s3"] {
+            stamped_skill(&repo, id);
+        }
+        // Gone from the metadata, so the reindex also has a row to delete.
+        fs::remove_file(metadata_dir().join("skills").join("s2.json")).unwrap();
+        let before = central_paths(&repo.store);
+        execute_sql(
+            &repo,
+            "CREATE TABLE written (id TEXT);
+             CREATE TRIGGER fail_last BEFORE UPDATE ON skills
+             WHEN NEW.central_path NOT LIKE 'sm-reindex-parked:%' BEGIN
+                 SELECT RAISE(ABORT, 'last skill') WHERE EXISTS (SELECT 1 FROM written);
+                 INSERT INTO written VALUES (NEW.id);
+             END;",
+        );
+
+        assert!(reindex_from_metadata_unlocked(&repo.store).is_err());
+
+        assert_eq!(central_paths(&repo.store), before);
+    }
+
+    #[test]
+    fn a_stamp_that_cannot_be_written_does_not_fail_the_reindex() {
+        let repo = test_repo();
+        let dir = stamped_skill(&repo, "s1");
+        fs::write(dir.join("notes.md"), "changed content").unwrap();
+        execute_sql(
+            &repo,
+            "CREATE TRIGGER no_stamps BEFORE INSERT ON skill_content_stamps
+             BEGIN SELECT RAISE(ABORT, 'no stamps'); END;",
+        );
+
+        reindex_from_metadata_unlocked(&repo.store).unwrap();
+
+        assert_eq!(
+            content_hash_of(&repo.store, "s1"),
+            Some(super::super::content_hash::hash_directory(&dir).unwrap())
+        );
+    }
+
+    /// SQLite rolls the whole transaction back on errors such as a full disk.
+    #[test]
+    fn a_stamp_error_that_ends_the_transaction_fails_the_reindex() {
+        let repo = test_repo();
+        // Both stamped before either changes: stamping one reindexes the other.
+        for dir in ["s1", "s2"].map(|id| stamped_skill(&repo, id)) {
+            fs::write(dir.join("notes.md"), "changed content").unwrap();
+        }
+        let hashes = || ["s1", "s2"].map(|id| content_hash_of(&repo.store, id));
+        let before = hashes();
+        execute_sql(
+            &repo,
+            "CREATE TRIGGER disk_full BEFORE INSERT ON skill_content_stamps
+             BEGIN SELECT RAISE(ROLLBACK, 'disk full'); END;",
+        );
+
+        assert!(reindex_from_metadata_unlocked(&repo.store).is_err());
+
+        assert_eq!(hashes(), before);
     }
 
     #[test]
