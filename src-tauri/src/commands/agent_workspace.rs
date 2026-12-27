@@ -631,6 +631,8 @@ fn update_agent_local_skill_from_center(
     agent: &str,
     skill_relative_path: &str,
 ) -> Result<(), AppError> {
+    let _lock =
+        RepoLock::acquire_foreground("update agent skill from center").map_err(AppError::io)?;
     let adapter = adapter_for_agent(store, agent)?;
     let skill = find_agent_skill(&adapter, skill_relative_path)?;
     let all_managed = store.get_all_skills().unwrap_or_default();
