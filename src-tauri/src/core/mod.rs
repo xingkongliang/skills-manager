@@ -29,6 +29,7 @@ pub mod scanner;
 pub mod scenario_service;
 pub mod skill_auto_updater;
 pub mod skill_metadata;
+pub mod skill_rename;
 pub mod skill_store;
 pub mod skillssh_api;
 pub mod sync_engine;
