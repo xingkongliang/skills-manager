@@ -3,8 +3,12 @@
 //!
 //! The order is chosen so a crash never leaves the metadata naming a directory
 //! that is not there (the next launch would drop the skill, with its ID, tags
-//! and presets): the directory is copied, the records are switched to the copy,
-//! the deployments are replaced, and only then is the old directory deleted.
+//! and presets), nor an agent without the skill: the directory is copied, the
+//! records are switched to the copy, each new deployment is made before the old
+//! one is removed, and only then is the old directory deleted.
+//!
+//! Nothing is locked against other programs, so a folder can appear at a
+//! destination after the checks. Only what this rename created is ever undone.
 
 use std::path::{Path, PathBuf};
 
@@ -63,12 +67,13 @@ pub fn rename_skill(store: &SkillStore, skill_id: &str, dry_run: bool) -> Result
     rename_with(store, skill_id, dry_run, &|_| Ok(()))
 }
 
-/// `before_deploy` runs ahead of each new deployment, so tests can fail there.
+/// `before_create` runs ahead of the library copy and of each new deployment, with
+/// its path, so tests can interfere there.
 fn rename_with(
     store: &SkillStore,
     skill_id: &str,
     dry_run: bool,
-    before_deploy: &dyn Fn(&Path) -> Result<()>,
+    before_create: &dyn Fn(&Path) -> Result<()>,
 ) -> Result<RenameReport> {
     sync_metadata::with_repo_lock("rename skill", || {
         let plan = plan_rename(store, skill_id)?;
@@ -93,7 +98,7 @@ fn rename_with(
             project_copies: plan.project_copies.clone(),
         };
         if !dry_run && report.changed {
-            apply(store, &plan, before_deploy)?;
+            apply(store, &plan, before_create)?;
         }
         Ok(report)
     })
@@ -335,12 +340,12 @@ fn project_copies(store: &SkillStore, plan: &Plan) -> Result<Vec<String>> {
 fn apply(
     store: &SkillStore,
     plan: &Plan,
-    before_deploy: &dyn Fn(&Path) -> Result<()>,
+    before_create: &dyn Fn(&Path) -> Result<()>,
 ) -> Result<()> {
     let moves = plan.old_dir != plan.new_dir;
     // On a case-insensitive disk `Foo` and `foo` are one directory: it is
     // renamed in place, and the old path keeps resolving.
-    let in_place = moves && plan.new_dir.exists();
+    let in_place = moves && same_entry(&plan.old_dir, &plan.new_dir)?;
     let repointed: Vec<(String, String, String)> = store
         .get_all_skills()?
         .into_iter()
@@ -359,14 +364,18 @@ fn apply(
     if in_place {
         std::fs::rename(&plan.old_dir, &plan.new_dir)?;
     } else if moves {
-        if let Err(err) = copy_tree(&plan.old_dir, &plan.new_dir) {
+        before_create(&plan.new_dir)?;
+        // Fails if anything is there, so from here on the directory is ours.
+        std::fs::create_dir(&plan.new_dir)
+            .with_context(|| format!("cannot create {}", plan.new_dir.display()))?;
+        if let Err(err) = copy_into(&plan.old_dir, &plan.new_dir) {
             let _ = std::fs::remove_dir_all(&plan.new_dir);
             return Err(err.context("cannot copy the library directory"));
         }
     }
 
     let mut removed: Vec<&Place> = Vec::new();
-    let mut deployed: Vec<&Place> = Vec::new();
+    let mut deployed: Vec<(&Place, SyncMode)> = Vec::new();
     let result = (|| -> Result<()> {
         let mut record = store
             .get_skill_by_id(&plan.skill.id)?
@@ -384,21 +393,26 @@ fn apply(
             if !sync_engine::matches_recorded_deployment(&place.from, place.mode.as_str())? {
                 bail!("{} changed during the rename", place.from.display());
             }
-            // Noted first: an open file can stop the removal halfway.
-            removed.push(place);
-            sync_engine::remove_recorded_target(&place.from, place.mode.as_str())
-                .with_context(|| format!("cannot remove {}", place.from.display()))?;
-            before_deploy(&place.to)?;
-            if sync_engine::classify_target(&place.to, None)? != TargetState::Absent {
-                bail!("{} appeared during the rename", place.to.display());
+            let swapped = same_entry(&place.from, &place.to)?;
+            // Noted only once it is made: `sync_skill` leaves nothing of its own
+            // when it fails, so what is there then belongs to someone else.
+            if swapped {
+                let (mode, aside) = swap(&plan.new_dir, place, before_create)?;
+                deployed.push((place, mode));
+                removed.push(place);
+                sync_engine::remove_recorded_target(&aside, place.mode.as_str())
+                    .with_context(|| format!("cannot remove {}", aside.display()))?;
+            } else {
+                before_create(&place.to)?;
+                let mode = sync_engine::sync_skill(
+                    &plan.new_dir,
+                    &place.to,
+                    place.mode,
+                    ReplacePolicy::NoClobber,
+                )?;
+                deployed.push((place, mode));
             }
-            deployed.push(place);
-            let mode = sync_engine::sync_skill(
-                &plan.new_dir,
-                &place.to,
-                place.mode,
-                ReplacePolicy::NoClobber,
-            )?;
+            let mode = deployed[deployed.len() - 1].1;
             for row in &place.rows {
                 store.insert_target(&SkillTargetRecord {
                     target_path: place.to.to_string_lossy().to_string(),
@@ -407,6 +421,12 @@ fn apply(
                     source_hash: record.content_hash.clone(),
                     ..row.clone()
                 })?;
+            }
+            if !swapped {
+                // Noted first: an open file can stop the removal halfway.
+                removed.push(place);
+                sync_engine::remove_recorded_target(&place.from, place.mode.as_str())
+                    .with_context(|| format!("cannot remove {}", place.from.display()))?;
             }
         }
         for row in &plan.gone {
@@ -439,21 +459,50 @@ fn apply(
     Ok(())
 }
 
+/// Whether `to` is `from` under another spelling, on a disk that ignores case.
+/// The name has to match too: a folder of someone else's can appear at `to`.
+fn same_entry(from: &Path, to: &Path) -> Result<bool> {
+    Ok(key(&file_name(from)?) == key(&file_name(to)?) && std::fs::symlink_metadata(to).is_ok())
+}
+
+/// Replaces a deployment whose old and new path are one entry. The new one is
+/// made next to it first, so the agent is without the skill only between two
+/// renames. Returns its mode, and where the old one now is.
+fn swap(
+    source: &Path,
+    place: &Place,
+    before_create: &dyn Fn(&Path) -> Result<()>,
+) -> Result<(SyncMode, PathBuf)> {
+    let id = uuid::Uuid::new_v4();
+    let fresh = place.to.with_file_name(format!(".rename-new-{id}"));
+    let aside = place.to.with_file_name(format!(".rename-old-{id}"));
+    before_create(&place.to)?;
+    let mode = sync_engine::sync_skill(source, &fresh, place.mode, ReplacePolicy::NoClobber)?;
+    let swapped = std::fs::rename(&place.from, &aside).and_then(|()| {
+        std::fs::rename(&fresh, &place.to).inspect_err(|_| {
+            let _ = std::fs::rename(&aside, &place.from);
+        })
+    });
+    if let Err(err) = swapped {
+        let _ = sync_engine::remove_recorded_target(&fresh, mode.as_str());
+        return Err(err).with_context(|| format!("cannot replace {}", place.from.display()));
+    }
+    Ok((mode, aside))
+}
+
 /// Goes on past a failed step, so one stuck file does not keep the rest from
 /// being restored. The error lists every step that failed.
 fn roll_back(
     store: &SkillStore,
     plan: &Plan,
     in_place: bool,
-    deployed: &[&Place],
+    deployed: &[(&Place, SyncMode)],
     removed: &[&Place],
     repointed: &[(String, String, String)],
 ) -> Result<()> {
     let mut failed: Vec<String> = Vec::new();
-    for place in deployed {
-        let undone = sync_engine::classify_target(&place.to, None)
-            .and_then(|state| sync_engine::remove_classified_target(&place.to, state));
-        if let Err(err) = undone {
+    for (place, mode) in deployed {
+        if let Err(err) = sync_engine::remove_recorded_target(&place.to, mode.as_str()) {
             failed.push(format!("{}: {err:#}", place.to.display()));
         }
     }
@@ -569,13 +618,13 @@ fn first_link_inside(dir: &Path) -> Result<Option<PathBuf>> {
 }
 
 /// Every file, `.git` included: this is a move, not an install.
-fn copy_tree(from: &Path, to: &Path) -> Result<()> {
-    std::fs::create_dir(to)?;
+fn copy_into(from: &Path, to: &Path) -> Result<()> {
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
         let dest = to.join(entry.file_name());
         if entry.file_type()?.is_dir() {
-            copy_tree(&entry.path(), &dest)?;
+            std::fs::create_dir(&dest)?;
+            copy_into(&entry.path(), &dest)?;
         } else {
             std::fs::copy(entry.path(), &dest)?;
         }
@@ -873,10 +922,11 @@ mod tests {
         let fx = fixture("foo", "bar");
         let before = fx.state();
         let calls = std::cell::Cell::new(0);
-        // Fail at the second place, after one was already replaced.
+        // The library copy is the first call. Fail at the second place, after one
+        // was already replaced.
         let err = rename_with(&fx.store, "id-1", false, &|_| {
             calls.set(calls.get() + 1);
-            if calls.get() == 2 {
+            if calls.get() == 3 {
                 bail!("boom");
             }
             Ok(())
@@ -890,6 +940,53 @@ mod tests {
         }
         sync_metadata::reindex_from_metadata(&fx.store).unwrap();
         assert_eq!(fx.state().1, before.1);
+    }
+
+    #[test]
+    fn a_folder_that_appears_during_the_rename_is_left_alone() {
+        for at in ["library", "linked", "copied"] {
+            let fx = fixture("foo", "bar");
+            let before = fx.state();
+            let foreign = match at {
+                "library" => fx.new.clone(),
+                agent => fx.agent(agent).join("bar"),
+            };
+            rename_with(&fx.store, "id-1", false, &|path| {
+                if path == foreign {
+                    fs::create_dir(path)?;
+                    fs::write(path.join("notes.txt"), "mine")?;
+                }
+                Ok(())
+            })
+            .unwrap_err();
+            assert_eq!(
+                fs::read_to_string(foreign.join("notes.txt")).unwrap(),
+                "mine",
+                "{at}"
+            );
+            assert_eq!(names(&foreign), ["notes.txt"]);
+            fx.assert_untouched(&before);
+            assert_eq!(fx.new.exists(), at == "library");
+        }
+    }
+
+    /// A crash then leaves every agent with the skill.
+    #[test]
+    fn the_old_deployment_stays_until_the_new_one_is_made() {
+        for old in ["foo", "Bar"] {
+            let fx = fixture(old, "bar");
+            let seen = std::cell::Cell::new(0);
+            rename_with(&fx.store, "id-1", false, &|path| {
+                if !path.starts_with(fx.new.parent().unwrap()) {
+                    assert!(path.with_file_name(old).join("SKILL.md").is_file());
+                    seen.set(seen.get() + 1);
+                }
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(seen.get(), 2);
+            assert_renamed(&fx, "bar");
+        }
     }
 
     #[cfg(windows)]
