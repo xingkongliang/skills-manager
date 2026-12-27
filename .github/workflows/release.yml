@@ -85,13 +85,6 @@ jobs:
         if: matrix.platform == 'windows-latest'
         run: cargo check --manifest-path src-tauri/Cargo.toml
 
-      - name: Build CLI binary
-        run: >-
-          cargo build --release
-          --manifest-path src-tauri/Cargo.toml
-          --bin skills-manager-cli
-          --target ${{ matrix.target }}
-
       - name: Extract changelog for current version
         id: changelog
         shell: bash
