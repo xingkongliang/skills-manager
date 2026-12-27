@@ -109,6 +109,18 @@ pub struct ScenarioSkillToolToggleRecord {
     pub updated_at: i64,
 }
 
+/// One database write of a reindex, worked out before any of them is applied.
+pub enum ReindexWrite {
+    Delete(String),
+    Upsert {
+        skill: SkillRecord,
+        tags: Vec<String>,
+        /// Vouches for `skill.content_hash`; `None` when there is no new stamp
+        /// to record.
+        stamp: Option<String>,
+    },
+}
+
 impl SkillStore {
     pub fn new(db_path: &PathBuf) -> Result<Self> {
         let conn = Connection::open(db_path)?;
@@ -170,7 +182,10 @@ impl SkillStore {
     }
 
     pub fn upsert_skill(&self, skill: &SkillRecord) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        Self::upsert_skill_on(&self.conn.lock().unwrap(), skill)
+    }
+
+    fn upsert_skill_on(conn: &Connection, skill: &SkillRecord) -> Result<()> {
         conn.execute(
             "INSERT INTO skills (
                 id, name, description, source_type, source_ref, source_ref_resolved, source_subpath,
@@ -433,17 +448,45 @@ impl SkillStore {
         Ok(())
     }
 
-    /// Park every skill's `central_path` on a unique placeholder before a
-    /// reindex rewrites them. Path reassignments between existing skills
-    /// (renames, collision reshuffles after a merge) would otherwise collide
-    /// with the UNIQUE constraint mid-loop — e.g. skill A moving onto the
-    /// path skill B is about to vacate.
-    pub fn park_central_paths_for_reindex(&self) -> Result<()> {
+    /// Apply a reindex in one transaction: one commit instead of several per
+    /// skill, and a failure midway leaves the database as it was.
+    pub fn apply_reindex(&self, writes: &[ReindexWrite]) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        conn.execute(
+        let tx = conn.unchecked_transaction()?;
+        // Park every skill's `central_path` on a unique placeholder first. Path
+        // reassignments between existing skills (renames, collision reshuffles
+        // after a merge) would otherwise collide with the UNIQUE constraint
+        // mid-loop — e.g. skill A moving onto the path skill B is about to
+        // vacate.
+        tx.execute(
             "UPDATE skills SET central_path = 'sm-reindex-parked://' || id",
             [],
         )?;
+        for write in writes {
+            match write {
+                ReindexWrite::Delete(id) => Self::delete_skill_on(&tx, id)?,
+                ReindexWrite::Upsert { skill, tags, stamp } => {
+                    Self::upsert_skill_on(&tx, skill)?;
+                    Self::set_tags_for_skill_on(&tx, &skill.id, tags)?;
+                    let (Some(stamp), Some(hash)) = (stamp, &skill.content_hash) else {
+                        continue;
+                    };
+                    // A cache that could not be written costs a re-read next launch.
+                    if let Err(err) = Self::set_content_stamp_on(&tx, &skill.id, stamp, hash) {
+                        // Some errors (disk full, I/O) make SQLite roll back the
+                        // whole transaction; later writes would then commit alone.
+                        if tx.is_autocommit() {
+                            return Err(err);
+                        }
+                        log::warn!(
+                            "reindex: cannot record content stamp for {}: {err:#}",
+                            skill.id
+                        );
+                    }
+                }
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -458,8 +501,17 @@ impl SkillStore {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    #[cfg(test)]
     pub fn set_content_stamp(&self, skill_id: &str, stamp: &str, content_hash: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        Self::set_content_stamp_on(&self.conn.lock().unwrap(), skill_id, stamp, content_hash)
+    }
+
+    fn set_content_stamp_on(
+        conn: &Connection,
+        skill_id: &str,
+        stamp: &str,
+        content_hash: &str,
+    ) -> Result<()> {
         conn.execute(
             "INSERT OR REPLACE INTO skill_content_stamps (skill_id, stamp, content_hash)
              VALUES (?1, ?2, ?3)",
@@ -469,7 +521,10 @@ impl SkillStore {
     }
 
     pub fn delete_skill(&self, id: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        Self::delete_skill_on(&self.conn.lock().unwrap(), id)
+    }
+
+    fn delete_skill_on(conn: &Connection, id: &str) -> Result<()> {
         conn.execute("DELETE FROM skills WHERE id = ?1", params![id])?;
         Ok(())
     }
@@ -1265,7 +1320,10 @@ impl SkillStore {
     }
 
     pub fn set_tags_for_skill(&self, skill_id: &str, tags: &[String]) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        Self::set_tags_for_skill_on(&self.conn.lock().unwrap(), skill_id, tags)
+    }
+
+    fn set_tags_for_skill_on(conn: &Connection, skill_id: &str, tags: &[String]) -> Result<()> {
         conn.execute(
             "DELETE FROM skill_tags WHERE skill_id = ?1",
             params![skill_id],
