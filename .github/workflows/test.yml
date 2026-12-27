@@ -42,10 +42,15 @@ jobs:
         with:
           workspaces: src-tauri
 
-      # cargo test needs no frontend build: tauri's generate_context only
+      - name: Install nextest
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
+        with:
+          tool: cargo-nextest
+
+      # Building the tests needs no frontend build: tauri's generate_context only
       # reads the config, and beforeBuildCommand applies to `tauri build`.
       - name: Run tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo nextest run --no-fail-fast --manifest-path src-tauri/Cargo.toml
 
       # vctip.exe (VC++ telemetry) lingers after cl.exe and locks files in
       # target/, which intermittently breaks the post-job cache save and
@@ -85,5 +90,10 @@ jobs:
             librsvg2-dev \
             patchelf
 
+      - name: Install nextest
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
+        with:
+          tool: cargo-nextest
+
       - name: Run tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo nextest run --no-fail-fast --manifest-path src-tauri/Cargo.toml
