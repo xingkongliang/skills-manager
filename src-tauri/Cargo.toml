@@ -65,3 +65,8 @@ junction = "2"
 # list, so links can be opened without the AppImage's LD_LIBRARY_PATH (#708).
 [target.'cfg(target_os = "linux")'.dependencies]
 open = "5"
+
+# Dependency debuginfo doubles target/ and slows every cold build. Backtraces
+# keep file and line for this crate only.
+[profile.dev.package."*"]
+debug = false
