@@ -1583,11 +1583,12 @@ mod tests {
     #[test]
     fn a_stamp_error_that_ends_the_transaction_fails_the_reindex() {
         let repo = test_repo();
-        for id in ["s1", "s2"] {
-            let dir = stamped_skill(&repo, id);
+        // Both stamped before either changes: stamping one reindexes the other.
+        for dir in ["s1", "s2"].map(|id| stamped_skill(&repo, id)) {
             fs::write(dir.join("notes.md"), "changed content").unwrap();
         }
-        let before = central_paths(&repo.store);
+        let hashes = || ["s1", "s2"].map(|id| content_hash_of(&repo.store, id));
+        let before = hashes();
         execute_sql(
             &repo,
             "CREATE TRIGGER disk_full BEFORE INSERT ON skill_content_stamps
@@ -1596,7 +1597,7 @@ mod tests {
 
         assert!(reindex_from_metadata_unlocked(&repo.store).is_err());
 
-        assert_eq!(central_paths(&repo.store), before);
+        assert_eq!(hashes(), before);
     }
 
     #[test]
