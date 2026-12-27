@@ -252,16 +252,17 @@ fn project_agent_targets_for_record(
 
 /// Convert a project record into its DTO, folding the copies of one logical
 /// skill across agents together by relative path.
-fn project_to_dto(
+fn project_to_dto<'a>(
     rec: &ProjectRecord,
-    all_managed: &[SkillRecord],
+    all_managed: &'a [SkillRecord],
     configs: &[project_scanner::AgentSkillConfig],
+    ref_resolves_to: &mut impl FnMut(&'a str, &Path) -> bool,
 ) -> ProjectDto {
     let skills = read_workspace_skills(rec, configs);
     let mut grouped_statuses: HashMap<String, String> = HashMap::new();
 
     for skill in &skills {
-        let matched = find_best_center_match(skill, all_managed);
+        let matched = find_best_center_match_with(skill, all_managed, ref_resolves_to);
         let status = classify_sync_status(skill, matched);
         let key = skill.relative_path.to_lowercase();
         let existing = grouped_statuses
@@ -505,10 +506,43 @@ pub(crate) fn slugify_skill_dir_name(name: &str) -> String {
     }
 }
 
+fn canonical_source_ref(source_ref: &str) -> Option<PathBuf> {
+    std::fs::canonicalize(source_ref).ok()
+}
+
+/// Whether a `source_ref` resolves to a path, resolving each distinct ref once.
+/// Make a new one for every call: a link may point elsewhere by the next refresh.
+fn source_ref_resolver<'a>(
+    canonicalize: impl Fn(&str) -> Option<PathBuf>,
+) -> impl FnMut(&'a str, &Path) -> bool {
+    let mut resolved: HashMap<&'a str, Option<PathBuf>> = HashMap::new();
+    move |source_ref, path| {
+        resolved
+            .entry(source_ref)
+            .or_insert_with(|| canonicalize(source_ref))
+            .as_deref()
+            == Some(path)
+    }
+}
+
 pub(crate) fn source_ref_matches_skill_path(
     skill_path: &str,
     skill_canonical: Option<&PathBuf>,
     managed: &SkillRecord,
+) -> bool {
+    source_ref_matches_with(
+        skill_path,
+        skill_canonical,
+        managed,
+        &mut source_ref_resolver(canonical_source_ref),
+    )
+}
+
+fn source_ref_matches_with<'a>(
+    skill_path: &str,
+    skill_canonical: Option<&PathBuf>,
+    managed: &'a SkillRecord,
+    ref_resolves_to: &mut impl FnMut(&'a str, &Path) -> bool,
 ) -> bool {
     let Some(source_ref) = managed.source_ref.as_deref() else {
         return false;
@@ -516,25 +550,36 @@ pub(crate) fn source_ref_matches_skill_path(
     if source_ref == skill_path {
         return true;
     }
-    let Some(skill_canonical) = skill_canonical else {
-        return false;
-    };
-    let Ok(source_canonical) = std::fs::canonicalize(source_ref) else {
-        return false;
-    };
-    source_canonical == *skill_canonical
+    skill_canonical.is_some_and(|path| ref_resolves_to(source_ref, path))
 }
 
 pub(crate) fn find_best_center_match<'a>(
     skill: &project_scanner::ProjectSkillInfo,
     all_managed: &'a [SkillRecord],
 ) -> Option<&'a SkillRecord> {
+    find_best_center_match_with(
+        skill,
+        all_managed,
+        &mut source_ref_resolver(canonical_source_ref),
+    )
+}
+
+fn find_best_center_match_with<'a>(
+    skill: &project_scanner::ProjectSkillInfo,
+    all_managed: &'a [SkillRecord],
+    ref_resolves_to: &mut impl FnMut(&'a str, &Path) -> bool,
+) -> Option<&'a SkillRecord> {
     let skill_hash = skill.content_hash.as_deref();
     let canonical_skill_path = std::fs::canonicalize(&skill.path).ok();
 
     // source_ref is the strongest direct link there is.
     if let Some(managed) = all_managed.iter().find(|managed| {
-        source_ref_matches_skill_path(&skill.path, canonical_skill_path.as_ref(), managed)
+        source_ref_matches_with(
+            &skill.path,
+            canonical_skill_path.as_ref(),
+            managed,
+            ref_resolves_to,
+        )
     }) {
         return Some(managed);
     }
@@ -673,14 +718,22 @@ pub async fn get_projects(store: State<'_, Arc<SkillStore>>) -> Result<Vec<Proje
 }
 
 pub fn get_projects_internal(store: &SkillStore) -> Result<Vec<ProjectDto>, AppError> {
+    get_projects_with(store, canonical_source_ref)
+}
+
+fn get_projects_with(
+    store: &SkillStore,
+    canonicalize: impl Fn(&str) -> Option<PathBuf>,
+) -> Result<Vec<ProjectDto>, AppError> {
     let start = Instant::now();
     let records = store.get_all_projects().map_err(AppError::db)?;
     let all_managed = store.get_all_skills().map_err(AppError::db)?;
     let configs = agent_skill_configs(&store);
     let count = records.len();
+    let mut ref_resolves_to = source_ref_resolver(canonicalize);
     let dtos: Vec<ProjectDto> = records
         .iter()
-        .map(|r| project_to_dto(r, &all_managed, &configs))
+        .map(|r| project_to_dto(r, &all_managed, &configs, &mut ref_resolves_to))
         .collect();
     let elapsed_ms = start.elapsed().as_millis();
     if should_log_first_or_slow(&GET_PROJECTS_FIRST_CALL, elapsed_ms, 100) {
@@ -769,7 +822,8 @@ pub fn add_project_internal(store: &SkillStore, path: String) -> Result<ProjectD
     store.insert_project(&record).map_err(AppError::db)?;
     let all_managed = store.get_all_skills().map_err(AppError::db)?;
     let configs = agent_skill_configs(&store);
-    Ok(project_to_dto(&record, &all_managed, &configs))
+    let mut ref_resolves_to = source_ref_resolver(canonical_source_ref);
+    Ok(project_to_dto(&record, &all_managed, &configs, &mut ref_resolves_to))
 }
 
 #[tauri::command]
@@ -843,7 +897,8 @@ pub async fn add_linked_workspace(
         store.insert_project(&record).map_err(AppError::db)?;
         let all_managed = store.get_all_skills().map_err(AppError::db)?;
         let configs = agent_skill_configs(&store);
-        Ok(project_to_dto(&record, &all_managed, &configs))
+        let mut ref_resolves_to = source_ref_resolver(canonical_source_ref);
+        Ok(project_to_dto(&record, &all_managed, &configs, &mut ref_resolves_to))
     })
     .await?
 }
@@ -2613,10 +2668,75 @@ mod tests {
             },
         ];
 
-        let dto = project_to_dto(&record, &[], &configs);
+        let dto = project_to_dto(&record, &[], &configs, &mut |_, _| false);
 
         assert_eq!(dto.skill_count, 1);
         assert_eq!(dto.sync_health.project_only, 1);
+    }
+
+    /// Every library skill is compared with every project copy, so resolving a
+    /// `source_ref` per copy costs copies x skills on each refresh.
+    #[test]
+    fn get_projects_resolves_each_source_ref_once_for_all_projects() {
+        let tmp = tempdir().unwrap();
+        let store = SkillStore::new(&tmp.path().join("skills.db")).unwrap();
+        for id in ["p1", "p2"] {
+            let path = tmp.path().join(id);
+            for agent_dir in [".claude/skills", ".codex/skills"] {
+                let copy = path.join(agent_dir).join("copy");
+                fs::create_dir_all(&copy).unwrap();
+                fs::write(copy.join("SKILL.md"), "# Copy\n").unwrap();
+            }
+            store
+                .insert_project(&ProjectRecord {
+                    id: id.to_string(),
+                    name: id.to_string(),
+                    path: path.to_string_lossy().to_string(),
+                    workspace_type: "project".to_string(),
+                    linked_agent_key: None,
+                    linked_agent_name: None,
+                    disabled_path: None,
+                    sort_order: 0,
+                    created_at: 0,
+                    updated_at: 0,
+                })
+                .unwrap();
+        }
+        let refs = [
+            "https://github.com/o/r.git".to_string(),
+            "relative/ref".to_string(),
+            // Another spelling of p2's Claude copy, so only resolving matches it.
+            tmp.path()
+                .join("p1/../p2/.claude/skills/copy")
+                .to_string_lossy()
+                .to_string(),
+        ];
+        for (i, source_ref) in refs.iter().enumerate() {
+            let id = format!("skill-{i}");
+            let central = tmp.path().join("library").join(&id);
+            let mut managed =
+                managed_skill_with_identity(&id, &id, central.to_string_lossy().to_string(), None);
+            managed.source_ref = Some(source_ref.clone());
+            store.insert_skill(&managed).unwrap();
+        }
+
+        let resolutions = std::cell::RefCell::new(Vec::new());
+        let dtos = super::get_projects_with(&store, |source_ref| {
+            resolutions.borrow_mut().push(source_ref.to_string());
+            super::canonical_source_ref(source_ref)
+        })
+        .unwrap();
+
+        let mut resolutions = resolutions.into_inner();
+        resolutions.sort();
+        let mut expected = refs.to_vec();
+        expected.sort();
+        assert_eq!(resolutions, expected, "4 copies x 3 skills, 3 resolutions");
+        let unmatched = |id: &str| {
+            let dto = dtos.iter().find(|dto| dto.id == id).unwrap();
+            dto.sync_health.project_only
+        };
+        assert_eq!((unmatched("p1"), unmatched("p2")), (1, 0));
     }
 
     #[test]
