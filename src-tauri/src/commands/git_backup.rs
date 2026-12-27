@@ -1301,7 +1301,7 @@ mod tests {
         let out = std::process::Command::new("git")
             .arg("-C")
             .arg(repo)
-            .args(["tag", "--list", "sm-v-*"])
+            .args(["tag", "--list", "sm-v-*", "--sort=refname"])
             .output()
             .unwrap();
         String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect()
