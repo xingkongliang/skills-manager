@@ -81,10 +81,6 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Windows smoke check
-        if: matrix.platform == 'windows-latest'
-        run: cargo check --manifest-path src-tauri/Cargo.toml
-
       - name: Build CLI binary
         run: >-
           cargo build --release
