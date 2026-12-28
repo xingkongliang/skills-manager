@@ -185,7 +185,7 @@ Claude Code · Codex · Grok Build (formerly Cursor) · GitHub Copilot · Gemini
 ### Prerequisites
 
 - Node.js 20.19+ or 22.12+ (required by Vite 7)
-- Rust 1.77.2 or newer
+- Rust 1.94 or newer
 - [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS
 
 ### Development
