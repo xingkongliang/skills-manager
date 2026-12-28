@@ -31,7 +31,7 @@
     "@tauri-apps/plugin-shell": "^2.3.5",
     "@tauri-apps/plugin-updater": "^2.10.0",
     "clsx": "^2.1.1",
-    "i18next": "^25.8.13",
+    "i18next": "^26.7.2",
     "lucide-react": "^0.575.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
