@@ -232,7 +232,7 @@ Available command groups:
 - `skills` — manage the central library and real per-agent deployments (`deploy / undeploy / status`)
 - `presets` — create, update, delete, organize, deploy, undeploy, and inspect presets
 - `git` — operate on the git-backed `skills/` repository (`clone`, `pull`, `push`, `commit`, `versions`, `restore`)
-- `replicas` / `replica` — copy a library to another machine as a file: `replicas pack` on the source; `replica apply` (preview with `--dry-run`), `status` and `leave` on the other. Git sync pauses on a replica until it leaves. To reach a Windows machine over SSH, see [Windows SSH setup](docs/windows-ssh-setup.md)
+- `replicas` / `replica` — keep other machines' libraries the same as this one, over SSH: `replicas add me@vps` shows a preview, then `replicas sync vps`. The other machine needs this CLI, and `ssh me@vps` must work without a password. Without SSH, use `replicas pack` here and `replica apply` there. Git sync pauses on a replica until you run `replica leave` on it. To reach a Windows machine over SSH, see [Windows SSH setup](docs/windows-ssh-setup.md)
 
 Extra flags:
 - `--skills-root <path>` — operate on a cloned/exported skills repo directly instead of the local app default. The manager's state (DB, presets, cache, logs) lives in `~/.skills-manager/external/<name>-<hash>/`, namespaced by the canonical path of the skills root, so the external checkout itself stays clean.

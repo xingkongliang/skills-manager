@@ -229,7 +229,7 @@ npm run cli -- skills adopt ~/.claude/skills --dry-run
 - `skills`：管理中央库、标签，以及 skill 在各 Agent 中的真实部署
 - `presets`：创建、修改、删除、整理、部署或撤下 Preset
 - `git`：操作 git 管理的 `skills/` 仓库（`clone`、`pull`、`push`、`commit`、`versions`、`restore`）
-- `replicas` / `replica`：以文件形式把技能库复制到另一台机器：在源机器上运行 `replicas pack`；在另一台机器上运行 `replica apply`（可用 `--dry-run` 预览）、`status` 和 `leave`。该机器执行 `leave` 之前，Git 同步会保持暂停。如需通过 SSH 连接 Windows 机器，请参阅 [Windows SSH 设置（英文）](docs/windows-ssh-setup.md)
+- `replicas` / `replica`：通过 SSH 让其他机器的技能库与本机保持一致：`replicas add me@vps` 显示预览，然后运行 `replicas sync vps`。另一台机器需要安装此 CLI，并且 `ssh me@vps` 必须无需密码即可登录。没有 SSH 时，在本机运行 `replicas pack`，在另一台机器上运行 `replica apply`。在该机器上运行 `replica leave` 之前，Git 同步会保持暂停。如需通过 SSH 连接 Windows 机器，请参阅 [Windows SSH 设置（英文）](docs/windows-ssh-setup.md)
 
 额外参数：
 - `--skills-root <path>`：直接针对某个已 clone / 已导出的 skills repo 操作，而不是本机 app 默认目录。manager 的状态（DB、scenarios、cache、logs）会落在 `~/.skills-manager/external/<name>-<hash>/`，按 skills root 的规范化路径分目录隔离，外部仓库本身保持干净。

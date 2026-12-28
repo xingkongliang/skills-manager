@@ -30,13 +30,13 @@ use crate::core::{central_repo, content_hash, file_watcher, skill_metadata};
 /// The system's error for a rename to another disk.
 const OTHER_DISK: i32 = if cfg!(windows) { 17 } else { 18 };
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Failure {
     pub name: String,
     pub message: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct ApplyReport {
     pub dry_run: bool,
     #[serde(flatten)]
@@ -80,6 +80,11 @@ pub fn apply(
 ) -> Result<ApplyReport> {
     let package = Package::open(package)?;
     check_source(store, &package)?;
+    // A source that sends the package itself puts the choice in it.
+    let replace = match &package.manifest.sent {
+        Some(choice) => choice,
+        None => replace,
+    };
     if dry_run {
         return Ok(ApplyReport {
             dry_run,
@@ -536,8 +541,18 @@ impl Run<'_> {
         for (relative, file) in &entry.files {
             let to = new.join(relative);
             fs::create_dir_all(to.parent().context("file has no folder")?)?;
-            fs::copy(self.package.file(&file.sha256), &to)
-                .with_context(|| format!("cannot write {relative}"))?;
+            let mut from = self.package.file(&file.sha256);
+            let sent = exists(&from)?;
+            if !sent {
+                // The source leaves out a skill that is the same here.
+                from = self.root.join(&entry.path).join(relative);
+            }
+            let copied = fs::copy(from, &to);
+            ensure!(
+                sent || (copied.is_ok() && file_entry(&to)?.sha256 == file.sha256),
+                "{relative} changed during the sync; sync again"
+            );
+            copied.with_context(|| format!("cannot write {relative}"))?;
             #[cfg(unix)]
             set_executable(&to, file.executable)?;
         }

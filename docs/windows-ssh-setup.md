@@ -58,6 +58,16 @@ On the source, this prints the Windows account name:
 ssh -i ~/.ssh/windows_ed25519 -o IdentitiesOnly=yes <WINDOWS_USER>@<WINDOWS_IP> whoami
 ```
 
+To use the key without `-i`, as `skills-manager-cli replicas add windows` does, add this to `~/.ssh/config` on the source:
+
+```sshconfig
+Host windows
+    HostName <WINDOWS_IP>
+    User <WINDOWS_USER>
+    IdentityFile ~/.ssh/windows_ed25519
+    IdentitiesOnly yes
+```
+
 ## Problems seen
 
 | Problem | Cause or fix |

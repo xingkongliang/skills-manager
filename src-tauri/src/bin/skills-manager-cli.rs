@@ -11,7 +11,7 @@ use app_lib::core::replica::{
     apply::{self as replica_apply, Failure},
     package as replica_package,
     plan::ReplaceChoice,
-    state as replica_state,
+    remote as replica_remote, state as replica_state,
 };
 use app_lib::core::{
     app_state, audit_log::AuditDraft, central_repo, error::AppError, git_backup, git_fetcher,
@@ -105,6 +105,49 @@ enum ReplicasCommand {
     /// An existing file at OUT is overwritten.
     /// Refused on a replica and for an empty library.
     Pack { out: PathBuf },
+    /// Add a machine reached over SSH, and preview its first sync
+    ///
+    /// TARGET is what `ssh` takes, such as `me@vps`. SSH must get in without a
+    /// password, and Skills Manager's CLI must be installed there. Nothing is
+    /// synced yet: run `replicas sync NAME` next.
+    ///
+    /// Result: as `replicas sync --dry-run`.
+    Add {
+        target: String,
+        /// What to call it here. Default: the host in TARGET
+        #[arg(long)]
+        name: Option<String>,
+        /// The command that starts the CLI there. Default: the usual places
+        #[arg(long)]
+        cli: Option<String>,
+    },
+    /// List the replicas. Read-only, connects to none
+    ///
+    /// Result: an array of `name`, `target`, `cli`, `last_synced_at` (Unix ms,
+    /// null before the first sync), `last_error` (null if the last sync went
+    /// well), `differing` (names left alone there, which --replace overwrites).
+    List,
+    /// Make a replica the same as this library
+    ///
+    /// Sends only the skills that differ. Result: `name`, `skipped_links`, and
+    /// the fields of `replica apply` there. If `failed` is not empty the exit
+    /// code is 1, and the other items stay applied.
+    Sync {
+        name: String,
+        /// Report what would happen and change nothing
+        #[arg(long)]
+        dry_run: bool,
+        /// As for `replica apply`. The user's decision: ask first
+        #[arg(long, value_name = "NAME")]
+        replace: Vec<String>,
+        /// As for `replica apply`. The user's decision: ask first
+        #[arg(long, conflicts_with = "replace")]
+        replace_all: bool,
+    },
+    /// Stop syncing a replica. Nothing changes on that machine
+    ///
+    /// To resume Git sync there, run `replica leave` on it.
+    Remove { name: String },
 }
 
 #[derive(Args, Debug)]
@@ -143,6 +186,7 @@ enum ReplicaCommand {
     /// `save_copy`: what is there is saved before it is touched, under
     /// `saved_to` (null when nothing was saved). Saved copies are never deleted.
     Apply {
+        /// The package, or `-` to read it from stdin
         package: PathBuf,
         /// Report what would happen and change nothing
         #[arg(long)]
@@ -166,7 +210,11 @@ enum ReplicaCommand {
     /// synced), `edited` (names of synced skills changed here), `saved_copies`
     /// (their folder, or null), `git_paused` (true while Git sync and `git
     /// pull` are off).
-    Status,
+    Status {
+        /// Add `files`: each library skill's files and their hashes, by path
+        #[arg(long)]
+        files: bool,
+    },
     /// Stop being a replica and allow Git sync again
     ///
     /// Skills, presets, agent folders and saved copies stay, after finishing
@@ -4601,6 +4649,38 @@ fn run_git(
 fn run_replicas(args: ReplicasArgs, store: &SkillStore, json: bool) -> anyhow::Result<()> {
     match args.command {
         ReplicasCommand::Pack { out } => print_json(&replica_package::pack(store, &out)?, json),
+        ReplicasCommand::Add { target, name, cli } => {
+            let report = replica_remote::add(store, &target, name.as_deref(), cli.as_deref())?;
+            print_json(&report, json);
+        }
+        ReplicasCommand::List => print_json(&replica_remote::list(store)?, json),
+        ReplicasCommand::Sync {
+            name,
+            dry_run,
+            replace,
+            replace_all,
+        } => {
+            let choice = ReplaceChoice {
+                all: replace_all,
+                names: replace,
+            };
+            let report = replica_remote::sync(store, &name, choice, dry_run)?;
+            print_json(&report, json);
+            check_failed(&report.report.failed)?;
+        }
+        ReplicasCommand::Remove { name } => {
+            print_json(&replica_remote::remove(store, &name)?, json);
+        }
+    }
+    Ok(())
+}
+
+fn check_failed(failed: &[Failure]) -> anyhow::Result<()> {
+    if !failed.is_empty() {
+        bail!(
+            "{} item(s) failed; the report's `failed` says why, and the rest were applied",
+            failed.len()
+        );
     }
     Ok(())
 }
@@ -4624,16 +4704,20 @@ fn run_replica(args: ReplicaArgs, store: &SkillStore, json: bool) -> anyhow::Res
                 all: replace_all,
                 names: replace,
             };
-            let report = replica_apply::apply(store, &package, &choice, dry_run)?;
+            let mut stdin = tempfile::NamedTempFile::new()?;
+            let package = if package == Path::new("-") {
+                std::io::copy(&mut std::io::stdin().lock(), &mut stdin)?;
+                stdin.path()
+            } else {
+                &package
+            };
+            let report = replica_apply::apply(store, package, &choice, dry_run)?;
             print_json(&report, json);
-            if !report.failed.is_empty() {
-                bail!(
-                    "{} item(s) failed; the report's `failed` says why, and the rest were applied",
-                    report.failed.len()
-                );
-            }
+            check_failed(&report.failed)?;
         }
-        ReplicaCommand::Status => print_json(&replica_state::status(store)?, json),
+        ReplicaCommand::Status { files } => {
+            print_json(&replica_state::status(store, files)?, json);
+        }
         ReplicaCommand::Leave => {
             let failed: Vec<Failure> = replica_state::leave(store)?.into_iter().collect();
             let report = LeaveReport {
@@ -6866,6 +6950,13 @@ mod project_tests {
     fn replica_commands_parse() {
         for line in [
             "replicas pack package.zip",
+            "replicas add me@vps --name vps --cli /opt/skills-manager-cli",
+            "replicas list",
+            "replicas sync vps --dry-run",
+            "replicas sync vps --replace code-review",
+            "replicas remove vps",
+            "replica apply - --dry-run",
+            "replica status --files",
             "replica apply package.zip --dry-run",
             "replica apply package.zip --replace code-review --replace preset",
             "replica apply package.zip --replace-all",

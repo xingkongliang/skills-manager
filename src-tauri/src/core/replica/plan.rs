@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{ensure, Context, Result};
 use serde::de::DeserializeOwned;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::files::{same_files, scan, FileMap, IgnoreRules, Scan};
 use super::package::{unsupported, Package, PresetEntry, SkillEntry};
@@ -21,7 +21,7 @@ use crate::core::tool_adapters::{all_tool_adapters, ToolAdapter};
 use crate::core::tool_service::get_disabled_tools;
 
 /// What the user chose to overwrite.
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ReplaceChoice {
     pub all: bool,
     pub names: Vec<String>, // skill or preset name, or skill path
@@ -33,7 +33,7 @@ impl ReplaceChoice {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
     Add,
@@ -56,7 +56,7 @@ impl Action {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentAction {
     Deploy,
@@ -65,7 +65,7 @@ pub enum AgentAction {
     Blocked,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct ItemStep {
     pub source_id: String,
     pub local_id: String,
@@ -76,10 +76,18 @@ pub struct ItemStep {
     pub reason: Option<String>,
 }
 
+impl ItemStep {
+    /// Whether `--replace` would overwrite what is there.
+    pub(super) fn replaceable(&self) -> bool {
+        let different = |reason: &String| reason.starts_with("a different ");
+        self.action == Action::Conflict && self.reason.as_ref().is_some_and(different)
+    }
+}
+
 /// The status of a deployment that could not be taken away yet.
 pub(super) const LEAVING: &str = "leaving";
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct AgentStep {
     /// The skill step it belongs to.
     pub source_id: String,
@@ -109,7 +117,7 @@ impl AgentStep {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Plan {
     pub source: SourceInfo,
     pub skills: Vec<ItemStep>,

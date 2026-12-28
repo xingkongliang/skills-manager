@@ -4,6 +4,7 @@ pub mod apply;
 pub mod files;
 pub mod package;
 pub mod plan;
+pub mod remote;
 pub mod state;
 
 #[cfg(test)]

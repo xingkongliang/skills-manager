@@ -12,7 +12,8 @@ use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use zip::write::SimpleFileOptions;
 
-use super::files::{scan, FileMap, IgnoreRules};
+use super::files::{same_files, scan, FileMap, IgnoreRules};
+use super::plan::ReplaceChoice;
 use super::state::{self, SourceInfo};
 use crate::core::git_backup::default_device_name;
 use crate::core::git_fetcher::validate_git_url;
@@ -34,6 +35,10 @@ pub struct Manifest {
     pub source: SourceInfo,
     pub skills: Vec<SkillEntry>,
     pub presets: Vec<PresetEntry>,
+    /// Set by a source that sends the package itself: what to replace. Files
+    /// may then be missing, as the replica has them or this is a preview.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent: Option<ReplaceChoice>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -72,10 +77,34 @@ pub struct PackReport {
 
 /// Writes the whole library to `out`, or nothing at all.
 pub fn pack(store: &SkillStore, out: &Path) -> Result<PackReport> {
-    with_repo_lock("pack replica", || pack_locked(store, out))
+    with_repo_lock("pack replica", || pack_locked(store, out, None, |_| true))
 }
 
-fn pack_locked(store: &SkillStore, out: &Path) -> Result<PackReport> {
+/// Like [`pack`], for a replica that holds the skills in `held`, by path. A
+/// preview has no files at all.
+pub(super) fn pack_for(
+    store: &SkillStore,
+    out: &Path,
+    held: &BTreeMap<String, FileMap>,
+    replace: ReplaceChoice,
+    dry_run: bool,
+) -> Result<PackReport> {
+    let differs = |skill: &SkillEntry| {
+        let held = held.get(&skill.path);
+        !dry_run && !held.is_some_and(|files| same_files(files, &skill.files))
+    };
+    with_repo_lock("pack replica", || {
+        pack_locked(store, out, Some(replace), differs)
+    })
+}
+
+/// `needs_files` tells which skills' files go in the package.
+fn pack_locked(
+    store: &SkillStore,
+    out: &Path,
+    sent: Option<ReplaceChoice>,
+    needs_files: impl Fn(&SkillEntry) -> bool,
+) -> Result<PackReport> {
     if state::is_replica() {
         match state::current() {
             Ok(Some(state)) => bail!(
@@ -135,9 +164,18 @@ fn pack_locked(store: &SkillStore, out: &Path) -> Result<PackReport> {
         },
         skills,
         presets,
+        sent,
     };
     // Never write what `open` refuses.
     check(&manifest)?;
+    let needed: BTreeSet<&str> = manifest
+        .skills
+        .iter()
+        .filter(|skill| needs_files(skill))
+        .flat_map(|skill| skill.files.values())
+        .map(|file| file.sha256.as_str())
+        .collect();
+    sources.retain(|sha256, _| needed.contains(sha256.as_str()));
     write_package(&manifest, &sources, out)?;
     Ok(PackReport {
         path: out.to_path_buf(),
@@ -320,13 +358,13 @@ impl Package {
                 .with_context(|| format!("cannot unpack {name}"))?;
             ensure!(found == sha256, "{name} does not match its hash");
         }
-        if let Some(sha256) = wanted.first() {
+        if let Some(sha256) = wanted.first().filter(|_| manifest.sent.is_none()) {
             bail!("the package is missing files/{sha256}");
         }
         Ok(Package { manifest, files })
     }
 
-    /// Where the file with this hash was unpacked.
+    /// Where the file with this hash was unpacked, if it was sent.
     pub fn file(&self, sha256: &str) -> PathBuf {
         self.files.path().join(sha256)
     }
