@@ -230,10 +230,19 @@ pub(crate) fn reindex_from_metadata_unlocked(store: &SkillStore) -> Result<()> {
         HashMap::new()
     });
 
+    let apply_stopped = super::replica::apply::work_dir().exists();
     for meta in skills {
         let skill_dir = skills_root.join(&meta.path);
         if !skill_dir.is_dir() {
-            store.delete_skill(&meta.skill_id)?;
+            match existing_by_id.get(&meta.skill_id) {
+                // The next apply puts the folder back. Without its row, the next
+                // metadata write would forget the skill.
+                Some(skill) if apply_stopped => store.upsert_skill(&SkillRecord {
+                    central_path: skill_dir.to_string_lossy().into_owned(),
+                    ..skill.clone()
+                })?,
+                _ => store.delete_skill(&meta.skill_id)?,
+            }
             continue;
         }
 

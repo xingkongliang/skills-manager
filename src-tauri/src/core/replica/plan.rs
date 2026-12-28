@@ -736,7 +736,10 @@ impl Library {
 
         for row in self.targets.iter().filter(|row| row.skill_id == local_id) {
             let path = PathBuf::from(&row.target_path);
-            let moved = targets.get(row.tool.as_str()).is_some_and(|t| *t != path);
+            // An agent that is off has no new folder, but must not keep the old.
+            let moved = targets
+                .get(row.tool.as_str())
+                .map_or(renamed || row.status == LEAVING, |t| *t != path);
             if moved || !entry.agents.contains(&row.tool) {
                 let save_copy = self.save_copy(&path, &current, record, Some(&row.mode));
                 let step = step(&row.tool, Some(path), AgentAction::Remove, false);
