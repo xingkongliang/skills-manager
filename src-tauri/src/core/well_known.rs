@@ -300,7 +300,7 @@ fn extract_zip_with_limits(bytes: &[u8], destination: &Path, max_bytes: u64, max
     let mut paths = PathBudget::default();
     for index in 0..archive.len() {
         let entry = archive.by_index(index)?;
-        paths.add(entry.name().trim_end_matches('/'))?;
+        paths.add(entry.name()?.trim_end_matches('/'))?;
         if let Some(mode) = entry.unix_mode() {
             let kind = mode & 0o170000;
             if kind != 0 && kind != 0o100000 && kind != 0o040000 {
@@ -316,7 +316,8 @@ fn extract_zip_with_limits(bytes: &[u8], destination: &Path, max_bytes: u64, max
     let mut remaining = max_bytes;
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index)?;
-        let relative = safe_relative_path(entry.name().trim_end_matches('/'))?;
+        let name = entry.name()?.into_owned();
+        let relative = safe_relative_path(name.trim_end_matches('/'))?;
         let target = destination.join(relative);
         if entry.is_dir() {
             std::fs::create_dir_all(target)?;
