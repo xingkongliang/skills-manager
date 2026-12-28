@@ -93,7 +93,9 @@ export type SkillSourceDiffContentKind =
   | "binary"
   | "too_large"
   | "permission_only"
-  /** Text past the preview's total budget, listed without its content. */
+  /** One side could not be read. */
+  | "unreadable"
+  /** Text past the total budget, listed without its content. */
   | "omitted";
 
 export interface SkillSourceDiffEntry {
@@ -113,6 +115,22 @@ export interface SkillSourceDiff {
   entries: SkillSourceDiffEntry[];
   /** More files differ than `entries` lists; the scan stopped at its limit. */
   truncated: boolean;
+}
+
+/** What the latest update of a skill changed. */
+export interface SkillLatestChange {
+  /** Epoch ms. */
+  changed_at: number;
+  old_revision: string | null;
+  new_revision: string | null;
+  /** The library copy is not what this update left; nothing here records why.
+   * `null` when the library copy cannot be read. */
+  changed_since: boolean | null;
+  entries: SkillSourceDiffEntry[];
+  /** More files changed than `entries` lists. */
+  truncated: boolean;
+  /** Why the change could not be recorded; `entries` is then empty. */
+  record_error: string | null;
 }
 
 export interface Preset {
@@ -274,6 +292,10 @@ export const getSourceSkillDocument = (skillId: string) =>
 
 export const getSkillSourceDiff = (skillId: string) =>
   invoke<SkillSourceDiff>("get_skill_source_diff", { skillId });
+
+/** `null` when no update has been recorded for the skill. */
+export const getSkillLatestChange = (skillId: string) =>
+  invoke<SkillLatestChange | null>("get_skill_latest_change", { skillId });
 
 export const listSkillFiles = (skillId: string) =>
   invoke<SkillFile[]>("list_skill_files", { skillId });

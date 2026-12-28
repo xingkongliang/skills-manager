@@ -2,7 +2,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::Connection;
 
 /// Current schema version. Bump this when adding a new migration.
-const LATEST_VERSION: u32 = 10;
+const LATEST_VERSION: u32 = 11;
 
 /// Run all pending migrations on the database.
 ///
@@ -57,6 +57,7 @@ fn migrate_step(conn: &Connection, from_version: u32) -> Result<()> {
         7 => migrate_v7_to_v8(conn),
         8 => migrate_v8_to_v9(conn),
         9 => migrate_v9_to_v10(conn),
+        10 => migrate_v10_to_v11(conn),
         _ => bail!("unknown migration version: {from_version}"),
     }
 }
@@ -355,6 +356,30 @@ fn migrate_v9_to_v10(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// v10 → v11: what the latest update of each skill changed, one row per skill,
+/// kept only in this database. No foreign key, for the same reason as
+/// `skill_notes`: a reindex can drop a skill row and bring the same id back.
+/// Deleting the skill on this device deletes it.
+///
+/// `diff` is JSON (`SourceDiffEntries`). It is NULL when the change could not
+/// be recorded, and `error` then says why.
+fn migrate_v10_to_v11(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS skill_latest_change (
+            skill_id TEXT PRIMARY KEY,
+            changed_at INTEGER NOT NULL,
+            old_revision TEXT,
+            new_revision TEXT,
+            content_hash TEXT NOT NULL,
+            diff TEXT,
+            error TEXT
+        );
+        ",
+    )?;
+    Ok(())
+}
+
 // ── Helpers ──
 
 fn add_column_if_missing(
@@ -637,6 +662,26 @@ mod tests {
             .query_row("SELECT value FROM settings WHERE key = 'theme'", [], |r| r.get(0))
             .unwrap();
         assert_eq!(theme, "dark");
+    }
+
+    #[test]
+    fn a_v10_database_gains_the_latest_change_table_and_keeps_its_notes() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS skill_latest_change;
+             INSERT INTO skill_notes (skill_id, note) VALUES ('s1', 'mine');
+             PRAGMA user_version = 10;",
+        )
+        .unwrap();
+
+        run_migrations(&conn).unwrap();
+
+        assert!(has_column(&conn, "skill_latest_change", "diff").unwrap());
+        let note: String = conn
+            .query_row("SELECT note FROM skill_notes WHERE skill_id = 's1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(note, "mine");
     }
 
     fn count_setting(conn: &Connection) -> i64 {
