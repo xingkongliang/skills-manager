@@ -1093,6 +1093,31 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             recursive_scan: false,
             project_relative_skills_dir: None,
         },
+        ToolAdapter {
+            // AtomCode keeps its config, sessions and skills under
+            // `$ATOMCODE_HOME` or `~/.atomcode`, and reads `skills` beneath it.
+            //
+            // It also reads the shared `~/.agents/skills` root — discovery only,
+            // like Codex and OpenCode, so a deployment lands in its own
+            // directory. `~/.claude/skills` is read too, but that is Claude
+            // Code's private root and is not scanned here.
+            //
+            // Project roots are `<repo>/.atomcode/skills`, `<repo>/.agents/skills`
+            // and `<repo>/.claude/skills`; the first wins a name clash and matches
+            // the global path, so no project override is needed.
+            // See AtomCode's `crates/atomcode-capabilities/src/skills/registry.rs`.
+            key: "atomcode".into(),
+            display_name: "AtomCode".into(),
+            relative_skills_dir: ".atomcode/skills".into(),
+            relative_detect_dir: ".atomcode".into(),
+            additional_detect_dirs: vec![],
+            additional_scan_dirs: vec![".agents/skills".into()],
+            override_skills_dir: None,
+            category: ToolCategory::Coding,
+            is_custom: false,
+            recursive_scan: false,
+            project_relative_skills_dir: None,
+        },
     ]
 }
 
@@ -1379,6 +1404,24 @@ mod tests {
         assert!(!adapter.recursive_scan);
         // `.claude/skills` is Claude Code's own root, not scanned here.
         assert!(adapter.additional_scan_dirs.is_empty());
+        assert_eq!(adapter.category, ToolCategory::Coding);
+        assert!(!adapter.is_custom);
+    }
+
+    #[test]
+    fn atomcode_deploys_to_its_own_root_and_discovers_the_shared_one() {
+        let adapter = default_tool_adapters()
+            .into_iter()
+            .find(|adapter| adapter.key == "atomcode")
+            .expect("atomcode adapter should exist");
+
+        assert_eq!(adapter.display_name, "AtomCode");
+        assert_eq!(adapter.relative_skills_dir, ".atomcode/skills");
+        assert_eq!(adapter.relative_detect_dir, ".atomcode");
+        assert_eq!(adapter.project_relative_skills_dir(), ".atomcode/skills");
+        // Shared root: discovery only, never a deploy target.
+        assert_eq!(adapter.additional_scan_dirs, [".agents/skills"]);
+        assert!(!adapter.recursive_scan);
         assert_eq!(adapter.category, ToolCategory::Coding);
         assert!(!adapter.is_custom);
     }
