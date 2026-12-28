@@ -187,7 +187,7 @@ Claude Code · Codex · Grok Build（原 Cursor）· GitHub Copilot · Gemini CL
 ### 前置依赖
 
 - Node.js 20.19+ 或 22.12+（Vite 7 的要求）
-- Rust 1.77.2 或更高
+- Rust 1.94 或更高
 - 当前系统的 [Tauri 依赖](https://v2.tauri.app/start/prerequisites/)
 
 ### 开发
