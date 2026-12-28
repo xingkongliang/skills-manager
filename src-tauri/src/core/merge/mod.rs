@@ -42,6 +42,7 @@ pub fn gated_pull_unlocked(
     store: &crate::core::skill_store::SkillStore,
     skills_dir: &std::path::Path,
 ) -> anyhow::Result<MergeSummary> {
+    crate::core::replica::state::refuse_git_sync()?;
     if object_merge_enabled(store) {
         object_merge_pull_unlocked(store, skills_dir)
     } else {

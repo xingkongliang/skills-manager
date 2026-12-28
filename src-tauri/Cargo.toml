@@ -35,6 +35,8 @@ uuid = { version = "1", features = ["v4", "v7"] }
 sha2 = "0.10"
 dirs = "5.0"
 walkdir = "2.5"
+# `.gitignore` matching for replica packages.
+ignore = "0.4"
 fs2 = "0.4"
 unicode-normalization = "0.1"
 caseless = "0.2"

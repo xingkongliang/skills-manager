@@ -20,6 +20,7 @@ use tauri::{AppHandle, Emitter, Runtime};
 use super::central_repo;
 use super::git_backup;
 use super::merge;
+use super::replica;
 use super::repo_lock::RepoLock;
 use super::skill_store::SkillStore;
 use super::sync_metadata;
@@ -65,7 +66,11 @@ fn is_due(dirty: bool, last_change_ms: i64, now_ms: i64, failures: u32) -> bool 
     now_ms - last_change_ms >= backoff
 }
 
+/// Off on a replica, whatever the stored setting says, so leaving restores it.
 pub fn is_enabled(store: &SkillStore) -> bool {
+    if replica::state::is_replica() {
+        return false;
+    }
     let value = store
         .get_setting(SETTING_ENABLED)
         .ok()
@@ -214,6 +219,10 @@ pub(crate) fn run_round_blocking(store: &SkillStore) -> Outcome {
     let Ok(_lock) = RepoLock::acquire("auto backup") else {
         return Outcome::Skipped("repo busy");
     };
+    // A first replica apply may have held the lock since the check above.
+    if !is_enabled(store) {
+        return Outcome::Skipped("disabled");
+    }
     // Before the check below, which reports any error as a quiet skip: an
     // unreadable repo format must reach the backup card, not stall silently.
     if let Err(e) = git_backup::ensure_files_ref_format(&skills_dir) {
@@ -343,6 +352,10 @@ pub fn commit_on_exit(store: &SkillStore) {
     let Ok(_lock) = RepoLock::acquire("auto backup on exit") else {
         return;
     };
+    // A first replica apply may have held the lock since the check above.
+    if !is_enabled(store) {
+        return;
+    }
     if git_backup::ensure_no_interrupted_git_operation(&skills_dir).is_err() {
         return;
     }
@@ -510,6 +523,22 @@ mod tests {
         );
 
         assert_eq!(run_round_blocking(&env.store), Outcome::UpToDate);
+        assert_eq!(env.store.get_setting(SETTING_LAST_ERROR).unwrap(), None);
+    }
+
+    #[test]
+    fn a_replica_is_neither_backed_up_nor_committed_on_exit() {
+        use crate::core::replica::state;
+        let env = test_env();
+        env.store.set_setting(SETTING_ENABLED, "on").unwrap();
+        std::fs::write(env.skills_dir.join("new.md"), "content").unwrap();
+        state::write_json(&state::dir().join("state.json"), &"damaged counts too").unwrap();
+        let head = git_out(&env.skills_dir, &["rev-parse", "HEAD"]);
+
+        assert_eq!(run_round_blocking(&env.store), Outcome::Skipped("disabled"));
+        commit_on_exit(&env.store);
+
+        assert_eq!(git_out(&env.skills_dir, &["rev-parse", "HEAD"]), head);
         assert_eq!(env.store.get_setting(SETTING_LAST_ERROR).unwrap(), None);
     }
 

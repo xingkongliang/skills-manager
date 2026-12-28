@@ -567,6 +567,8 @@ fn run_sync_blocking(
     skills_dir: &Path,
     message: &str,
 ) -> anyhow::Result<SyncOutcome> {
+    // Before anything is written or committed.
+    crate::core::replica::state::refuse_git_sync()?;
     apply_device_identity(store, skills_dir);
 
     // Local changes first — they must be safe before any network step.
@@ -1063,6 +1065,32 @@ mod tests {
             String::from_utf8_lossy(&user_name.stdout).trim(),
             "Work Laptop"
         );
+    }
+
+    #[test]
+    fn sync_is_refused_on_a_replica_before_it_writes_anything() {
+        use crate::core::replica::state;
+        let env = test_env();
+        crate::core::git_backup::init_repo_unlocked(&env.skills_dir, "Device A").unwrap();
+        let replica = state::ReplicaState {
+            source: state::SourceInfo {
+                id: "i".into(),
+                name: "desk".into(),
+            },
+            last_applied_at: 0,
+        };
+        state::write_json(&state::dir().join("state.json"), &replica).unwrap();
+        std::fs::write(env.skills_dir.join("new.md"), "content").unwrap();
+
+        let err = run_sync_blocking(&env.store, &env.skills_dir, "backup").unwrap_err();
+
+        let err = format!("{err:#}");
+        assert!(
+            err.contains("desk") && err.contains("replica leave"),
+            "{err}"
+        );
+        assert!(!sync_metadata::metadata_exists());
+        assert!(crate::core::git_backup::has_uncommitted_changes(&env.skills_dir).unwrap());
     }
 
     #[test]

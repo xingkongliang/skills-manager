@@ -303,6 +303,15 @@ pub fn set_runtime_skills_dir_override(path: Option<PathBuf>) {
 }
 
 #[cfg(test)]
+pub(crate) fn test_base_dir_override() -> Option<PathBuf> {
+    BASE_DIR_OVERRIDE
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+#[cfg(test)]
 pub(crate) fn set_test_base_dir_override(path: Option<PathBuf>) {
     set_runtime_base_dir_override(path);
     set_runtime_skills_dir_override(None);
@@ -512,7 +521,7 @@ fn copy_dir_recursive(source: &Path, target: &Path) -> Result<()> {
 
 /// Recreate a link as a link. Following it would turn a file link into a copy
 /// and fail outright on a directory link, aborting a cross-volume move.
-fn copy_symlink(source: &Path, destination: &Path) -> Result<()> {
+pub(crate) fn copy_symlink(source: &Path, destination: &Path) -> Result<()> {
     let link = fs::read_link(source)?;
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent)?;

@@ -117,6 +117,9 @@ impl SkillStore {
         // realistic write contention here.
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
+        // Tests need no disk flushes, which are slow on Windows.
+        #[cfg(test)]
+        conn.execute_batch("PRAGMA synchronous=OFF;")?;
 
         super::migrations::run_migrations(&conn)?;
 
@@ -471,6 +474,26 @@ impl SkillStore {
     pub fn delete_skill(&self, id: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute("DELETE FROM skills WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Deletes the skill `gone` and gives its preset memberships and its note to
+    /// `id`, which takes its place. What `id` already has stays as it is.
+    pub fn replace_skill(&self, gone: &str, id: &str) -> Result<()> {
+        self.move_note(gone, id)?;
+        let conn = self.conn.lock().unwrap();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE OR REPLACE scenario_skill_tools SET skill_id = ?2 WHERE skill_id = ?1
+             AND scenario_id NOT IN (SELECT scenario_id FROM scenario_skills WHERE skill_id = ?2)",
+            params![gone, id],
+        )?;
+        tx.execute(
+            "UPDATE OR IGNORE scenario_skills SET skill_id = ?2 WHERE skill_id = ?1",
+            params![gone, id],
+        )?;
+        tx.execute("DELETE FROM skills WHERE id = ?1", params![gone])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1342,6 +1365,22 @@ impl SkillStore {
                 params![skill_id, note],
             )?;
         }
+        Ok(())
+    }
+
+    /// Moves the note of `from` to `to`, after the one that `to` has.
+    pub fn move_note(&self, from: &str, to: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO skill_notes (skill_id, note)
+             SELECT ?2, note FROM skill_notes WHERE skill_id = ?1
+             ON CONFLICT(skill_id) DO UPDATE SET note = note || ' / ' || excluded.note
+             WHERE note <> excluded.note",
+            params![from, to],
+        )?;
+        tx.execute("DELETE FROM skill_notes WHERE skill_id = ?1", params![from])?;
+        tx.commit()?;
         Ok(())
     }
 
