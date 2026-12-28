@@ -1,5 +1,6 @@
 pub mod agent_workspace;
 pub mod browse;
+pub mod document_diff;
 pub mod git_backup;
 pub mod new_repo_skills;
 pub mod projects;

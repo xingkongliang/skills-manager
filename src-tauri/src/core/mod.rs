@@ -5,6 +5,7 @@ pub mod central_repo;
 pub mod cli_bridge;
 pub mod content_hash;
 pub mod crypto;
+pub mod document_diff;
 pub mod error;
 pub mod file_manager;
 pub mod file_watcher;
