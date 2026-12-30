@@ -190,6 +190,7 @@ function SkillDetailPanelContent({
   // clones, so opening the sheet must not pay for either. A response is kept
   // only while its version is still the latest one requested: a slow clone
   // for an older revision must not land after the newer one and replace it.
+  // Clear the request marker on failure so reopening a tab can retry.
   useEffect(() => {
     if (contentTab !== "source" || !supportsSourceDiff) return;
     if (sourceRequestedRef.current === sourceVersion) return;
@@ -200,7 +201,9 @@ function SkillDetailPanelContent({
         if (sourceRequestedRef.current === sourceVersion) setSourceResult({ version: sourceVersion, doc: nextDoc });
       })
       .catch(() => {
-        if (sourceRequestedRef.current === sourceVersion) setSourceResult({ version: sourceVersion, doc: null });
+        if (sourceRequestedRef.current !== sourceVersion) return;
+        sourceRequestedRef.current = null;
+        setSourceResult({ version: sourceVersion, doc: null });
       });
   }, [contentTab, supportsSourceDiff, skillId, sourceVersion]);
 
@@ -214,7 +217,9 @@ function SkillDetailPanelContent({
         if (diffRequestedRef.current === sourceVersion) setDiffResult({ version: sourceVersion, diff });
       })
       .catch(() => {
-        if (diffRequestedRef.current === sourceVersion) setDiffResult({ version: sourceVersion, diff: null });
+        if (diffRequestedRef.current !== sourceVersion) return;
+        diffRequestedRef.current = null;
+        setDiffResult({ version: sourceVersion, diff: null });
       });
   }, [contentTab, supportsSourceDiff, skillId, sourceVersion]);
 
@@ -228,7 +233,9 @@ function SkillDetailPanelContent({
         if (filesRequestedRef.current === localDocVersion) setFilesResult({ version: localDocVersion, files: list });
       })
       .catch(() => {
-        if (filesRequestedRef.current === localDocVersion) setFilesResult({ version: localDocVersion, files: null });
+        if (filesRequestedRef.current !== localDocVersion) return;
+        filesRequestedRef.current = null;
+        setFilesResult({ version: localDocVersion, files: null });
       });
   }, [contentTab, skillId, localDocVersion]);
 

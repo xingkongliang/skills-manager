@@ -247,6 +247,34 @@ describe("SkillDetailPanel source loading", () => {
     expect(c.shown()).toBe("new");
   });
 
+  it.each([
+    {
+      name: "source",
+      fetch: () => vi.mocked(api.getSourceSkillDocument),
+      error: "mySkills.sourceDiffUnavailable",
+    },
+    {
+      name: "diff",
+      fetch: () => vi.mocked(api.getSkillSourceDiff),
+      error: "mySkills.sourceDiffUnavailable",
+    },
+    {
+      name: "files",
+      fetch: () => vi.mocked(api.listSkillFiles),
+      error: "mySkills.detail.filesUnavailable",
+    },
+  ])("retries a failed $name request when the tab is reopened", async ({ name, fetch, error }) => {
+    const request = fetch().mockRejectedValueOnce(new Error("temporary read failure"));
+    await render(gitSkill);
+    await act(async () => tab(`mySkills.docTabs.${name}`).click());
+    expect(document.body.textContent).toContain(error);
+    expect(request).toHaveBeenCalledTimes(1);
+
+    await act(async () => tab("mySkills.docTabs.local").click());
+    await act(async () => tab(`mySkills.docTabs.${name}`).click());
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
   it("lists files only when the Files tab is opened", async () => {
     await render(gitSkill);
     expect(api.listSkillFiles).not.toHaveBeenCalled();
