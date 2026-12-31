@@ -30,6 +30,9 @@ jobs:
           - platform: windows-latest
             target: x86_64-pc-windows-msvc
             label: Windows-x64
+          - platform: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            label: Windows-arm64
 
     runs-on: ${{ matrix.platform }}
     name: Build (${{ matrix.label }})
@@ -38,6 +41,8 @@ jobs:
     # full 6-hour GitHub limit on both macOS legs. The slowest healthy build so far
     # is Windows at ~17 minutes, so an hour caps a hang while leaving real headroom.
     timeout-minutes: 60
+    # A failed Windows Arm64 build must not hold back a release.
+    continue-on-error: ${{ matrix.platform == 'windows-11-arm' }}
 
     steps:
       - name: Checkout repository
@@ -220,6 +225,9 @@ jobs:
           releaseDraft: true
           prerelease: false
           updaterJsonKeepUniversal: true
+          # Legs that finish together can drop each other's latest.json entries
+          # (v1.42.2). So Windows Arm64 is added later, by verify-updater-assets.
+          includeUpdaterJson: ${{ matrix.platform != 'windows-11-arm' }}
           args: --target ${{ matrix.target }}
 
       - name: Verify macOS signature and notarization
@@ -377,7 +385,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          if [[ "${{ matrix.platform }}" == "windows-latest" ]]; then
+          if [[ "${{ matrix.platform }}" == windows-* ]]; then
             CLI_PATH="src-tauri/target/${{ matrix.target }}/release/skills-manager-cli.exe"
             CLI_ASSET="skills-manager-cli-${{ matrix.label }}.exe"
           else
@@ -396,6 +404,30 @@ jobs:
     runs-on: ubuntu-latest
     name: Verify updater assets
     steps:
+      - name: Add Windows Arm64 to latest.json
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" -p latest.json -p '*_arm64-setup.exe.sig' -p '*_arm64_en-US.msi.sig'
+          # As for x64, the entry without an installer type is the .msi.
+          for bundle in nsis:_arm64-setup.exe msi:_arm64_en-US.msi; do
+            sig=$(find . -name "*${bundle#*:}.sig" -printf '%f')
+            if [ -z "$sig" ]; then
+              echo "::warning::This release has no Windows Arm64 ${bundle%%:*} installer"
+              exit 0
+            fi
+            jq --arg type "${bundle%%:*}" --rawfile sig "$sig" \
+              --arg url "https://github.com/${GH_REPO}/releases/download/${TAG}/${sig%.sig}" \
+              '.platforms["windows-aarch64", "windows-aarch64-\($type)"] = {signature: $sig, url: $url}' \
+              latest.json > new.json
+            mv new.json latest.json
+          done
+          gh release upload "$TAG" latest.json --clobber
+
       - name: Validate updater metadata and signatures
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
