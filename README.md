@@ -97,7 +97,7 @@ You can also download the `.dmg` for your Mac from the [latest release](https://
 
 ### Windows and Linux
 
-Download the installer for your platform from the [latest release](https://github.com/xingkongliang/skills-manager/releases/latest): `.exe` or `.msi` for Windows, and `.AppImage`, `.deb`, or `.rpm` for Linux (x64 and arm64).
+Download the installer for your platform from the [latest release](https://github.com/xingkongliang/skills-manager/releases/latest): `.exe` or `.msi` for Windows (x64 and arm64), and `.AppImage`, `.deb`, or `.rpm` for Linux (x64 and arm64).
 
 On Windows you can also install with [Scoop](https://scoop.sh):
 
@@ -269,7 +269,7 @@ npm run cli:install
 
 This drops the binary at `~/.cargo/bin/skills-manager-cli`. Re-run after pulling updates to refresh it.
 
-Official releases also publish standalone CLI binaries for macOS arm64/x64, Windows x64, and Linux x64. Download the matching `skills-manager-cli-*` asset, make it executable on macOS/Linux, and place it on PATH.
+Official releases also publish standalone CLI binaries for macOS arm64/x64, Windows arm64/x64, and Linux x64. Download the matching `skills-manager-cli-*` asset, make it executable on macOS/Linux, and place it on PATH.
 
 #### Concurrent use with the desktop app
 
